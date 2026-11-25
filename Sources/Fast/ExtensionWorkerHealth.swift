@@ -29,17 +29,86 @@ enum ExtensionWorkerHealth {
     }
 
     /// A WebKit page process as `+[WKProcessPool _webContentProcessInfo]` describes it.
+    /// `pages` is -1 when WebKit gave a page list of a shape this doesn't know.
     struct ContentProcess: Equatable {
         let pid: Int32
         let pages: Int
     }
 
-    /// The extension's former background-page processes (`hosts`, not its `current` one) with no page
-    /// in every one of `censuses`: where WebKit starts its worker without bindings (WebKit bug 324754).
-    static func staleHosts(_ censuses: [[ContentProcess]], hosts: Set<Int32>, current: Int32?, spare: Set<Int32>) -> [Int32] {
-        guard !censuses.isEmpty else { return [] }
-        let pageless = censuses.map { Set($0.filter { $0.pid > 0 && $0.pages == 0 }.map(\.pid)) }
-        return pageless.reduce(hosts.subtracting(current.map { [$0] } ?? [])) { $0.intersection($1) }.subtracting(spare).sorted()
+    /// Why `staleDecision` ended nothing; the pids are the hosts that kept it from acting.
+    enum Skip: Equatable {
+        case noHosts
+        case noCensus
+        case onlySpare
+        case unknownPages([Int32])
+        case allHavePages([Int32])
+        case notInCensus([Int32])
+
+        /// The kind alone, for rate limiting.
+        var key: String {
+            switch self {
+            case .noHosts: "no-hosts"
+            case .noCensus: "no-census"
+            case .onlySpare: "only-spare"
+            case .unknownPages: "unknown-pages"
+            case .allHavePages: "has-pages"
+            case .notInCensus: "not-in-census"
+            }
+        }
+
+        var text: String {
+            switch self {
+            case .noHosts: "no background-page process recorded"
+            case .noCensus: "WebKit gave no process list"
+            case .onlySpare: "only WebKit's spare process recorded"
+            case .unknownPages: "a recorded process has a page list of unknown shape"
+            case .allHavePages: "every recorded process still has a page"
+            case .notInCensus: "no recorded process is in the process list"
+            }
+        }
+    }
+
+    enum Decision: Equatable {
+        case end([Int32])
+        case skip(Skip)
+    }
+
+    /// The extension's recorded background-page processes (`hosts`) with no page in every one of
+    /// `censuses`: where WebKit starts its worker without bindings (WebKit bug 324754). Taken after
+    /// the extension's page was unloaded, the host it was just unloaded from is one of them.
+    static func staleHosts(_ censuses: [[ContentProcess]], hosts: Set<Int32>, spare: Set<Int32>) -> [Int32] {
+        guard case .end(let pids) = staleDecision(censuses, hosts: hosts, spare: spare) else { return [] }
+        return pids
+    }
+
+    /// What to end, or the one reason for ending nothing. A process of unknown page count is never ended.
+    static func staleDecision(_ censuses: [[ContentProcess]], hosts: Set<Int32>, spare: Set<Int32>) -> Decision {
+        let known = hosts.filter { $0 > 0 }
+        guard !known.isEmpty else { return .skip(.noHosts) }
+        guard !censuses.isEmpty else { return .skip(.noCensus) }
+        let candidates = known.subtracting(spare)
+        guard !candidates.isEmpty else { return .skip(.onlySpare) }
+        func pages(_ pid: Int32, in census: [ContentProcess]) -> Int? { census.first { $0.pid == pid }?.pages }
+        let stale = candidates.filter { pid in censuses.allSatisfy { pages(pid, in: $0) == 0 } }
+        if !stale.isEmpty { return .end(stale.sorted()) }
+        let seen = candidates.map { pid in (pid, censuses.map { pages(pid, in: $0) }) }
+        let unknown = seen.filter { $0.1.contains(-1) }.map(\.0).sorted()
+        if !unknown.isEmpty { return .skip(.unknownPages(unknown)) }
+        let paged = seen.filter { $0.1.contains { ($0 ?? 0) > 0 } }.map(\.0).sorted()
+        if !paged.isEmpty { return .skip(.allHavePages(paged)) }
+        return .skip(.notInCensus(seen.map(\.0).sorted()))
+    }
+
+    /// One line per key per `window`, so a check that runs on every restart doesn't fill the log.
+    struct LogGate {
+        static let window: TimeInterval = 10 * 60
+        private var last: [String: Date] = [:]
+
+        mutating func allow(_ key: String, at now: Date = Date()) -> Bool {
+            if let before = last[key], now.timeIntervalSince(before) < Self.window { return false }
+            last[key] = now
+            return true
+        }
     }
 
     /// At most `limit` restarts in `window`, so a worker that can never start isn't restarted for ever.
@@ -54,5 +123,30 @@ enum ExtensionWorkerHealth {
             times.append(now)
             return true
         }
+    }
+
+    /// Every path that restarts a worker draws from one budget; the refusal that ends it is said once.
+    struct ReviveBudget {
+        enum Outcome: Equatable {
+            case allowed
+            /// Refused, and the first refusal since the budget last had room or a worker reported.
+            case stopped
+            case refused
+        }
+
+        private var restarts = Restarts()
+        private var told = false
+
+        mutating func request(at now: Date = Date()) -> Outcome {
+            if restarts.allow(at: now) {
+                told = false
+                return .allowed
+            }
+            defer { told = true }
+            return told ? .refused : .stopped
+        }
+
+        /// The worker reported its listeners: the next exhaustion is a new one.
+        mutating func reportedHealthy() { told = false }
     }
 }

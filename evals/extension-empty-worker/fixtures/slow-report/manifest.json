@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Slow Report",
+  "version": "1.0",
+  "description": "A worker that spends 15 s starting, so its host page can close before the worker reports.",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["storage"]
+}

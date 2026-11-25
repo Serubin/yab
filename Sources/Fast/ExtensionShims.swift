@@ -1793,6 +1793,7 @@ enum ExtensionShims {
         case "background.wake":
             guard context.webExtension.hasBackgroundContent else { return nil }
             owner.trace(id, "a page woke the worker")
+            await owner.endHostsLeftByUnload(id, in: context)
             // WebKit sometimes fails to start a worker again after unloading
             // it, and then never tries again: every message waits for ever.
             // Tried twice more, then the extension is taken up afresh.
@@ -1809,13 +1810,14 @@ enum ExtensionShims {
                     context.loadBackgroundContent { error in MainActor.assumeIsolated { finish(error) } }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 8) { finish(Unsupported(what: "no answer from WebKit")) }
                 }
+                owner.noteHost(id)
                 guard error != nil else {
                     owner.confirmWorker(id)
                     return nil
                 }
                 if attempt < 2 { try? await Task.sleep(for: .milliseconds(400)) }
             }
-            owner.revive(id, because: "its worker wouldn't start")
+            owner.revive(id, because: "its worker wouldn't start", via: .wake)
             return nil
         // Whether this extension was loaded before in this run of the
         // browser ("reload"), or installed before it started ("launch"):
@@ -1857,7 +1859,7 @@ enum ExtensionShims {
         // A page found the worker gone though WebKit believes it runs (see
         // the shim's ping).
         case "background.revive":
-            owner.revive(id, because: "its worker stopped answering")
+            owner.revive(id, because: "its worker stopped answering", via: .ping)
             return nil
 
         // MARK: what went wrong inside
