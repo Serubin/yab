@@ -35,6 +35,20 @@ enum ExtensionWorkerHealth {
         let pages: Int
     }
 
+    /// A page as the census shows it: its process, its address and the controller that owns it.
+    struct Page: Equatable {
+        let pid: Int32
+        let scheme: String?
+        let host: String?
+        let owner: ObjectIdentifier?
+    }
+
+    /// The processes showing a page at one extension's address that belongs to `owner`: the same
+    /// extension in another sign-in has the same address and its own controller.
+    static func hostPIDs(of pages: [Page], scheme: String?, host: String?, owner: ObjectIdentifier) -> [Int32] {
+        pages.filter { $0.owner == owner && $0.scheme == scheme && $0.host == host }.map(\.pid)
+    }
+
     /// Why `staleDecision` ended nothing; the pids are the hosts that kept it from acting.
     enum Skip: Equatable {
         case noHosts

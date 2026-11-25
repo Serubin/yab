@@ -110,6 +110,22 @@ struct ExtensionWorkerHealthTests {
         #expect(Health.staleDecision([census, []], hosts: [41], spare: []) == .skip(.notInCensus([41])))
     }
 
+    /// One extension signed in twice has one address and two controllers; each records only its own pages.
+    @Test func twoSignInsOfOneExtensionNeverRecordEachOthersProcesses() {
+        let first = NSObject(), second = NSObject()
+        let a = ObjectIdentifier(first), b = ObjectIdentifier(second)
+        typealias Page = ExtensionWorkerHealth.Page
+        let pages: [Page] = [
+            .init(pid: 100, scheme: "webkit-extension", host: "abc", owner: a),
+            .init(pid: 200, scheme: "webkit-extension", host: "abc", owner: b),
+            .init(pid: 300, scheme: "webkit-extension", host: "other", owner: a),
+            .init(pid: 400, scheme: "https", host: "abc", owner: a),
+            .init(pid: 500, scheme: "webkit-extension", host: "abc", owner: nil),
+        ]
+        #expect(ExtensionWorkerHealth.hostPIDs(of: pages, scheme: "webkit-extension", host: "abc", owner: a) == [100])
+        #expect(ExtensionWorkerHealth.hostPIDs(of: pages, scheme: "webkit-extension", host: "abc", owner: b) == [200])
+    }
+
     @Test func aSkipIsKeyedByItsKindAlone() {
         #expect(ExtensionWorkerHealth.Skip.allHavePages([1]).key == ExtensionWorkerHealth.Skip.allHavePages([2, 3]).key)
         #expect(ExtensionWorkerHealth.Skip.noHosts.key != ExtensionWorkerHealth.Skip.noCensus.key)

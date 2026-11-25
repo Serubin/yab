@@ -3,6 +3,7 @@ import SwiftUI
 import WebKit
 import Combine
 import CryptoKit
+import os
 
 // Chrome extensions, on WebKit.
 //
@@ -79,6 +80,7 @@ final class Extensions: NSObject, ObservableObject {
     private static let pages = ProcessInfo.processInfo.environment["YAB_EXT_PAGES"]
 
     let controller: WKWebExtensionController
+    private static let log = Logger(subsystem: Store.productionBundleID, category: "Extensions")
     /// Dynamic action choices belong to this extension profile, including
     /// while its background worker/context is asleep.
     var popupPaths: [String: [String: String]] = [:]
@@ -2024,14 +2026,13 @@ final class Extensions: NSObject, ObservableObject {
             case .allowed: break
             case .stopped:
                 noteError("its worker keeps failing to start; Pane stopped restarting it", for: id)
-                NSLog("Extensions: %@ restart (%@) refused: %@ restarts in %@ minutes, Pane stopped restarting it", id, path.rawValue,
-                      String(ExtensionWorkerHealth.Restarts.limit), String(Int(ExtensionWorkerHealth.Restarts.window / 60)))
+                say("\(id) restart (\(path.rawValue)) refused: \(ExtensionWorkerHealth.Restarts.limit) restarts in \(Int(ExtensionWorkerHealth.Restarts.window / 60)) minutes, Pane stopped restarting it")
                 return
             case .refused: return
             }
         }
         revived[id] = Date()
-        NSLog("Extensions: %@ restart (%@): %@", id, path.rawValue, reason)
+        say("\(id) restart (\(path.rawValue)): \(reason)")
         noteError("had to restart: \(reason)", for: id)
         // Its popup goes with it; it is opened again once the extension is back.
         let popup = ExtensionPopup.shared.extensionID == id ? ExtensionPopup.shared.view?.url : nil
@@ -2050,7 +2051,12 @@ final class Extensions: NSObject, ObservableObject {
     /// A line of the unified log about the worker workaround, once per kind per ten minutes.
     private func logOnce(_ id: String, _ kind: String, _ text: String) {
         guard logGate.allow(id + "|" + kind) else { return }
-        NSLog("Extensions: %@ %@", id, text)
+        say("\(id) \(text)")
+    }
+
+    /// A line of the unified log (`log show`), public so the extension id and pids are readable.
+    private func say(_ text: String) {
+        Self.log.notice("Extensions: \(text, privacy: .public)")
     }
 
     /// The steps a watchdog takes, on demand, for the bench in a test world.
@@ -2074,7 +2080,8 @@ final class Extensions: NSObject, ObservableObject {
             let page = contexts[id].flatMap(Self.backgroundView)
             let current = (page?.value(forKey: "_webProcessIdentifier") as? NSNumber)?.intValue ?? 0
             let known: [[String: Any]] = (hosts[id] ?? [:]).sorted { $0.key < $1.key }.map { ["pid": Int($0.key), "started": $0.value] }
-            return ["hosts": known, "current": current, "census": Self.censusForTesting()]
+            let attributed = contexts[id].map { attributedHosts($0).map(Int.init) } ?? []
+            return ["hosts": known, "current": current, "attributed": attributed, "census": Self.censusForTesting()]
         case "close-host":
             // As WebKit's idle unload does: the page goes, its process stays the extension's worker process.
             guard let page = contexts[id].flatMap(Self.backgroundView) else { return ["closed": false] }
@@ -2152,7 +2159,7 @@ final class Extensions: NSObject, ObservableObject {
         var seen = (hosts[id] ?? [:]).filter { Self.startTime(of: $0.key) == $0.value }
         defer { hosts[id] = seen }
         guard let context = contexts[id] else { return }
-        var pids: Set<Int32> = Set(Self.contentProcesses(showing: context.baseURL))
+        var pids = Set(attributedHosts(context))
         if let page = Self.backgroundView(context),
            let pid = (page.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value { pids.insert(pid) }
         for pid in pids where pid > 0 {
@@ -2208,7 +2215,9 @@ final class Extensions: NSObject, ObservableObject {
     /// so the reload's worker starts beside its new background page. Says why when it ends nothing.
     /// `waiting`: its page was just unloaded, so it is given a moment to be gone from its process.
     private func endStaleHosts(of id: String, waiting: Bool = true) async {
-        guard endingHosts.insert(id).inserted else { return }
+        // A run in flight started before this caller's unload: wait for it, then take a pass of its own.
+        while endingHosts.contains(id) { try? await Task.sleep(for: .milliseconds(100)) }
+        endingHosts.insert(id)
         defer { endingHosts.remove(id) }
         let known = (hosts[id] ?? [:]).filter { Self.startTime(of: $0.key) == $0.value }
         func census(_ all: [ExtensionWorkerHealth.ContentProcess]) -> String {
@@ -2245,22 +2254,30 @@ final class Extensions: NSObject, ObservableObject {
             + [ended.isEmpty ? nil : "ended \(list(ended))", missed.isEmpty ? nil : "could not end \(list(missed))"]
                 .compactMap { $0 }.joined(separator: ", ")
         noteError(line, for: id, counted: false)
-        NSLog("Extensions: %@ %@", id, line)
+        say("\(id) \(line)")
     }
 
-    /// The pids of the page processes showing a page at `base`, the address of an extension's own pages.
-    static func contentProcesses(showing base: URL) -> [Int32] {
+    /// The processes showing a page at this extension's address under this instance's controller.
+    private func attributedHosts(_ context: WKWebExtensionContext) -> [Int32] {
+        ExtensionWorkerHealth.hostPIDs(of: Self.censusPages(), scheme: context.baseURL.scheme, host: context.baseURL.host,
+                                       owner: ObjectIdentifier(controller))
+    }
+
+    /// Every page in every WebKit page process, for `ExtensionWorkerHealth.hostPIDs`.
+    static func censusPages() -> [ExtensionWorkerHealth.Page] {
         dispatchPrecondition(condition: .onQueue(.main))
         let info = NSSelectorFromString("_webContentProcessInfo")
         guard WKProcessPool.responds(to: info) else { return [] }
         return autoreleasepool {
             guard let list = WKProcessPool.perform(info)?.takeUnretainedValue() as? [NSObject] else { return [] }
-            return list.compactMap { process -> Int32? in
+            return list.flatMap { process -> [ExtensionWorkerHealth.Page] in
                 guard process.responds(to: NSSelectorFromString("webViews")),
                       let views = process.value(forKey: "webViews") as? [WKWebView],
-                      views.contains(where: { $0.url?.scheme == base.scheme && $0.url?.host == base.host }),
-                      let pid = (process.value(forKey: "pid") as? NSNumber)?.int32Value else { return nil }
-                return pid
+                      let pid = (process.value(forKey: "pid") as? NSNumber)?.int32Value else { return [] }
+                return views.map {
+                    .init(pid: pid, scheme: $0.url?.scheme, host: $0.url?.host,
+                          owner: $0.configuration.webExtensionController.map(ObjectIdentifier.init))
+                }
             }
         }
     }
@@ -2322,7 +2339,7 @@ final class Extensions: NSObject, ObservableObject {
     /// context. For Move from Tampermonkey.
     func restart(_ id: String) async {
         guard contexts[id] != nil, let item = installed.first(where: { $0.id == id }), item.enabled else { return }
-        NSLog("Extensions: %@ restart (restart): Move from Tampermonkey", id)
+        say("\(id) restart (restart): Move from Tampermonkey")
         noteHost(id)
         unload(id)
         await endStaleHosts(of: id)
