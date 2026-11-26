@@ -8,16 +8,29 @@ in a page.
 
     python3 evals/extension-empty-worker/run.py --world bw-empty --id ID --rounds 6
 
-`--scenario early-close` loads the slow-report fixture instead and closes its host page
-before the worker reports (WebKit's idle unload), then takes each revive path in turn,
-printing the recorded hosts and Pane's own log lines after each:
+`--scenario early-close` loads a fixture instead and closes its host page before the worker
+reports (WebKit's idle unload), then takes each revive path in turn. After each it prints a
+verdict: whether the new worker reported, and whether WebKit created it in its client's
+process, from WebKit's and Pane's own log lines:
 
     python3 evals/extension-empty-worker/run.py --world t114 --scenario early-close
+    python3 evals/extension-empty-worker/run.py --world t119 --scenario early-close \
+        --close-at 5 --first-at 6 --paths revive --repeat 3
+
+`--fixture never-idle` (in a world of its own) is a worker whose start outlasts Pane's wait for its
+process to leave.
+
+`--scenario idle-unload` closes nothing: it waits for WebKit's own idle unload of the host page,
+then takes the wake path and prints the same verdict:
+
+    python3 evals/extension-empty-worker/run.py --world t119 --scenario idle-unload --repeat 2
 """
 import argparse
 import json
+import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -25,39 +38,119 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import yab_socket  # noqa: E402
 
 
-FIXTURE = Path(__file__).resolve().parent / "fixtures" / "slow-report"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+NAMES = {"slow-report": "Slow Report", "never-idle": "Never Idle"}
+FRESH = "creating a new service worker process"
+SAID = ("Extensions:", "Created service worker", "registerWorkerClientProcess", "unregisterWorkerClientProcess",
+        "WebProcessPool::establishRemoteWorkerContextConnectionToNetworkProcess", "requestTermination", "shutDown")
+
+
+def stamp(at=None):
+    """The unified log's own local-time form, which sorts as text."""
+    at = time.time() if at is None else at
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) + f".{int(at % 1 * 1000):03d}"
 
 
 def pane_log(since):
-    """Pane Dev's own lines about its worker workaround, since `since` seconds ago."""
+    """Pane Dev's and WebKit's lines about its worker, from the wall-clock time `since` on."""
     app = Path(__file__).resolve().parents[2] / "build" / "Pane Dev.app"
-    said = " OR ".join(f'eventMessage CONTAINS "{m}"' for m in ("Extensions:", "Created service worker", "registerWorkerClientProcess"))
+    said = " OR ".join(f'eventMessage CONTAINS "{m}"' for m in SAID)
     out = subprocess.run(
-        ["/usr/bin/log", "show", "--last", f"{int(since) + 5}s", "--predicate",
+        ["/usr/bin/log", "show", "--start", stamp(since)[:19], "--predicate",
          f'process == "pane" AND processImagePath CONTAINS "{app}" AND ({said})',
          "--style", "compact"], capture_output=True, text=True, check=False).stdout
-    return [line[11:] for line in out.splitlines()[1:]]
+    return [line[11:] for line in out.splitlines()[1:] if line[:23] >= stamp(since)]
+
+
+def placed(lines, since):
+    """The last worker WebKit created from `since` on, and the client that registered for one."""
+    after = [line for line in lines if line[:12] >= stamp(since)[11:]]
+    last = lambda pattern: next((int(m.group(1)) for m in (re.search(pattern, l) for l in reversed(after)) if m), None)
+    return last(r"Created service worker \d+ in process PID (\d+)"), last(r"registerWorkerClientProcess.*clientPID=(\d+)")
 
 
 def failing_wakes(life, a):
     """Five failing wakes in a row: at most three restarts, and one "stopped restarting" line."""
-    t = time.monotonic()
+    t = time.time()
     time.sleep(a.settle)
     for n in range(5):
         print(json.dumps({"event": "force-wake", "n": n + 1, **life("force-wake")}), flush=True)
         time.sleep(a.settle)
-    lines = [l for l in pane_log(time.monotonic() - t + 30) if "Extensions:" in l and "restart (" in l]
+    lines = [l for l in pane_log(t - 30) if "Extensions:" in l and "restart (" in l]
     print(json.dumps({"event": "log", "restart_lines": len([l for l in lines if "refused" not in l]),
                       "stopped_lines": len([l for l in lines if "stopped restarting" in l]), "lines": lines}), flush=True)
 
 
+def fresh_start(ask, life, eid):
+    """Unloads it, lets its processes leave, loads it again, and returns when its worker started."""
+    life("unload")
+    # Up to a minute: a first install can still be in never-idle's 28 s start.
+    for _ in range(240):
+        if not any(row.get("workers") for row in life("hosts")["census"]):
+            break
+        time.sleep(0.25)
+    else:
+        print(json.dumps({"event": "warning", "text": "a worker process stayed after unload"}), flush=True)
+
+    # Both block until the worker finishes its 15 s start; the wake starts one WebKit left asleep.
+    def load():
+        life("load")
+        life("wake")
+
+    threading.Thread(target=load, daemon=True).start()
+    for _ in range(600):
+        now = life("hosts")
+        if any(row["pid"] == now["current"] and row.get("workers") for row in now["census"] if now["current"]):
+            return time.monotonic()
+        time.sleep(0.1)
+    sys.exit("its worker didn't start")
+
+
+def take(life, path, a, closed):
+    """One revive path, and the verdict on the worker that came after it."""
+    began, t = time.time(), time.monotonic()
+    did = life(path)
+    heard = {"reported": False}
+    while time.monotonic() - t < a.patience:
+        heard = life("heard")
+        # A report from before this path is the worker it replaces.
+        if heard.get("reported") and heard["ago"] < time.monotonic() - t:
+            break
+        heard = {"reported": False}
+        time.sleep(0.5)
+    took = round(time.monotonic() - t, 1)
+    time.sleep(a.settle)
+    lines = pane_log(closed)
+    created, client = placed(lines, began)
+    verdict = {"event": "verdict", "path": path, "reported": bool(heard.get("reported")),
+               "onConnect": "runtime.onConnect" in heard.get("events", []), "after": took,
+               "created_in": created, "client": client, "beside_client": created is not None and created == client,
+               "fresh_worker_processes": sum(FRESH in l for l in lines),
+               "pane": [l for l in lines if "Extensions:" in l]}
+    print(json.dumps({"event": path, "did": did, "hosts": life("hosts"), "log": lines}), flush=True)
+    print(json.dumps(verdict), flush=True)
+    return verdict
+
+
+def idle_unload(life, a):
+    """Waits for WebKit to unload the idle host page itself, then wakes it."""
+    since, t = time.time(), time.monotonic()
+    while life("hosts")["current"]:
+        if time.monotonic() - t > 240:
+            sys.exit("WebKit didn't unload its idle page")
+        time.sleep(2)
+    print(json.dumps({"event": "idle unload", "after": round(time.monotonic() - t, 1), **life("hosts")}), flush=True)
+    return take(life, "wake", a, since)
+
+
 def early_close(ask, a):
+    name = NAMES[a.fixture]
     listed = lambda: ask({"do": "extensions"}).get("extensions", [])
-    ext = next((x for x in listed() if x.get("name") == "Slow Report"), None)
+    ext = next((x for x in listed() if x.get("name") == name), None)
     if not ext:
-        ask({"do": "ext-folder", "path": str(FIXTURE), "yes": True}, timeout=60)
+        ask({"do": "ext-folder", "path": str(FIXTURES / a.fixture), "yes": True}, timeout=60)
     for _ in range(120):
-        ext = ext or next((x for x in listed() if x.get("name") == "Slow Report"), None)
+        ext = ext or next((x for x in listed() if x.get("name") == name), None)
         if ext and ask({"do": "ext-diagnostics", "id": ext["id"]}).get("loaded"):
             break
         time.sleep(0.5)
@@ -65,39 +158,39 @@ def early_close(ask, a):
         sys.exit("the fixture didn't install")
     eid = ext["id"]
     life = lambda step, **kw: ask({"do": "ext-lifecycle", "id": eid, "step": step, **kw}, timeout=90)
-    for _ in range(120):
-        item = next((x for x in ask({"do": "extensions"}).get("extensions", []) if x["id"] == eid), {})
-        if any("worker started" in line for line in item.get("reported", [])):
-            break
-        time.sleep(0.5)
-    if a.scenario == "failing-wakes":
-        return failing_wakes(life, a)
-    started = time.monotonic()
-    time.sleep(max(0, a.close_at - (time.monotonic() - started)))
-    if not a.no_close:
-        print(json.dumps({"event": "close-host", "after": round(time.monotonic() - started, 1), **life("close-host")}), flush=True)
-    time.sleep(1)
-    before = life("hosts")
-    print(json.dumps({"event": "hosts after close", **before}), flush=True)
-    time.sleep(max(0, a.first_at - (time.monotonic() - started)))
-    for path in a.paths.split(","):
-        t = time.monotonic()
-        did = life(path)
-        time.sleep(a.settle)
-        now = life("hosts")
-        print(json.dumps({"event": path, "did": did, "hosts": now, "heard": life("heard"), "log": pane_log(time.monotonic() - t + 30)}), flush=True)
-        # Wait for the new worker, then take its host page down the way WebKit does, for the next path.
-        time.sleep(a.patience)
+    verdicts = []
+    for n in range(1, a.repeat + 1):
+        started = fresh_start(ask, life, eid)
+        print(json.dumps({"event": "worker start", "repeat": n}), flush=True)
+        if a.scenario == "failing-wakes":
+            return failing_wakes(life, a)
+        if a.scenario == "idle-unload":
+            verdicts.append({"repeat": n, **idle_unload(life, a)})
+            continue
+        time.sleep(max(0, a.close_at - (time.monotonic() - started)))
+        closed = time.time()
         if not a.no_close:
-            life("close-host")
-            time.sleep(2)
+            print(json.dumps({"event": "close-host", "after": round(time.monotonic() - started, 1), **life("close-host")}), flush=True)
+        time.sleep(max(0, min(1, a.first_at - (time.monotonic() - started))))
+        print(json.dumps({"event": "hosts after close", **life("hosts")}), flush=True)
+        time.sleep(max(0, a.first_at - (time.monotonic() - started)))
+        for i, path in enumerate(a.paths.split(",")):
+            if i and not a.no_close:
+                # Takes the last path's host page down the way WebKit does, for this one.
+                closed = time.time()
+                life("close-host")
+                time.sleep(2)
+            verdicts.append({"repeat": n, **take(life, path, a, closed)})
+    good = [v for v in verdicts if v["reported"] and v["onConnect"] and v["beside_client"]]
+    print(json.dumps({"event": "summary", "verdicts": len(verdicts), "reported_beside_client": len(good),
+                      "fresh_worker_processes": sum(v["fresh_worker_processes"] for v in verdicts)}))
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--world", required=True)
     p.add_argument("--id")
-    p.add_argument("--scenario", choices=["rounds", "early-close", "failing-wakes"], default="rounds")
+    p.add_argument("--scenario", choices=["rounds", "early-close", "failing-wakes", "idle-unload"], default="rounds")
     p.add_argument("--close-at", type=float, default=13, help="seconds after the worker starts that its host page is closed")
     p.add_argument("--paths", default="revive,wake,restart")
     p.add_argument("--no-close", action="store_true", help="leave the host page up: the first path lands while it still hosts the starting worker")
@@ -106,7 +199,9 @@ def main():
     p.add_argument("--rounds", type=int, default=6)
     p.add_argument("--steps", default="revive,reload,restart,stall-revive")
     p.add_argument("--settle", type=float, default=6)
-    p.add_argument("--patience", type=float, default=30)
+    p.add_argument("--patience", type=float, default=40, help="seconds a new worker has to report")
+    p.add_argument("--fixture", choices=sorted(NAMES), default="slow-report")
+    p.add_argument("--repeat", type=int, default=1, help="reruns of early-close or idle-unload, each from a fresh worker start")
     p.add_argument("--stall", type=float, default=12)
     a = p.parse_args()
     sock = None
@@ -117,7 +212,7 @@ def main():
     if sock is None:
         sys.exit("no bench socket for world " + a.world)
     ask = yab_socket.asker(sock)
-    if a.scenario in ("early-close", "failing-wakes"):
+    if a.scenario != "rounds":
         return early_close(ask, a)
     if not a.id:
         sys.exit("--id is required")

@@ -1793,7 +1793,9 @@ enum ExtensionShims {
         case "background.wake":
             guard context.webExtension.hasBackgroundContent else { return nil }
             owner.trace(id, "a page woke the worker")
-            await owner.endHostsLeftByUnload(id, in: context)
+            let recovery = await owner.endHostsLeftByUnload(id, in: context)
+            // A restart during that wait took this context with it.
+            guard owner.contexts[id] === context else { return nil }
             // WebKit sometimes fails to start a worker again after unloading
             // it, and then never tries again: every message waits for ever.
             // Tried twice more, then the extension is taken up afresh.
@@ -1812,7 +1814,7 @@ enum ExtensionShims {
                 }
                 owner.noteHost(id)
                 guard error != nil else {
-                    owner.confirmWorker(id)
+                    owner.confirmWorker(id, in: context, after: recovery)
                     return nil
                 }
                 if attempt < 2 { try? await Task.sleep(for: .milliseconds(400)) }

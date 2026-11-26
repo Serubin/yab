@@ -30,9 +30,11 @@ enum ExtensionWorkerHealth {
 
     /// A WebKit page process as `+[WKProcessPool _webContentProcessInfo]` describes it.
     /// `pages` is -1 when WebKit gave a page list of a shape this doesn't know.
+    /// `workers` is its `runningServiceWorkers`; nil on a WebKit without it.
     struct ContentProcess: Equatable {
         let pid: Int32
         let pages: Int
+        var workers: Bool? = nil
     }
 
     /// A page as the census shows it: its process, its address and the controller that owns it.
@@ -111,6 +113,69 @@ enum ExtensionWorkerHealth {
         let paged = seen.filter { $0.1.contains { ($0 ?? 0) > 0 } }.map(\.0).sorted()
         if !paged.isEmpty { return .skip(.allHavePages(paged)) }
         return .skip(.notInCensus(seen.map(\.0).sorted()))
+    }
+
+    /// The recorded hosts still running, the spare aside: waited for before the next host page loads.
+    static func formerHostsUp(_ census: [ContentProcess], hosts: Set<Int32>, spare: Set<Int32>) -> Set<Int32> {
+        hosts.subtracting(spare).intersection(census.map(\.pid))
+    }
+
+    /// Each of `hosts` has a page in every census, so none of them can leave. -1 is not a page.
+    static func heldByPages(_ censuses: [[ContentProcess]], hosts: Set<Int32>) -> Bool {
+        !hosts.isEmpty && !censuses.isEmpty && censuses.allSatisfy { census in
+            hosts.allSatisfy { pid in census.contains { $0.pid == pid && $0.pages > 0 } }
+        }
+    }
+
+    /// How soon after ending a host a new page-less process counts as WebKit's relaunch of it, in microseconds.
+    static let relaunchWindow: UInt64 = 2_000_000
+
+    /// WebKit's relaunch of a process Pane just ended: new since, page-less, and started within `window` of it.
+    static func replacements(before: [ContentProcess], after: [ContentProcess], started: [Int32: UInt64],
+                             endedAt: UInt64, window: UInt64 = relaunchWindow, spare: Set<Int32>) -> Set<Int32> {
+        let old = Set(before.map(\.pid))
+        let new = after.filter { process in
+            guard process.pid > 0, process.pages == 0, !old.contains(process.pid), !spare.contains(process.pid),
+                  let start = started[process.pid] else { return false }
+            return start >= endedAt && start - endedAt <= window
+        }
+        return Set(new.map(\.pid))
+    }
+
+    /// Where the worker runs, relative to the new background page.
+    enum Placement: Equatable {
+        case beside
+        /// In this page-less process instead: the only case acted on.
+        case outside(Int32)
+        case unknown(Unplaced)
+    }
+
+    enum Unplaced: String, Equatable {
+        case noCensus = "WebKit gave no process list"
+        case noPage = "its page's process is not in the process list"
+        case noWorkerFlag = "WebKit does not say which processes run service workers"
+        case unknownPages = "a process has a page list of unknown shape"
+        case noSuspect = "no worker seen in its page's process or in one Pane suspects"
+        case severalSuspects = "more than one suspect process runs service workers"
+    }
+
+    /// `suspects` are the former hosts and relaunches that could hold the worker.
+    static func placement(_ censuses: [[ContentProcess]], page: Int32, suspects: Set<Int32>, spare: Set<Int32>) -> Placement {
+        guard !censuses.isEmpty else { return .unknown(.noCensus) }
+        func seen(_ pid: Int32) -> [ContentProcess] { censuses.compactMap { census in census.first { $0.pid == pid } } }
+        let host = seen(page)
+        guard host.count == censuses.count else { return .unknown(.noPage) }
+        guard host.allSatisfy({ $0.workers != nil }) else { return .unknown(.noWorkerFlag) }
+        if host.allSatisfy({ $0.workers == true }) { return .beside }
+        guard host.allSatisfy({ $0.workers == false }) else { return .unknown(.noSuspect) }
+        let others = suspects.subtracting(spare).subtracting([page])
+        if others.contains(where: { seen($0).contains { $0.pages == -1 } }) { return .unknown(.unknownPages) }
+        let holding = others.filter { pid in
+            let rows = seen(pid)
+            return rows.count == censuses.count && rows.allSatisfy { $0.pages == 0 && $0.workers == true }
+        }
+        guard let outside = holding.first else { return .unknown(.noSuspect) }
+        return holding.count == 1 ? .outside(outside) : .unknown(.severalSuspects)
     }
 
     /// One line per key per `window`, so a check that runs on every restart doesn't fill the log.

@@ -180,6 +180,84 @@ struct ExtensionWorkerHealthTests {
         #expect(v17 == .stopped)
     }
 
+    @Test func formerHostsUpLeavesOutTheSpareAndTheGone() {
+        let census: [Process] = [.init(pid: 10, pages: 0), .init(pid: 11, pages: 1), .init(pid: 12, pages: 0), .init(pid: 99, pages: 0)]
+        #expect(ExtensionWorkerHealth.formerHostsUp(census, hosts: [10, 11, 12, 13], spare: [12]) == [10, 11])
+        #expect(ExtensionWorkerHealth.formerHostsUp(census, hosts: [13], spare: []).isEmpty)
+        #expect(ExtensionWorkerHealth.formerHostsUp([], hosts: [10], spare: []).isEmpty)
+    }
+
+    @Test func onlyHostsThatAllKeepAPageAreHeld() {
+        let census: [Process] = [.init(pid: 10, pages: 1), .init(pid: 11, pages: 2), .init(pid: 12, pages: 0), .init(pid: 13, pages: -1)]
+        #expect(ExtensionWorkerHealth.heldByPages([census, census], hosts: [10, 11]))
+        for hosts: Set<Int32> in [[12], [10, 12], [10, 14], [13], [10, 13], []] {
+            #expect(!ExtensionWorkerHealth.heldByPages([census, census], hosts: hosts))
+        }
+        #expect(!ExtensionWorkerHealth.heldByPages([], hosts: [10]))
+        // A page lost, or the process gone, in any one census.
+        for later: [Process] in [[.init(pid: 10, pages: 0)], []] {
+            #expect(!ExtensionWorkerHealth.heldByPages([census, later], hosts: [10]))
+        }
+    }
+
+    @Test func aRelaunchIsANewPagelessProcessStartedJustAfterTheEnd() {
+        let ended: UInt64 = 5_000_000_000
+        let before: [Process] = [.init(pid: 1, pages: 0), .init(pid: 2, pages: 1)]
+        // 3 is the relaunch; 4 is too early, 5 too late, 6 and 7 not page-less, 8 the spare, 1 not new, 9 of unknown start.
+        let after: [Process] = [
+            .init(pid: 1, pages: 0), .init(pid: 3, pages: 0), .init(pid: 4, pages: 0), .init(pid: 5, pages: 0),
+            .init(pid: 6, pages: 1), .init(pid: 7, pages: -1), .init(pid: 8, pages: 0), .init(pid: 9, pages: 0),
+        ]
+        let started: [Int32: UInt64] = [
+            1: ended + 1000, 3: ended + 3000, 4: ended - 1, 5: ended + 2_100_000,
+            6: ended + 3000, 7: ended + 3000, 8: ended + 3000,
+        ]
+        #expect(ExtensionWorkerHealth.replacements(before: before, after: after, started: started, endedAt: ended, spare: [8]) == [3])
+        let edges: [Int32: UInt64] = [3: ended, 4: ended + ExtensionWorkerHealth.relaunchWindow]
+        #expect(ExtensionWorkerHealth.replacements(before: before, after: after, started: edges, endedAt: ended, spare: []) == [3, 4])
+    }
+
+    private func process(_ pid: Int32, _ pages: Int, _ workers: Bool?) -> Process {
+        .init(pid: pid, pages: pages, workers: workers)
+    }
+
+    @Test func aWorkerInItsPagesProcessIsBesideIt() {
+        // A suspect still running a worker doesn't matter once the page's own process runs one.
+        let census = [process(100, 1, true), process(200, 0, true)]
+        #expect(ExtensionWorkerHealth.placement([census, census], page: 100, suspects: [200], spare: []) == .beside)
+        #expect(ExtensionWorkerHealth.placement([census], page: 100, suspects: [], spare: []) == .beside)
+    }
+
+    @Test func aWorkerInAPagelessSuspectInBothCensusesIsOutside() {
+        let census = [process(100, 1, false), process(200, 0, true), process(300, 0, true)]
+        #expect(ExtensionWorkerHealth.placement([census, census], page: 100, suspects: [200], spare: []) == .outside(200))
+        // 300 runs a worker too but is no suspect: another extension's.
+        typealias Placement = ExtensionWorkerHealth.Placement
+        let none = Placement.unknown(.noSuspect)
+        for changed in [process(200, 0, false), process(200, 1, true)] {
+            let other = [process(100, 1, false), changed]
+            #expect(ExtensionWorkerHealth.placement([census, other], page: 100, suspects: [200], spare: []) == none)
+        }
+        #expect(ExtensionWorkerHealth.placement([census, [process(100, 1, false)]], page: 100, suspects: [200], spare: []) == none)
+        #expect(ExtensionWorkerHealth.placement([census, census], page: 100, suspects: [200], spare: [200]) == none)
+        #expect(ExtensionWorkerHealth.placement([census, census], page: 100, suspects: [], spare: []) == none)
+        // The page's process starting its worker between the censuses is not yet a verdict.
+        let started = [process(100, 1, true), process(200, 0, true)]
+        #expect(ExtensionWorkerHealth.placement([census, started], page: 100, suspects: [200], spare: []) == none)
+    }
+
+    @Test func aPlacementThatCannotBeToldSaysWhy() {
+        let census = [process(100, 1, false), process(200, 0, true), process(300, 0, true)]
+        #expect(ExtensionWorkerHealth.placement([], page: 100, suspects: [200], spare: []) == .unknown(.noCensus))
+        let unflagged = [process(100, 1, nil), process(200, 0, nil)]
+        #expect(ExtensionWorkerHealth.placement([unflagged, unflagged], page: 100, suspects: [200], spare: []) == .unknown(.noWorkerFlag))
+        #expect(ExtensionWorkerHealth.placement([census, census], page: 101, suspects: [200], spare: []) == .unknown(.noPage))
+        #expect(ExtensionWorkerHealth.placement([census, census], page: 0, suspects: [200], spare: []) == .unknown(.noPage))
+        #expect(ExtensionWorkerHealth.placement([census, census], page: 100, suspects: [200, 300], spare: []) == .unknown(.severalSuspects))
+        let shapeless = [process(100, 1, false), process(200, -1, true)]
+        #expect(ExtensionWorkerHealth.placement([census, shapeless], page: 100, suspects: [200], spare: []) == .unknown(.unknownPages))
+    }
+
     @Test func restartsAreBoundedThenFreedByTime() {
         var restarts = ExtensionWorkerHealth.Restarts()
         for i in 0..<ExtensionWorkerHealth.Restarts.limit {
