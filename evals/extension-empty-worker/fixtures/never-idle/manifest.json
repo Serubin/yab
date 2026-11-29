@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Never Idle",
+  "version": "1.0",
+  "description": "A worker with a 28 s busy start, so its process stays past the 20 s wait for it to leave.",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["storage"]
+}
