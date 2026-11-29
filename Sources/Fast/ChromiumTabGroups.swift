@@ -2,7 +2,7 @@ import AppKit
 import YabCoreClient
 
 /// What Chrome's extensions see as a window: a Yab window's Chromium pages,
-/// per profile, in the column's order, the one on screen active. Without it
+/// per profile, in the column's order, the one on screen active, a peek too. Without it
 /// each page is a window of its own, since each has a concealed native one.
 /// Pages not built yet are not listed: Chrome has nothing for them.
 @MainActor
@@ -70,13 +70,16 @@ final class ChromiumTabGroups {
             var active: [String: String] = [:]
             var groups: [String: Int] = [:], pinned: [String: JSONValue] = [:], openers: [String: JSONValue] = [:]
             let all = browser.tabs + browser.parkedTabs + browser.outside
-            for tab in browser.tabs + browser.parkedTabs where !tab.shy {
+            // A peek on screen goes last, as the active tab: never the page under it.
+            let front = browser.extensionFront
+            let peek = browser.peekShown(over: browser.activeID).flatMap { page in browser.outside.first { $0 === page } }
+            for tab in browser.tabs + browser.parkedTabs + [peek].compactMap({ $0 }) where !tab.shy {
                 guard let page = tab.builtPage as? ChromiumPage, let remote = page.remoteID else { continue }
                 byProfile[page.profile, default: []].append(remote)
                 pinned[remote] = .bool(tab.pin != nil)
                 if let opener = tab.opener, let source = all.first(where: { $0.id == opener }), let native = (source.builtPage as? ChromiumPage)?.remoteID { openers[remote] = .string(native) }
                 groups[remote] = tab.nest.map { ExtensionGroups.id(of: $0.id) } ?? -1
-                if tab.id == browser.activeID { active[page.profile] = remote }
+                if tab.id == front?.id { active[page.profile] = remote }
             }
             for (profile, tabs) in byProfile {
                 let key = "\(ObjectIdentifier(browser))/\(profile)"

@@ -71,8 +71,8 @@ enum ExtensionCapture {
         if sources.contains("tab") { kinds.insert(.tabs) }
         if sources.contains("window") { kinds.insert(.windows) }
         if sources.contains("screen") { kinds.insert(.screens) }
-        let visible = owner.visibleTabs
-        let anchor = tabIndex.flatMap { visible.indices.contains($0) ? visible[$0] : nil } ?? browser.active
+        let listed = owner.listedTabs
+        let anchor = tabIndex.flatMap { listed.indices.contains($0) ? listed[$0] : nil } ?? browser.extensionFront
         guard !kinds.isEmpty, let anchor else { return ["id": ""] }
         let name = context.webExtension.displayName ?? "An extension"
         return await withCheckedContinuation { continuation in
@@ -98,9 +98,9 @@ enum ExtensionCapture {
     /// tabCapture.getMediaStreamId: a tab the extension was invoked on, its
     /// button or menu pressed there (activeTab), as Chromium asks.
     static func tabStream(tabIndex: Int, context: WKWebExtensionContext, owner: Extensions) throws -> String {
-        let visible = owner.visibleTabs
-        guard visible.indices.contains(tabIndex) else { throw ExtensionShims.Unsupported(what: "No tab with that id") }
-        let tab = visible[tabIndex]
+        let listed = owner.listedTabs
+        guard listed.indices.contains(tabIndex) else { throw ExtensionShims.Unsupported(what: "No tab with that id") }
+        let tab = listed[tabIndex]
         guard context.hasActiveUserGesture(in: owner.adapter(for: tab)) else {
             throw ExtensionShims.Unsupported(what: "Extension has not been invoked for the current page (see activeTab permission). Chrome pages cannot be captured.")
         }

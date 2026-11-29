@@ -190,12 +190,12 @@ final class ExtensionDebugger: ObservableObject {
     private func find(_ spec: [String: Any], owner: Extensions) -> Tab? {
         let index = (spec["index"] as? NSNumber)?.intValue ?? -1
         let url = spec["url"] as? String ?? ""
-        let visible = owner.visibleTabs
+        let listed = owner.listedTabs
         func same(_ tab: Tab) -> Bool {
             let address = tab.address?.absoluteString ?? ""
             return url.isEmpty || address == url || address.isEmpty || url == "about:blank"
         }
-        if visible.indices.contains(index), same(visible[index]) { return visible[index] }
+        if listed.indices.contains(index), same(listed[index]) { return listed[index] }
         guard !url.isEmpty else { return nil }
         // Only its own sign-in's pages.
         let all = BrowserWindows.shared.browsers.flatMap(\.tabs).filter(owner.seen)

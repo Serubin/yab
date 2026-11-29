@@ -813,6 +813,12 @@ final class Extensions: NSObject, ObservableObject {
         windowOrder.append(key)
         controller.didOpenWindow(window)
         rows[key] = [
+            browser.peekChanged.sink { [weak self, weak browser] in
+                guard let self, let browser else { return }
+                forgetListings()
+                news.rowChanged()
+                turned(key, to: browser.extensionFront?.id)
+            },
             browser.changes(\.tabs).sink { [weak self] _ in
                 self?.forgetListings()
                 self?.rowChanged()
@@ -828,8 +834,8 @@ final class Extensions: NSObject, ObservableObject {
                     if let browser, [pair.0, pair.1].contains(where: { id in
                         browser.tabs.contains { $0.id == id && $0.unopened && ($0.kept || $0.pin != nil) }
                     }) { self?.news.rowChanged() }
-                    self?.turns[key, default: TabNews()].activated(from: pair.0, to: pair.1)
-                    self?.tellSoon()
+                    // Sent before `activeID` holds the new value.
+                    self?.turned(key, to: browser?.peekShown(over: pair.1)?.id ?? pair.1)
                 },
         ]
         rowChanged()
@@ -855,6 +861,7 @@ final class Extensions: NSObject, ObservableObject {
         windowOrder.removeAll { $0 == key }
         rows[key] = nil
         turns[key] = nil
+        fronts[key] = nil
         for id in placed.removeValue(forKey: key) ?? [] {
             home[id] = nil
             watching[id] = nil
@@ -972,7 +979,17 @@ final class Extensions: NSObject, ObservableObject {
         return seenOnce(browser.tabs + otherSpaces(of: browser), in: browser)
     }
 
-    /// A window's tabs as `visibleTabs` lists them, and each one's place,
+    /// What a window lists: `visibleTabs`, and last a peek on screen, so that no row tab's
+    /// place moves. WebKit drops a window's tabs when the one in front isn't among them.
+    var listedTabs: [Tab] { listedTabs(in: browser) }
+    func listedTabs(in browser: Browser?) -> [Tab] {
+        let row = visibleTabs(in: browser)
+        guard let browser, let peek = browser.peekShown(over: browser.activeID),
+              browser.outside.contains(where: { $0 === peek }), offered(peek, in: browser) else { return row }
+        return row + [peek]
+    }
+
+    /// A window's tabs as `listedTabs` lists them, and each one's place,
     /// kept until the main thread's turn ends or the row changes. WebKit
     /// asks a window for its tabs and a tab for its place once for every
     /// tab it describes, so one tabs.query asked for the list n times, and
@@ -980,7 +997,7 @@ final class Extensions: NSObject, ObservableObject {
     func listing(_ browser: Browser) -> (adapters: [any WKWebExtensionTab], places: [Tab.ID: Int]) {
         let key = Self.key(of: browser)
         if let known = listings[key], known.browser === browser { return (known.adapters, known.places) }
-        let tabs = visibleTabs(in: browser)
+        let tabs = listedTabs(in: browser)
         var places: [Tab.ID: Int] = [:]
         places.reserveCapacity(tabs.count)
         for (index, tab) in tabs.enumerated() where places[tab.id] == nil { places[tab.id] = index }
@@ -1045,7 +1062,8 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     func activeAdapter(in browser: Browser?) -> ExtensionTab? {
-        guard let tab = browser?.active, seen(tab) else { return nil }
+        // A peek this sign-in may not see leaves no tab in front, never the one under it.
+        guard let tab = browser?.extensionFront, seen(tab) else { return nil }
         return adapter(for: tab)
     }
 
@@ -1087,7 +1105,9 @@ final class Extensions: NSObject, ObservableObject {
     /// whose row has it (a tab just opened for an extension), else the first.
     func window(of tab: Tab) -> ExtensionWindow? {
         if let key = home[tab.id], let window = windows[key] { return window }
-        if let window = windows.values.first(where: { !$0.isLink && $0.browser?.tabs.contains { $0 === tab } == true }) { return window }
+        if let window = windows.values.first(where: { window in
+            !window.isLink && window.browser.map { ($0.tabs + $0.outside).contains { $0 === tab } } == true
+        }) { return window }
         return browser.flatMap { windows[Self.key(of: $0)] }
     }
 
@@ -1107,7 +1127,15 @@ final class Extensions: NSObject, ObservableObject {
     /// window, the switch from the tab first in front to the one now.
     private var news = TabNews<Tab.ID>()
     private var turns: [UUID: TabNews<Tab.ID>] = [:]
+    /// Each window's tab in front, a peek's while one is up, as last noted.
+    private var fronts: [UUID: Tab.ID] = [:]
     private var telling = false
+
+    private func turned(_ key: UUID, to front: Tab.ID?) {
+        turns[key, default: TabNews()].activated(from: fronts[key], to: front)
+        fronts[key] = front
+        tellSoon()
+    }
 
     /// WebKit told of the rows a moment after they change, everything that
     /// happened since in one go, in the order an extension expects: tabs
@@ -1187,10 +1215,10 @@ final class Extensions: NSObject, ObservableObject {
         }
         for key in windowOrder where windows[key]?.isLink == false {
             guard let browser = windows[key]?.browser else { continue }
-            // In the order the window lists them (`visibleTabs`), then
+            // In the order the window lists them (`listedTabs`), then
             // what it holds at no place: shared pins put aside, a row of a
             // space while spaces are off, pages outside the row.
-            now[key] = (visibleTabs(in: browser) + browser.parkedTabs + browser.outside)
+            now[key] = (listedTabs(in: browser) + browser.parkedTabs + browser.outside)
                 .filter { offered($0, in: browser) && claimed.insert($0.id).inserted }
         }
         let before = placed
@@ -1256,9 +1284,10 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     private func activated(from old: Tab.ID?, to new: Tab.ID?, in key: UUID) {
-        guard let browser = windows[key]?.browser, let new,
-              let tab = browser.tabs.first(where: { $0.id == new }), seen(tab) else { return }
-        let previous = old.flatMap { id in browser.tabs.first { $0.id == id && seen($0) } }.map(adapter(for:))
+        guard let browser = windows[key]?.browser, let new else { return }
+        let pages = browser.tabs + browser.outside
+        guard let tab = pages.first(where: { $0.id == new }), seen(tab) else { return }
+        let previous = old.flatMap { id in pages.first { $0.id == id && seen($0) } }.map(adapter(for:))
         controller.didActivateTab(adapter(for: tab), previousActiveTab: previous)
         actionsChanged += 1
     }
@@ -4749,7 +4778,7 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func title(for context: WKWebExtensionContext) -> String? { tab?.title }
     func url(for context: WKWebExtensionContext) -> URL? { tab?.address.map(Extensions.popped) }
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !(tab?.loading ?? false) }
-    func isSelected(for context: WKWebExtensionContext) -> Bool { link != nil || tab?.id == browser?.activeID }
+    func isSelected(for context: WKWebExtensionContext) -> Bool { link != nil || tab?.id == browser?.extensionFront?.id }
     func isPinned(for context: WKWebExtensionContext) -> Bool { tab?.pin != nil }
     func isPlayingAudio(for context: WKWebExtensionContext) -> Bool { tab?.noisy ?? false }
     func isMuted(for context: WKWebExtensionContext) -> Bool { tab?.muted ?? false }
@@ -4802,6 +4831,9 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func activate(for context: WKWebExtensionContext) async throws {
         if let link { return link.window.makeKeyAndOrderFront(nil) }
         guard let tab, let browser else { return }
+        if let source = browser.peekOwner(of: tab) { return browser.showPeek(over: source) }
+        // Any other page outside the row has no place in it to be picked.
+        guard !browser.outside.contains(where: { $0 === tab }) else { return }
         // A tab of a space not on screen: that space first, as a click on
         // it in the tray would (Rabby bringing its welcome tab forward).
         if !browser.tabs.contains(where: { $0.id == tab.id }), let space = browser.spaceHolding(tab.id) {
@@ -4817,6 +4849,7 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
         if let link { return link.close() }
         guard let tab, let browser else { return }
         if browser.tabs.contains(where: { $0.id == tab.id }) { return browser.close(tab) }
+        if let source = browser.peekOwner(of: tab) { return browser.dropPeek(of: source) }
         guard browser.parked.values.contains(where: { $0.tabs.contains { $0.id == tab.id } }) else { return }
         if tab.pin != nil || tab.kept {
             tab.rest()

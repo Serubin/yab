@@ -61,12 +61,17 @@ final class Browser: NSObject, ObservableObject, Relaying {
     @ObservationIgnored var peeking: Tab? {
         didSet {
             peekFront.set(peeking)
+            peekMoved()
             DispatchQueue.main.async { AgentFeed.shared.lookAround() }
         }
     }
     /// Only the navigation doors follow a peek coming and going.
     let peekFront = PeekFront()
-    @ObservationIgnored var peekFrom: Tab.ID?
+    @ObservationIgnored var peekFrom: Tab.ID? {
+        didSet { peekMoved() }
+    }
+    /// A peek came or went, which changes the tab extensions are told is in front.
+    @ObservationIgnored let peekChanged = PassthroughSubject<Void, Never>()
     /// The tab a new mail is up over, from a mailto: link clicked on its
     /// page (MailtoPeek.swift), shown in the peek's view.
     @ObservationIgnored var mailtoFrom: Tab.ID?
