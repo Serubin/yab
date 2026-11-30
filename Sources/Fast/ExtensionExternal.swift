@@ -255,7 +255,7 @@ final class ExtensionExternal {
         let owner = Extensions.of(store: web.configuration.websiteDataStore)
         guard let tab = owner.tab(showing: web) else { return nil }
         let browser = owner.window(of: tab)?.browser ?? owner.browser
-        return (owner.visibleTabs(in: browser).firstIndex { $0.id == tab.id } ?? -1, tab.address.map { Extensions.popped($0).absoluteString })
+        return (owner.listedTabs(in: browser).firstIndex { $0.id == tab.id } ?? -1, tab.address.map { Extensions.popped($0).absoluteString })
     }
 
     // MARK: - the worker

@@ -235,6 +235,30 @@ extension Browser {
         CATransaction.commit()
     }
 
+    /// The peek on screen over `tab`, a page of its own or one of the row's (peekLive).
+    func peekShown(over tab: Tab.ID?) -> Tab? { peekFrom == tab ? peeking : nil }
+
+    /// The page in front as extensions know it. A password manager matches logins against its
+    /// address, so under a peek it is never the tab the peek covers.
+    var extensionFront: Tab? { peekShown(over: activeID) ?? active }
+
+    /// The tab a page of its own waits over as its peek, shown or not.
+    func peekOwner(of page: Tab) -> Tab? { (tabs + parkedTabs).first { $0 !== page && $0.peek === page } }
+
+    /// A peek asked to the front, as an extension asks: its tab picked, and it up over it.
+    func showPeek(over source: Tab) {
+        if !tabs.contains(where: { $0 === source }), let space = spaceHolding(source.id) { switchSpace(to: space) }
+        // A switch of tabs brings the peek back itself (activeID's didSet).
+        let here = activeID == source.id
+        select(source)
+        if here, peeking !== source.peek { followPeek() }
+    }
+
+    func peekMoved() {
+        peekChanged.send()
+        ChromiumTabGroups.shared.changed()
+    }
+
     /// The tab the peek on screen was opened from.
     var peekSource: Tab? { peekFrom.flatMap { id in tabs.first { $0.id == id } } }
     /// Opened over mail's page, from a link in a mail.

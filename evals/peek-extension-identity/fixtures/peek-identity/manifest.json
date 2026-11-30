@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Peek Identity",
+  "version": "1.0",
+  "description": "Reports which tab and address the browser gives an extension for each page.",
+  "permissions": ["tabs"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["http://127.0.0.1/*"], "js": ["content.js"], "run_at": "document_start" }
+  ]
+}
