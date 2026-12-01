@@ -2368,8 +2368,9 @@ enum ExtensionShims {
         return panelEnabled[id] ?? true
     }
 
-    static func openPanel(_ context: WKWebExtensionContext, owner: Extensions, tabID: Int? = nil) {
-        guard let browser = BrowserWindows.shared.activeBrowser ?? owner.browser else { return }
+    static func openPanel(_ context: WKWebExtensionContext, owner: Extensions, tabID: Int? = nil, in clicked: Browser? = nil) {
+        guard let browser = clicked ?? Extensions.browser(in: Extensions.targetWindow(for: nil))
+                ?? BrowserWindows.shared.activeBrowser ?? owner.browser else { return }
         owner.openPanel(context.uniqueIdentifier, in: browser, tabID: tabID)
     }
 

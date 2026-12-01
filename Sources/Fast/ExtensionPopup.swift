@@ -23,6 +23,8 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
     private var web: WKWebView?
     private var staging: NSViewController?
     private weak var anchor: NSView?
+    /// The window it opens in, which it never leaves.
+    private weak var home: NSWindow?
     private var layoutToken: String?
     private var layoutNavigation: WKNavigation?
     private var layoutDeadline: DispatchWorkItem?
@@ -59,6 +61,11 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
 
     /// The popup's web view, while one is up, for the bench.
     var view: WKWebView? { web }
+    /// The window of what the popup hangs from, for the bench.
+    var anchorWindow: NSWindow? { anchor?.window }
+    var anchorID: String { (anchor as? AnchorView)?.id ?? "" }
+    /// What it hangs from and in which window, to open it there again.
+    var place: (anchor: NSView?, home: NSWindow?) { (anchor, home) }
     /// A popup is up: the column it hangs from stays out (Lights.hanging).
     var isShown: Bool { staging != nil || popover?.isShown == true }
     /// A popup is up from the sliders: they stay on screen under it, as a
@@ -75,9 +82,14 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
 
     /// `taken`: the extensions list's popover, already up, which the popup
     /// takes over in place of opening one of its own (ExtensionPanel).
-    func show(_ url: URL, for context: WKWebExtensionContext, from anchor: NSView?, reusing taken: NSPopover? = nil) {
+    func show(_ url: URL, for context: WKWebExtensionContext, from asked: NSView?, in window: NSWindow? = nil, reusing taken: NSPopover? = nil) {
         close()
-        guard let configuration = context.webViewConfiguration else { return }
+        guard let home = window ?? asked?.window, Extensions.onScreen(home), let content = home.contentView,
+              let configuration = context.webViewConfiguration else {
+            taken?.performClose(nil)
+            return
+        }
+        let anchor = asked?.window === home ? asked : Extensions.anchor(for: context.uniqueIdentifier, in: home)
         let initialSize = ExtensionPopup.lastSize[context.uniqueIdentifier] ?? NSSize(width: 360, height: 240)
         // Start at the popover's usable viewport while measuring unseen.
         // A tiny temporary viewport lets a popup's scripts retain wrapped
@@ -135,12 +147,12 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
         self.popover = popover
         staging = host
         self.anchor = anchor
+        self.home = home
         extensionID = context.uniqueIdentifier
         let owner = Extensions.owner(of: context)
         self.owner = owner
         owner.confirmWorker(context.uniqueIdentifier)
-        button = anchor != nil && anchor === owner.anchors[context.uniqueIdentifier]?.view ? anchor : nil
-        door = anchor != nil && anchor === owner.anchors[Extensions.menuAnchor]?.view ? anchor : nil
+        hang(from: anchor)
         let page = PopupPage(web: web, owner: owner)
         self.page = page
         controller.didOpenTab(page)
@@ -149,8 +161,7 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
         // Keep WebKit in an awake window for its first layout, without
         // putting a guessed-size popover on screen. The list, if this came
         // from it, stays in place until the page has its own size.
-        let content = anchor?.window?.contentView ?? (NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && $0.frame.minX > -10_000 }))?.contentView
-        content?.addSubview(stage)
+        content.addSubview(stage)
         // Until there is a transient popover to dismiss, a click or Escape
         // cancels the pending opening just as it would close that popover.
         pendingEvents = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown]) { [weak self] event in
@@ -188,6 +199,12 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
         DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: deadline)
     }
 
+    private func hang(from view: NSView?) {
+        let id = (view as? AnchorView)?.id
+        button = id != nil && id == extensionID ? view : nil
+        door = id == Extensions.menuAnchor ? view : nil
+    }
+
     /// Each extension's popup size, so the next opening starts there.
     private static var lastSize: [String: NSSize] = [:]
     private var shown = false
@@ -195,6 +212,8 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
     /// The page, at the popover's size, in view.
     private func reveal() {
         guard !shown, let web, let popover, let host = staging else { return }
+        // Its window put away while the page loaded: shown nowhere, not elsewhere.
+        guard let home, Extensions.onScreen(home), let content = home.contentView else { return close() }
         stopPendingEvents()
         let stage = host.view
         stage.removeFromSuperview()
@@ -205,9 +224,14 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
         } else {
             popover.contentViewController = host
             popover.contentSize = host.preferredContentSize
-            if let anchor, anchor.window != nil {
+            // What it was to hang from may have gone while the page loaded.
+            if anchor.map({ $0.window === home && ExtensionWindowFrame.shows($0) }) != true {
+                anchor = extensionID.flatMap { Extensions.anchor(for: $0, in: home) }
+                hang(from: anchor)
+            }
+            if let anchor {
                 popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
-            } else if let content = (NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && $0.frame.minX > -10_000 }))?.contentView {
+            } else {
                 let spot = NSRect(x: content.bounds.maxX - 60, y: content.bounds.maxY - 40, width: 1, height: 1)
                 popover.show(relativeTo: spot, of: content, preferredEdge: .minY)
             }
@@ -264,6 +288,7 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
         staging?.view.removeFromSuperview()
         staging = nil
         anchor = nil
+        home = nil
         layoutDeadline?.cancel(); layoutDeadline = nil
         layoutToken = nil
         layoutNavigation = nil
@@ -298,12 +323,13 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
     /// A press on the button of an extension whose popup is up closes it, as
     /// in Chrome: whether the popover is still there (a click on the view it
     /// hangs from doesn't close it) or went on this click's mouse-down.
-    /// Closed, it is not opened again.
-    func closes(_ id: String) -> Bool {
+    /// Closed, it is not opened again, unless it was up in another window than this press's.
+    func closes(_ id: String, in window: NSWindow?) -> Bool {
         defer { closedByButton = nil }
         if popover != nil, extensionID == id {
+            let here = window == nil || home === window
             close()
-            return true
+            return here
         }
         guard let closed = closedByButton, closed.id == id else { return false }
         return Date().timeIntervalSince(closed.at) < 1.5

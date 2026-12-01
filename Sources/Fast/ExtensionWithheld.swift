@@ -34,13 +34,17 @@ final class ExtensionWithheld: NSObject, NSPopoverDelegate {
 
     /// `taken`: the extensions list's popover, already up, which this takes
     /// over in place of opening one of its own (ExtensionPanel).
-    func show(_ id: String, from anchor: NSView?, reusing taken: NSPopover? = nil) {
+    func show(_ id: String, from anchor: NSView?, in home: NSWindow?, reusing taken: NSPopover? = nil) {
         close()
+        guard let home, Extensions.onScreen(home), let content = home.contentView else {
+            taken?.performClose(nil)
+            return
+        }
         let extensions = Extensions.here
         let name = extensions.installed.first { $0.id == id }?.name ?? "iCloud Passwords"
-        let host = NSHostingController(rootView: WithheldView(id: id, name: name, icon: extensions.icon(for: id, side: 32)) { [weak self] in
+        let host = NSHostingController(rootView: WithheldView(id: id, name: name, icon: extensions.icon(for: id, side: 32)) { [weak self, weak home] in
             self?.close()
-            guard let browser = BrowserWindows.shared.activeBrowser ?? extensions.browser else { return }
+            guard let browser = Extensions.browser(in: home) ?? extensions.browser else { return }
             SettingsWindow.shared.showExtension(id, for: browser)
         })
         let size = host.view.fittingSize
@@ -58,12 +62,12 @@ final class ExtensionWithheld: NSObject, NSPopoverDelegate {
         popover.delegate = self
         self.popover = popover
         extensionID = id
-        button = anchor != nil && anchor === extensions.anchors[id]?.view ? anchor : nil
+        button = (anchor as? AnchorView)?.id == id ? anchor : nil
         if taken != nil {
             // Already on screen, as the list.
-        } else if let anchor, anchor.window != nil {
+        } else if let anchor, anchor.window === home {
             popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: (anchor as? AnchorView)?.edge ?? .maxY)
-        } else if let content = (NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && $0.frame.minX > -10_000 }))?.contentView {
+        } else {
             let spot = NSRect(x: content.bounds.maxX - 60, y: content.bounds.maxY - 40, width: 1, height: 1)
             popover.show(relativeTo: spot, of: content, preferredEdge: .minY)
         }

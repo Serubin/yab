@@ -274,7 +274,7 @@ extension Browser {
                         return
                     }
                     sky.fly(icon: icon, from: start, to: {
-                        guard let puzzle = extensions.anchors[Extensions.menuAnchor]?.view, puzzle.window === page.window else { return nil }
+                        guard let puzzle = Extensions.anchor(for: Extensions.menuAnchor, in: page.window) else { return nil }
                         return puzzle.convert(NSPoint(x: puzzle.bounds.midX, y: puzzle.bounds.midY), to: nil)
                     }) { home in
                         page.evaluateInYab("window.__yabStore && window.__yabStore.landed()")
