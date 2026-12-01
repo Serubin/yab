@@ -9549,7 +9549,7 @@ extension Browser: PageDownloadEvents {
         if let page = download.pageURL, page.scheme == "https" || page.scheme == "http" {
             downloadPages[ObjectIdentifier(download)] = (page, download.pageTitle ?? "")
         }
-        let proposed = asked ?? suggestedFilename
+        let proposed = asked ?? DownloadRequest.suggested(suggestedFilename, for: response)
         if let webKit = download as? WKDownload {
             ExtensionDownloads.determineFilename(webKit, proposed: proposed) { [weak self] resolved in
                 guard let self, self.downloadReplies[id]?.pending == true else { return }
