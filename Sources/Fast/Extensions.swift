@@ -4144,7 +4144,10 @@ final class Extensions: NSObject, ObservableObject {
             ExtensionAnchorChoice.Home(number: window.windowNumber, usable: onScreen(window),
                                        isSmall: LinkWindow.owning(window) != nil, isInFront: index == 0)
         }
-        let clicked = event?.window.flatMap(home)
+        // Between events, the current one can be AppKit's own, from any window.
+        let presses: [NSEvent.EventType] = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+                                            .otherMouseDown, .otherMouseUp, .keyDown, .keyUp]
+        let clicked = event.flatMap { presses.contains($0.type) ? $0.window : nil }.flatMap(home)
         let keys = sequence(first: NSApp.keyWindow, next: { $0?.parent }).prefix { $0 != nil }
             .compactMap { $0.flatMap(home)?.windowNumber }
         let number = ExtensionAnchorChoice.targetWindow(event: clicked?.windowNumber, keyChain: Array(keys), homes: homes)
