@@ -8950,7 +8950,7 @@ final class Bench {
         case "import":
             importCommand(request, browser: browser, answer)
 
-        case "extensions", "ext-add", "ext-add-frozen", "ext-diagnostics", "ext-background", "ext-folder", "ext-press", "ext-withheld", "ext-remove", "ext-reload", "ext-page", "ext-popup", "ext-popout", "ext-side-panel", "ext-menu", "site-shot", "site-facts", "ext-pin", "ext-tip", "ext-commands", "ext-shot", "ext-answer", "ext-enable", "ext-scan", "ext-bring", "debugger", "ext-search-engines", "answer-links", "ext-lifecycle", "ext-worlds":
+        case "extensions", "ext-add", "ext-add-frozen", "ext-diagnostics", "ext-background", "ext-folder", "ext-press", "ext-withheld", "ext-remove", "ext-reload", "ext-page", "ext-popup", "ext-popout", "ext-side-panel", "ext-menu", "site-shot", "site-facts", "ext-pin", "ext-tip", "ext-commands", "ext-shot", "ext-answer", "ext-enable", "ext-scan", "ext-bring", "debugger", "ext-search-engines", "answer-links", "ext-lifecycle", "ext-worlds", "ext-anchors", "ext-popup-where", "ext-open-popup":
             guard #available(macOS 15.4, *) else {
                 answer(["error": "extensions need macOS 15.4"])
                 return
@@ -9364,9 +9364,42 @@ final class Bench {
             answer(["started": true])
         case "ext-press":
             guard let id = request["id"] as? String else { answer(["error": "ext-press needs an id"]); return }
-            // Pressed where it is: in the list, while the list is up.
-            if ExtensionPanel.shared.isShown { ExtensionPanel.shared.press(id) } else { extensions.press(id) }
-            answer(["pressed": true])
+            // `window`: pressed in that one, which a click puts in front first (--test only).
+            var home: NSWindow?
+            if Store.testing, let number = request["window"] as? Int {
+                guard let window = NSApp.window(withWindowNumber: number) else { answer(["error": "no window \(number)"]); return }
+                NSApp.activate(ignoringOtherApps: true)
+                window.makeKeyAndOrderFront(nil)
+                home = window
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + (home == nil ? 0 : 0.3)) {
+                // Pressed where it is: in the list, while the list is up.
+                if ExtensionPanel.shared.isShown { ExtensionPanel.shared.press(id) } else { extensions.press(id, in: home) }
+                answer(["pressed": true])
+            }
+        case "ext-anchors":
+            guard Store.testing, let id = request["id"] as? String else { answer(["error": "ext-anchors needs an id on a --test run"]); return }
+            // What a window becoming key runs: an app a script launched can have none.
+            if request["resettle"] as? Bool == true { AnchorView.resettle() }
+            answer(["census": AnchorView.census(id), "doors": AnchorView.census(Extensions.menuAnchor),
+                    "pick": extensions.anchors[id]?.view?.window?.windowNumber ?? 0,
+                    "door": extensions.anchors[Extensions.menuAnchor]?.view?.window?.windowNumber ?? 0])
+        case "ext-popup-where":
+            guard Store.testing else { answer(["error": "ext-popup-where only works on a --test run"]); return }
+            let popup = ExtensionPopup.shared
+            let own = popup.view?.window
+            answer(["shown": popup.isShown, "layout": popup.layoutState, "id": popup.extensionID ?? "",
+                    "popover": own?.windowNumber ?? 0, "parent": own?.parent?.windowNumber ?? 0,
+                    "onScreen": own.map { $0.isVisible && $0.isOnActiveSpace } ?? false,
+                    "anchor": popup.anchorWindow?.windowNumber ?? 0, "from": popup.anchorID,
+                    "key": NSApp.keyWindow?.windowNumber ?? 0, "active": NSApp.isActive])
+        case "ext-open-popup":
+            // The fixture's content script hears this and has its worker call action.openPopup().
+            guard Store.testing, let tab = browser.active else { answer(["error": "ext-open-popup needs a tab on a --test run"]); return }
+            tab.page.run("document.dispatchEvent(new Event('popup-window-open'))", gesture: false) { result in
+                if case .failure(let error) = result { answer(["error": error.localizedDescription]) }
+                else { answer(["asked": true]) }
+            }
         case "ext-withheld":
             // The popover in a popup's place while iCloud Passwords waits
             // on Apple (ExtensionWithheld), and its window, for a picture.

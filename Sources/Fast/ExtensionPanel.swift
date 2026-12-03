@@ -36,6 +36,7 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
     /// The sign-in's extensions it lists: the window's (ExtensionSignIns).
     private var owner: Extensions = .shared
     private weak var from: NSView?
+    private weak var home: NSWindow?
     private var spot: (rect: NSRect, view: NSView)?
     /// The actual door/spot used by present, retained across the handover
     /// into Customize Site so its close heads back to the same place.
@@ -48,8 +49,11 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
         let state = SiteControlsState.shared
         // ⌘E over a small window, or over its popover, is about its page.
         let link = tab == nil && browser == nil ? LinkWindow.inFront.flatMap { $0.tab.isBlank ? nil : $0 } : nil
+        // The window the list opens in, and anything pressed in it.
+        let window = from?.window ?? spot?.view.window ?? link?.window ?? tab?.builtPage?.window ?? Extensions.targetWindow()
         let browser = browser ?? link?.browser
-        let tab = tab ?? link?.tab ?? (browser ?? BrowserWindows.shared.activeBrowser ?? Extensions.shared.browser)?.active
+        let tab = tab ?? link?.tab
+            ?? (browser ?? Extensions.browser(in: window) ?? BrowserWindows.shared.activeBrowser ?? Extensions.shared.browser)?.active
         if isShown {
             // The same door again: put away. Another tab's, or the other
             // page asked for: the panel turns to it where it is.
@@ -61,6 +65,7 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
         self.browser = browser
         self.from = from
         self.spot = spot
+        home = window.flatMap(Extensions.home) ?? Extensions.targetWindow(for: nil)
         state.page = page
         state.openFor = tab?.id
         if let taken = ExtensionPopup.shared.handOver() {
@@ -77,7 +82,7 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
     private func show(in taken: NSPopover?) {
         // One list out at a time: ⌘E puts the downloads' away, as pressing
         // the downloads button puts this one away.
-        let window = browser ?? BrowserWindows.shared.activeBrowser ?? Extensions.shared.browser
+        let window = browser ?? Extensions.browser(in: home) ?? BrowserWindows.shared.activeBrowser ?? Extensions.shared.browser
         window?.hoard.openAt = nil
         owner.menuOpen = false
         owner = Extensions.of(window, page: tab)
@@ -117,7 +122,7 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
             self.popover = popover
             // With nothing installed the puzzle isn't in the row; opening
             // puts it there, and the list waits a moment for it to land.
-            let waiting = extensions.anchors[Extensions.menuAnchor]?.view?.window == nil
+            let waiting = Extensions.anchor(for: Extensions.menuAnchor, in: home) == nil
             extensions.menuOpen = true
             if waiting {
                 land(popover, tries: 12)
@@ -135,7 +140,7 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
     private func land(_ popover: NSPopover, tries: Int) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self, weak popover] in
             guard let self, let popover, popover === self.popover else { return }
-            let landed = self.owner.anchors[Extensions.menuAnchor]?.view?.window != nil
+            let landed = Extensions.anchor(for: Extensions.menuAnchor, in: self.home) != nil
             if landed || tries <= 0 { self.present(popover) } else { self.land(popover, tries: tries - 1) }
         }
     }
@@ -150,10 +155,10 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
         } else if let spot, spot.view.window != nil {
             sourceRect = spot.view.window?.convertToScreen(spot.view.convert(spot.rect, to: nil))
             popover.show(relativeTo: spot.rect, of: spot.view, preferredEdge: spot.view.isFlipped ? .maxY : .minY)
-        } else if let anchor = extensions.anchors[Extensions.menuAnchor]?.view, anchor.window != nil {
+        } else if let anchor = Extensions.anchor(for: Extensions.menuAnchor, in: home) {
             sourceRect = anchor.window?.convertToScreen(anchor.convert(anchor.bounds, to: nil))
-            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: extensions.menuEdge)
-        } else if let content = (NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain && $0.frame.minX > -10_000 }))?.contentView {
+            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: anchor.edge)
+        } else if let content = home?.contentView {
             let top = content.isFlipped ? 44 : content.bounds.maxY - 44
             let spot = NSRect(x: content.bounds.midX, y: top, width: 1, height: 1)
             sourceRect = content.window?.convertToScreen(content.convert(spot, to: nil))
@@ -187,7 +192,8 @@ final class ExtensionPanel: NSObject, NSPopoverDelegate {
     /// An extension pressed in the list. One with a popup gets this popover
     /// for it; anything else closes the list first.
     func press(_ id: String) {
-        owner.press(id, from: handOver())
+        let window = home
+        owner.press(id, from: handOver(), in: window)
     }
 
     func popoverDidClose(_ notification: Notification) {

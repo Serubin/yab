@@ -96,9 +96,7 @@ final class BoostEditor: ObservableObject {
         placementOrigin = view.flatMap(Self.screenRect)
         origin = placementOrigin
             ?? (siteControls && ExtensionPanel.shared.isShown ? ExtensionPanel.shared.sourceRect : nil)
-            ?? Extensions.of(browser).anchors[Extensions.menuAnchor]?.view.flatMap { anchor in
-                anchor.window === tab.builtPage?.window ? Self.screenRect(anchor) : nil
-            }
+            ?? Extensions.anchor(for: Extensions.menuAnchor, in: tab.builtPage?.window).flatMap(Self.screenRect)
         // Command-field entry has no popover to hand over. With its door
         // hidden, use the same top-edge fallback as Site Controls.
         if origin == nil, let content = tab.builtPage?.window?.contentView {
