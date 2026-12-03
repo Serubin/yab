@@ -20,9 +20,11 @@ settings rules still apply. `canary` is the fork; `main` is an exact mirror
 of upstream's `main` that the sync fast-forwards. Never commit to `main` or
 target it with a PR.
 
-The fork ships as Pane. Releases (`.github/workflows/release.yml`) build two
-flavors, WebKit with Chromium and WebKit only, with feeds at `pane/` and
-`pane/webkit/` on GitHub Pages. The root and `webkit/` feeds serve the
+The fork ships as Pane. Releases (`.github/workflows/release.yml`) build
+WebKit only (`RELEASED` in `scripts/fork/release-plan.py`); Chromium's
+definitions stay but nothing builds it. `pane/webkit/` on GitHub Pages is
+WebKit's own feed, and `pane/` serves the same WebKit build so installs of
+the old Chromium flavor move to it. The root and `webkit/` feeds serve the
 fork's earlier Yab-named builds and are only carried over. Each canary
 release also adds its entry to `pane/whats-new/` on Pages
 (`scripts/fork/whats-new.py`, tested by
@@ -35,8 +37,8 @@ ships, so `scripts/fork/upstream-version.py` reads the latest build from
 yetanotherbrowser.com/changelog (or `VERSION`, if higher). The revision
 restarts at r1 when that changes. Don't edit `VERSION` by hand.
 `sync-upstream.yml` syncs upstream on the hour and, at half past, starts a
-release of each flavor of `canary` that lacks upstream's new version or
-fork commits since that flavor's last release that touch more than
+release of the WebKit flavor of `canary` when it lacks upstream's new version or
+fork commits since its last release that touch more than
 Markdown, `docs/` or `.github/` (`scripts/fork/release-plan.py`, tested by
 `python3 -I scripts/fork/test_release_plan.py`). It also reruns a release's
 failed feed deploy, up to three attempts.

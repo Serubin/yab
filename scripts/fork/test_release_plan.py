@@ -82,6 +82,20 @@ class Scratch:
         return json.loads(out)
 
 
+class released:
+    """Context manager: pretend RELEASED is `flavors`."""
+
+    def __init__(self, *flavors):
+        self.flavors = flavors
+
+    def __enter__(self):
+        self.saved = plan.RELEASED
+        plan.RELEASED = self.flavors
+
+    def __exit__(self, *exc):
+        plan.RELEASED = self.saved
+
+
 def reasons(result):
     return {f["flavor"]: (f["release"], f["reason"]) for f in result["flavors"]}
 
@@ -90,32 +104,32 @@ class SyncTests(unittest.TestCase):
     def setUp(self):
         self.repo = Scratch(self)
 
-    def test_fresh_repo_releases_both(self):
+    def test_fresh_repo_releases_webkit(self):
         result = self.repo.sync([])
-        self.assertEqual(result["engines"], "all")
-        self.assertEqual(reasons(result)["webkit"], (True, "no release yet"))
+        self.assertEqual(result["engines"], "webkit")
+        self.assertEqual(reasons(result), {"webkit": (True, "no release yet")})
 
     def test_both_current_releases_nothing(self):
         self.repo.tag("v0.51.0-r1")
         self.repo.tag("v0.51.0-r1-webkit")
         result = self.repo.sync([release("v0.51.0-r1", "2026-11-20T01"), release("v0.51.0-r1-webkit", "2026-11-20T02")])
         self.assertEqual(result["engines"], "none")
-        self.assertIn("canary's head", reasons(result)["chromium"][1])
+        self.assertIn("canary's head", reasons(result)["webkit"][1])
 
-    def test_upstream_bump_releases_both(self):
+    def test_upstream_bump_releases_webkit(self):
         self.repo.tag("v0.51.0-r1")
         self.repo.tag("v0.51.0-r1-webkit")
         result = self.repo.sync([release("v0.51.0-r1", "2026-11-20T01"), release("v0.51.0-r1-webkit", "2026-11-20T02")],
                                 upstream="0.51.1")
-        self.assertEqual(result["engines"], "all")
-        self.assertEqual(reasons(result)["chromium"], (True, "upstream 0.51.0 -> 0.51.1 since v0.51.0-r1"))
+        self.assertEqual(result["engines"], "webkit")
+        self.assertEqual(reasons(result)["webkit"], (True, "upstream 0.51.0 -> 0.51.1 since v0.51.0-r1-webkit"))
 
-    def test_fork_change_releases_both(self):
+    def test_fork_change_releases_webkit(self):
         self.repo.tag("v0.51.0-r1")
         self.repo.tag("v0.51.0-r1-webkit")
         self.repo.commit("Sources/Other.swift", "fork")
         result = self.repo.sync([release("v0.51.0-r1", "2026-11-20T01"), release("v0.51.0-r1-webkit", "2026-11-20T02")])
-        self.assertEqual(result["engines"], "all")
+        self.assertEqual(result["engines"], "webkit")
         self.assertEqual(reasons(result)["webkit"], (True, "fork changes since v0.51.0-r1-webkit: 1"))
 
     def test_docs_ci_and_upstream_commits_release_nothing(self):
@@ -128,8 +142,8 @@ class SyncTests(unittest.TestCase):
         result = self.repo.sync([release("v0.51.0-r1", "2026-11-20T01"), release("v0.51.0-r1-webkit", "2026-11-20T02")])
         self.assertEqual(result["engines"], "none")
 
-    def test_chromium_missing_at_head(self):
-        # The 0.51.0 case: both flavors' run cancelled at an older commit, then a WebKit-only run at head.
+    def test_chromium_missing_at_head_is_never_asked_for(self):
+        # The 0.51.0 case: the Chromium build is missing at head. Chromium isn't released, so sync ignores it.
         self.repo.tag("v0.50.2-r1")
         self.repo.tag("v0.50.2-r1-webkit")
         older = self.repo.commit("Sources/Pane.swift", "rename")
@@ -142,9 +156,25 @@ class SyncTests(unittest.TestCase):
         runs = [run(2, head, "2026-11-20T22", meta="success", webkit="success"),
                 run(1, older, "2026-11-20T18", meta="success", chromium="cancelled", webkit="cancelled")]
         result = self.repo.sync(releases, runs)
-        self.assertEqual(result["engines"], "chromium")
-        self.assertEqual(reasons(result)["chromium"], (True, "upstream 0.50.2 -> 0.51.0 since v0.50.2-r1"))
-        self.assertFalse(reasons(result)["webkit"][0])
+        self.assertEqual(result["engines"], "none")
+        self.assertEqual([f["flavor"] for f in result["flavors"]], ["webkit"])
+
+    def test_chromium_tags_never_change_the_ask(self):
+        # Chromium's newest tag is older than WebKit's, or missing: WebKit alone decides.
+        self.repo.tag("v0.51.0-r1")
+        self.repo.tag("v0.51.0-r1-webkit")
+        head = self.repo.commit("Sources/Other.swift", "fork")
+        self.repo.tag("v0.51.0-r2-webkit")
+        older_chromium = [release("v0.51.0-r1", "2026-11-20T01"), release("v0.51.0-r1-webkit", "2026-11-20T02"),
+                          release("v0.51.0-r2-webkit", "2026-11-20T03")]
+        no_chromium = older_chromium[1:]
+        for releases in (older_chromium, no_chromium):
+            result = self.repo.sync(releases, [run(1, head, "2026-11-20T03", meta="success", webkit="success")])
+            self.assertEqual(result["engines"], "none")
+            self.assertEqual([f["flavor"] for f in result["flavors"]], ["webkit"])
+        self.repo.commit("Sources/More.swift", "fork")
+        for releases in (older_chromium, no_chromium):
+            self.assertEqual(self.repo.sync(releases)["engines"], "webkit")
 
     def test_webkit_missing_at_head(self):
         self.repo.tag("v0.51.0-r1")
@@ -156,27 +186,25 @@ class SyncTests(unittest.TestCase):
         self.repo.tag("v0.50.2-r1")
         self.repo.tag("v0.50.2-r1-webkit")
         head = self.repo.commit("Sources/Other.swift", "fork")
-        self.repo.tag("v0.50.2-r2-webkit")
-        releases = [release("v0.50.2-r1", "2026-11-20T01"), release("v0.50.2-r1-webkit", "2026-11-20T02"),
-                    release("v0.50.2-r2-webkit", "2026-11-20T03")]
+        releases = [release("v0.50.2-r1", "2026-11-20T01"), release("v0.50.2-r1-webkit", "2026-11-20T02")]
         for conclusion in ("failure", "cancelled", "timed_out"):
             with self.subTest(conclusion=conclusion):
-                runs = [run(3, head, "2026-11-20T03", meta="success", chromium=conclusion, webkit="success")]
+                runs = [run(3, head, "2026-11-20T03", meta="success", webkit=conclusion)]
                 result = self.repo.sync(releases, runs, upstream="0.50.2")
                 self.assertEqual(result["engines"], "none")
-                self.assertIn(f"build chromium ended {conclusion}", reasons(result)["chromium"][1])
+                self.assertIn(f"build webkit ended {conclusion}", reasons(result)["webkit"][1])
 
     def test_later_run_without_the_flavor_keeps_it_blocked(self):
         self.repo.tag("v0.50.2-r1")
-        head = self.repo.commit("Sources/Other.swift", "fork")
         self.repo.tag("v0.50.2-r1-webkit")
-        runs = [run(4, head, "2026-11-20T04", meta="success", webkit="success"),
+        head = self.repo.commit("Sources/Other.swift", "fork")
+        runs = [run(4, head, "2026-11-20T04", meta="success", chromium="success"),
                 run(3, head, "2026-11-20T03", meta="success", chromium="failure", webkit="failure")]
-        result = self.repo.sync([release("v0.50.2-r1", "2026-11-20T01"), release("v0.50.2-r1-webkit", "2026-11-20T04")],
+        result = self.repo.sync([release("v0.50.2-r1", "2026-11-20T01"), release("v0.50.2-r1-webkit", "2026-11-20T02")],
                                 runs, upstream="0.50.2")
         self.assertEqual(result["engines"], "none")
 
-    def test_failed_version_step_blocks_both(self):
+    def test_failed_version_step_blocks_the_release(self):
         runs = [run(5, self.repo.head(), "2026-11-20T05", meta="failure")]
         self.assertEqual(self.repo.sync([], runs)["engines"], "none")
 
@@ -184,7 +212,83 @@ class SyncTests(unittest.TestCase):
         older = self.repo.head()
         self.repo.commit("Sources/Other.swift", "fork")
         runs = [run(6, older, "2026-11-20T06", meta="success", chromium="failure", webkit="failure")]
-        self.assertEqual(self.repo.sync([], runs)["engines"], "all")
+        self.assertEqual(self.repo.sync([], runs)["engines"], "webkit")
+
+
+class NoRepo:
+    def commit(self, tag):
+        raise AssertionError("no tags to resolve")
+
+
+class TurnedBackOnTests(unittest.TestCase):
+    def test_sync_can_ask_for_both(self):
+        with released("chromium", "webkit"):
+            result = plan.plan_sync([], [], "head", "0.51.0", NoRepo())
+        self.assertEqual(result["engines"], "all")
+        self.assertEqual([f["flavor"] for f in result["flavors"]], ["chromium", "webkit"])
+
+    def test_sync_asks_for_the_one_that_needs_it(self):
+        releases = [release("v0.51.0-r1-webkit", "2026-11-20T02")]
+
+        class Repo(NoRepo):
+            def commit(self, tag):
+                return "head"
+
+        with released("chromium", "webkit"):
+            result = plan.plan_sync(releases, [], "head", "0.51.0", Repo())
+        self.assertEqual(result["engines"], "chromium")
+
+    def test_matrix_builds_both_and_chromium_serves_pane(self):
+        with released("chromium", "webkit"):
+            both = plan.plan_matrix("all", "webkit")
+            only = plan.plan_matrix("chromium", "webkit")
+            webkit = plan.plan_matrix("webkit", "webkit")
+        self.assertEqual([e["flavor"] for e in both["matrix"]["include"]], ["chromium", "webkit"])
+        self.assertEqual(both["matrix"]["include"][0], {"flavor": "chromium", "feed_dir": "pane", "suffix": ""})
+        self.assertEqual(both["feeds"], "chromium:pane webkit:pane/webkit")
+        self.assertEqual([e["flavor"] for e in only["matrix"]["include"]], ["chromium"])
+        self.assertEqual(only["feeds"], "chromium:pane webkit:pane/webkit")
+        self.assertEqual(webkit["feeds"], "chromium:pane webkit:pane/webkit")
+
+    def test_revision_builds_both(self):
+        with released("chromium", "webkit"):
+            self.assertEqual(plan.plan_revision({"v0.51.0-r1-webkit": "e823"}, "0.51.0", "chromium", "e823"), "0.51.0-r1")
+            self.assertEqual(plan.plan_revision({"v0.51.0-r1-webkit": "e823"}, "0.51.0", "all", "e823"), "0.51.0-r2")
+
+
+class MatrixTests(unittest.TestCase):
+    WEBKIT = [{"flavor": "webkit", "feed_dir": "pane/webkit", "suffix": "-webkit"}]
+
+    def test_all_and_webkit_build_webkit_only(self):
+        for engines in ("all", "webkit"):
+            with self.subTest(engines=engines):
+                self.assertEqual(plan.plan_matrix(engines, "webkit")["matrix"], {"include": self.WEBKIT})
+
+    def test_pane_feed_is_served_by_webkit(self):
+        self.assertEqual(plan.plan_matrix("all", "webkit")["feeds"], "webkit:pane webkit:pane/webkit")
+
+    def test_chromium_and_unknown_engines_fail(self):
+        for engines in ("chromium", "bogus", ""):
+            with self.subTest(engines=engines), self.assertRaises(plan.PlanError):
+                plan.plan_matrix(engines, "webkit")
+
+    def test_latest_must_be_released(self):
+        for latest in ("chromium", "bogus"):
+            with self.subTest(latest=latest), self.assertRaises(plan.PlanError):
+                plan.plan_matrix("all", latest)
+
+    def test_cli_prints_the_matrix_and_feeds(self):
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), "matrix", "--engines", "all", "--latest", "webkit"],
+                             check=True, capture_output=True, text=True)
+        self.assertEqual(json.loads(out.stdout), {"matrix": {"include": self.WEBKIT},
+                                                  "feeds": "webkit:pane webkit:pane/webkit"})
+
+    def test_cli_refuses_chromium_on_stderr(self):
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), "matrix", "--engines", "chromium", "--latest", "webkit"],
+                             capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(out.stdout, "")
+        self.assertIn("chromium isn't released", out.stderr)
 
 
 class RevisionTests(unittest.TestCase):
@@ -196,20 +300,31 @@ class RevisionTests(unittest.TestCase):
         self.assertEqual(plan.plan_revision(refs, "0.51.0", "all", "c"), "0.51.0-r3")
         self.assertEqual(plan.plan_revision(refs, "0.51.0", "webkit", "c"), "0.51.0-r3")
 
-    def test_fills_in_the_missing_flavor_of_the_same_commit(self):
-        self.assertEqual(plan.plan_revision({"v0.51.0-r1-webkit": "e823"}, "0.51.0", "chromium", "e823"), "0.51.0-r1")
-        self.assertEqual(plan.plan_revision({"v0.51.0-r1": "e823"}, "0.51.0", "webkit", "e823"), "0.51.0-r1")
+    def test_all_and_webkit_give_the_same_version(self):
+        for refs in ({}, {"v0.51.0-r1": "a"}, {"v0.51.0-r1-webkit": "a"}, {"v0.51.0-r1": "a", "v0.51.0-r1-webkit": "a"}):
+            with self.subTest(refs=refs):
+                self.assertEqual(plan.plan_revision(refs, "0.51.0", "all", "a"),
+                                 plan.plan_revision(refs, "0.51.0", "webkit", "a"))
+
+    def test_chromium_is_refused(self):
+        with self.assertRaises(plan.PlanError):
+            plan.plan_revision({}, "0.51.0", "chromium", "a")
+
+    def test_webkit_fills_an_r_that_only_has_chromium_at_the_same_commit(self):
+        self.assertEqual(plan.plan_revision({"v0.51.0-r1": "a"}, "0.51.0", "all", "a"), "0.51.0-r1")
+        self.assertEqual(plan.plan_revision({"v0.51.0-r1": "a"}, "0.51.0", "webkit", "a"), "0.51.0-r1")
 
     def test_other_commit_or_unknown_commit_takes_the_next_r(self):
-        self.assertEqual(plan.plan_revision({"v0.51.0-r1-webkit": "e823"}, "0.51.0", "chromium", "7964"), "0.51.0-r2")
-        self.assertEqual(plan.plan_revision({"v0.51.0-r1-webkit": None}, "0.51.0", "chromium", "e823"), "0.51.0-r2")
+        self.assertEqual(plan.plan_revision({"v0.51.0-r1": "e823"}, "0.51.0", "webkit", "7964"), "0.51.0-r2")
+        self.assertEqual(plan.plan_revision({"v0.51.0-r1": None}, "0.51.0", "webkit", "e823"), "0.51.0-r2")
 
-    def test_building_both_never_reuses(self):
+    def test_a_webkit_tag_at_the_same_commit_takes_the_next_r(self):
+        self.assertEqual(plan.plan_revision({"v0.51.0-r1-webkit": "e823"}, "0.51.0", "webkit", "e823"), "0.51.0-r2")
         self.assertEqual(plan.plan_revision({"v0.51.0-r1-webkit": "e823"}, "0.51.0", "all", "e823"), "0.51.0-r2")
 
     def test_only_the_newest_r_is_filled(self):
-        refs = {"v0.51.0-r1-webkit": "e823", "v0.51.0-r2": "f00", "v0.51.0-r2-webkit": "f00"}
-        self.assertEqual(plan.plan_revision(refs, "0.51.0", "chromium", "e823"), "0.51.0-r3")
+        refs = {"v0.51.0-r1": "e823", "v0.51.0-r2": "f00", "v0.51.0-r2-webkit": "f00"}
+        self.assertEqual(plan.plan_revision(refs, "0.51.0", "webkit", "e823"), "0.51.0-r3")
 
     def test_other_versions_and_odd_tags_are_ignored(self):
         refs = {"v0.51.0-r9x": "a", "v0.51.01-r4": "a", "v0.5-r7": "a", "v0.51.0-r1": "a"}
@@ -219,6 +334,16 @@ class RevisionTests(unittest.TestCase):
         with self.assertRaises(plan.PlanError):
             plan.plan_revision({}, "0.51.0", "gecko", "a")
 
+    def test_cli_refuses_chromium_on_stderr(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+            json.dump([], f)
+        self.addCleanup(os.unlink, f.name)
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), "revision", "--refs", f.name, "--upstream", "0.51.0",
+                              "--engines", "chromium", "--sha", "a"], capture_output=True, text=True)
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(out.stdout, "")
+        self.assertIn("chromium isn't released", out.stderr)
+
     def test_cli_reads_matching_refs_and_skips_annotated_tags(self):
         refs = [{"ref": "refs/tags/v0.51.0-r1-webkit", "object": {"sha": "e823", "type": "commit"}},
                 {"ref": "refs/tags/v0.51.0-r2-webkit", "object": {"sha": "e823", "type": "tag"}}]
@@ -226,7 +351,7 @@ class RevisionTests(unittest.TestCase):
             json.dump(refs, f)
         self.addCleanup(os.unlink, f.name)
         out = subprocess.run([sys.executable, "-I", str(SCRIPT), "revision", "--refs", f.name, "--upstream", "0.51.0",
-                              "--engines", "chromium", "--sha", "e823"], check=True, capture_output=True, text=True)
+                              "--engines", "webkit", "--sha", "e823"], check=True, capture_output=True, text=True)
         self.assertEqual(out.stdout.strip(), "0.51.0-r3")
 
 

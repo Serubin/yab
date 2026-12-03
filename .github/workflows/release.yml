@@ -1,13 +1,16 @@
-# Signed, notarized release of Pane, this fork, in two flavors: WebKit with Chromium
-# (stock CEF), and WebKit only. Each flavor has its own feed, so an install stays on its own.
+# Signed, notarized release of Pane, this fork. It builds only the flavors in RELEASED
+# (scripts/fork/release-plan.py): WebKit only today. The Chromium flavor (WebKit with stock CEF)
+# stays defined, with its steps below, but nothing builds it. The `pane/` feed, where Chromium
+# installs look, serves the WebKit build, so they move over. To build Chromium again, add it to
+# RELEASED and to `engines` below.
 #
 # Versions: upstream's newest release (scripts/fork/upstream-version.py: its site's latest
 # build, or VERSION if higher) plus a fork revision, 0.50.2-r3. The revision counts
 # this fork's canary releases of that upstream version and starts at r1 when it
-# changes; both flavors of one run share it. A run that only adds the flavor the
+# changes; every flavor of a run shares it. A run that only adds the flavor the
 # newest r lacks, at the commit that r was built from, reuses that r
 # (scripts/fork/release-plan.py). The app shows it as its version.
-# The updater compares only the 12-digit build number, which both flavors share too.
+# The updater compares only the 12-digit build number, which every flavor of a run shares too.
 #
 # Safety, read before changing this file:
 #
@@ -18,7 +21,7 @@
 #   that environment's deployment branches to `canary`, plus any branch you
 #   mean to cut prereleases from (Settings > Environments).
 # - Only `canary` publishes the update feeds and the What's New page (GitHub Pages) and takes an r number.
-#   Its LATEST_FLAVOR release is GitHub's "latest"; the other flavor's never is,
+#   Its LATEST_FLAVOR release is GitHub's "latest"; any other flavor's never is,
 #   even when LATEST_FLAVOR's build fails. Installs follow their feed, not that mark.
 #   Any other ref yields a prerelease versioned 0.47.19-dev.<build> that no
 #   installed copy updates to.
@@ -42,9 +45,9 @@ on:
   workflow_dispatch:
     inputs:
       engines:
-        description: "Flavors to build: all, chromium (WebKit + Chromium) or webkit (WebKit only)"
+        description: "Flavors to build: all released flavors, or webkit"
         type: choice
-        options: [all, chromium, webkit]
+        options: [all, webkit]
         default: all
 
 permissions: {}
@@ -55,7 +58,7 @@ concurrency:
 
 env:
   PANE_BUNDLE_ID: net.serubin.pane
-  # The flavor whose canary release GitHub marks "latest": chromium or webkit.
+  # The flavor whose canary release GitHub marks "latest"; must be in RELEASED.
   LATEST_FLAVOR: webkit
   # Pinned in docs/cef-packaging.md; fetch.sh only checks the CDN's own index.
   CEF_SHA1: 7359a9d293dd5c480bec3f18b762731b483b0e13
@@ -75,6 +78,7 @@ jobs:
       publish: ${{ steps.meta.outputs.publish }}
       site: ${{ steps.meta.outputs.site }}
       matrix: ${{ steps.meta.outputs.matrix }}
+      feeds: ${{ steps.meta.outputs.feeds }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -90,6 +94,8 @@ jobs:
           ENGINES: ${{ inputs.engines }}
         run: |
           set -euo pipefail
+          # Refuses an unreleased flavor before anything is built or signed.
+          plan="$(python3 -I scripts/fork/release-plan.py matrix --engines "$ENGINES" --latest "$LATEST_FLAVOR")"
           upstream="$(python3 -I scripts/fork/upstream-version.py)"
           build="$(date -u +%Y%m%d%H%M)"
           publish=false
@@ -108,27 +114,19 @@ jobs:
             || { echo "::error::version $version (upstream $upstream) isn't one build.sh accepts"; exit 1; }
           owner="$(tr '[:upper:]' '[:lower:]' <<<"$OWNER")"
           site="https://$owner.github.io/${REPO#*/}"
-          chromium='{"flavor":"chromium","feed_dir":"pane","suffix":""}'
-          webkit='{"flavor":"webkit","feed_dir":"pane/webkit","suffix":"-webkit"}'
-          case "$ENGINES" in
-            all) include="[$chromium,$webkit]" ;;
-            chromium) include="[$chromium]" ;;
-            webkit) include="[$webkit]" ;;
-            *) echo "::error::unknown engines: $ENGINES"; exit 1 ;;
-          esac
-          case "$LATEST_FLAVOR" in
-            chromium|webkit) ;;
-            *) echo "::error::LATEST_FLAVOR is $LATEST_FLAVOR, not chromium or webkit"; exit 1 ;;
-          esac
+          matrix="$(jq -c .matrix <<<"$plan")"
+          feeds="$(jq -r .feeds <<<"$plan")"
+          flavors="$(jq -r '[.include[].flavor] | join(" ")' <<<"$matrix")"
           {
             echo "upstream=$upstream"
             echo "version=$version"
             echo "build=$build"
             echo "publish=$publish"
             echo "site=$site"
-            echo "matrix={\"include\":$include}"
+            echo "matrix=$matrix"
+            echo "feeds=$feeds"
           } >> "$GITHUB_OUTPUT"
-          echo "Pane $version (upstream $upstream), build $build, flavors $ENGINES, publish: $publish" \
+          echo "Pane $version (upstream $upstream), build $build, flavors $flavors, publish: $publish" \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Needs the full history and tags the checkout above fetched. Release notes for every ref;
@@ -422,12 +420,15 @@ jobs:
         id: site
         env:
           SITE: ${{ needs.meta.outputs.site }}
+          FEEDS: ${{ needs.meta.outputs.feeds }}
         run: |
           set -euo pipefail
           shipped=0
           # A Pages deploy replaces the whole site, so a feed this run didn't ship keeps its live copy.
           # The root and webkit/ feeds belong to the fork's earlier Yab-named builds and are only carried over.
-          for pair in chromium:pane webkit:pane/webkit -:. -:webkit; do
+          # FEEDS is flavor:dir pairs; a feed whose flavor isn't built is served by another flavor's build.
+          # shellcheck disable=SC2086 # word splitting intended
+          for pair in $FEEDS -:. -:webkit; do
             flavor="${pair%%:*}" dir="${pair#*:}"
             mkdir -p "feed/$dir"
             if [ -f "built/feed-$flavor/appcast.json" ]; then
