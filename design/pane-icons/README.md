@@ -14,11 +14,11 @@ friends" board is the final set.
 
 | Slug | Title | Tile | Dark tile | Notes |
 | --- | --- | --- | --- | --- |
-| `peek` | Peek | `#F3F6FE` | `#0E1530` | **Default.** Two overlapping panes; the front one has a pill eye and a compass-needle eye. |
+| `peek` | Peek | `#F3F6FE` | `#0E1530` | Two overlapping panes; the front one has a pill eye and a compass-needle eye. |
 | `solo` | Solo | `#F3F6FE` | `#0E1530` | One cobalt pane, white pill and needle. Boldest at 16 px. |
 | `two-pills` | Two Pills | `#F3F6FE` | `#0E1530` | Peek with two pill eyes, no needle. |
 | `inverse` | Inverse | `#2463EB` | — | Solo with colors flipped. |
-| `midnight` | Midnight | `#0E1530` | — | Peek on a navy tile, in both appearances. |
+| `midnight` | Midnight | `#0E1530` | — | **Default.** The bundle icon (`Icon/pane.icon`). Peek on a navy tile, in both appearances. |
 | `solo-midnight` | Solo Midnight | `#0E1530` | — | Solo on a navy tile, in both appearances. |
 | `stack` | Stack | `#F3F6FE` | `#0E1530` | Three panes stepping up like tabs, face on top. |
 | `old-friend` | Old Friend | `#F5F5F1` | `#141415` | **Yab look-alike, see Legal below.** |
