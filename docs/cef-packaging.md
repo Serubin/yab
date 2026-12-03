@@ -111,3 +111,15 @@ Unnotarized Developer ID code is expected to fail Gatekeeper assessment.
 This track performs no notarization or release and changes no release scripts.
 The default helper is a packaging stub, without `CefExecuteProcess`, Chromium
 sandboxing, IPC or browsing; helper framework loading does not validate those.
+
+## CI and releases
+
+Neither builds CEF today: CI has no patched-CEF job and releases build WebKit only.
+To build Chromium again, add `chromium` to `RELEASED` in
+`scripts/fork/release-plan.py` and to the `engines` options in
+`.github/workflows/release.yml` (its CEF steps are still there), and restore the
+patched-CEF CI job from history (`git log -S chromium-patched -- .github/workflows/ci.yml`).
+
+Chromium installs update to the WebKit build through the `pane/` feed, then follow
+`pane/webkit/`. Cookies and site storage that lived only in the CEF profile don't come
+across, so those sites need a new sign-in.

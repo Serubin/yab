@@ -2,7 +2,8 @@
 """Which Pane flavors canary should release, and the version a release run takes.
 
 usage: python3 -I scripts/fork/release-plan.py sync --releases FILE --runs FILE --head SHA --upstream VERSION --upstream-ref REF
-       python3 -I scripts/fork/release-plan.py revision --refs FILE --upstream VERSION --engines all|chromium|webkit --sha SHA
+       python3 -I scripts/fork/release-plan.py revision --refs FILE --upstream VERSION --engines all|webkit --sha SHA
+       python3 -I scripts/fork/release-plan.py matrix --engines all|webkit --latest FLAVOR
 """
 import argparse
 import json
@@ -10,8 +11,11 @@ import re
 import subprocess
 import sys
 
-# Flavor and the suffix its tags carry, in dispatch order.
-FLAVORS = {"chromium": "", "webkit": "-webkit"}
+# Every flavor Pane has shipped: the suffix its tags carry and the feed its installs follow, in dispatch order.
+FLAVORS = {"chromium": {"suffix": "", "feed_dir": "pane"},
+           "webkit": {"suffix": "-webkit", "feed_dir": "pane/webkit"}}
+# The flavors releases build. To build Chromium again, add "chromium" here and to release.yml's `engines` options.
+RELEASED = ("webkit",)
 TAG = re.compile(r"v(?P<upstream>\d+(?:\.\d+)*)-r(?P<r>\d+)(?P<suffix>-webkit)?")
 # Fork commits that touch only these don't warrant a signed build.
 EXCLUDES = [":(exclude)*.md", ":(exclude)docs", ":(exclude).github"]
@@ -103,12 +107,34 @@ def plan_sync(releases, runs, head, upstream, repo):
     newest = newest_tags(releases)
     runs = sorted((r for r in runs if r.get("headSha") == head), key=lambda r: r["createdAt"], reverse=True)
     flavors = []
-    for flavor in FLAVORS:
+    for flavor in RELEASED:
         release, reason = decide_flavor(flavor, newest.get(flavor), runs, head, upstream, repo)
         flavors.append({"flavor": flavor, "release": release, "reason": reason})
     chosen = [f["flavor"] for f in flavors if f["release"]]
-    engines = "all" if len(chosen) == len(FLAVORS) else chosen[0] if chosen else "none"
+    engines = "all" if len(RELEASED) > 1 and len(chosen) == len(RELEASED) else chosen[0] if chosen else "none"
     return {"engines": engines, "flavors": flavors}
+
+
+def building(engines):
+    """The flavors a run of `engines` builds, in FLAVORS order."""
+    if engines != "all" and engines not in FLAVORS:
+        raise PlanError(f"unknown engines: {engines}")
+    if engines != "all" and engines not in RELEASED:
+        raise PlanError(f"{engines} isn't released (RELEASED in scripts/fork/release-plan.py)")
+    return [f for f in FLAVORS if f in RELEASED and engines in ("all", f)]
+
+
+def plan_matrix(engines, latest):
+    """The build matrix for `engines`, and the feeds that serve each flavor's installs.
+
+    A released flavor serves its own feed_dir; an unreleased flavor's feed_dir is served by `latest`.
+    """
+    if latest not in RELEASED:
+        raise PlanError(f"LATEST_FLAVOR is {latest}, which isn't released (RELEASED in scripts/fork/release-plan.py)")
+    include = [{"flavor": f, "feed_dir": FLAVORS[f]["feed_dir"], "suffix": FLAVORS[f]["suffix"]}
+               for f in building(engines)]
+    feeds = " ".join(f"{f if f in RELEASED else latest}:{FLAVORS[f]['feed_dir']}" for f in FLAVORS)
+    return {"matrix": {"include": include}, "feeds": feeds}
 
 
 def plan_revision(refs, upstream, engines, sha):
@@ -116,9 +142,7 @@ def plan_revision(refs, upstream, engines, sha):
 
     `refs` maps tag name to the commit it points at, or None when that isn't known.
     """
-    building = list(FLAVORS) if engines == "all" else [engines]
-    if any(f not in FLAVORS for f in building):
-        raise PlanError(f"unknown engines: {engines}")
+    building_now = building(engines)
     tags = {}
     for name, commit in refs.items():
         parsed = parse_tag(name)
@@ -127,11 +151,11 @@ def plan_revision(refs, upstream, engines, sha):
     last = max((r for r, _ in tags), default=0)
     at_last = {flavor: commit for (r, flavor), commit in tags.items() if r == last}
     # Fill in the flavors rN lacks when every flavor it has was built from this same commit.
-    fills = last > 0 and not any(f in at_last for f in building) and all(c == sha for c in at_last.values())
+    fills = last > 0 and not any(f in at_last for f in building_now) and all(c == sha for c in at_last.values())
     r = last if fills else last + 1
     version = f"{upstream}-r{r}"
-    for flavor in building:
-        tag = f"v{version}{FLAVORS[flavor]}"
+    for flavor in building_now:
+        tag = f"v{version}{FLAVORS[flavor]['suffix']}"
         if (r, flavor) in tags:
             raise PlanError(f"tag {tag} already exists")
     return version
@@ -156,11 +180,16 @@ def main():
     revision.add_argument("--upstream", required=True)
     revision.add_argument("--engines", required=True)
     revision.add_argument("--sha", required=True)
+    matrix = commands.add_parser("matrix")
+    matrix.add_argument("--engines", required=True)
+    matrix.add_argument("--latest", required=True)
     opts = args.parse_args()
     try:
         if opts.command == "sync":
             plan = plan_sync(load(opts.releases), load(opts.runs), opts.head, opts.upstream, Repo(opts.upstream_ref))
             print(json.dumps(plan))
+        elif opts.command == "matrix":
+            print(json.dumps(plan_matrix(opts.engines, opts.latest)))
         else:
             # An annotated tag's object is the tag, not a commit; leave it unknown so it never matches.
             refs = {ref["ref"].removeprefix("refs/tags/"): ref["object"]["sha"] if ref["object"]["type"] == "commit"

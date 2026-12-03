@@ -1,5 +1,5 @@
 # Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and
-# half an hour later a release of each flavor of canary that lacks upstream's newest version or the fork's changes since its last one.
+# half an hour later a release of canary's released flavors (WebKit only today) that lack upstream's newest version or the fork's changes since their last one.
 
 name: Sync upstream
 
