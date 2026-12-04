@@ -101,7 +101,8 @@ struct FullscreenPiPDepartureTests {
             }
             try #require(loaded)
             tab.setAddressOptimistically(url)
-            browser.moveIn(tab)
+            // Fixture construction must not trigger the automatic departure under test.
+            browser.moveIn(tab, selecting: false)
             tab.noisy = true
             try await js(tab, """
                 window.__policy={pip:0,on:0,off:0,hold:'',resolve:null,answer:'none'};

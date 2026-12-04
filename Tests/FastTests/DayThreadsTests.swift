@@ -28,13 +28,13 @@ struct DayThreadsTests {
         return await diary.threads(from: from, to: from.addingTimeInterval(86_400))
     }
 
-    /// The morning the prototype draws: Lumen, then pricing, then flights.
+    /// The morning the prototype draws: Acme, then pricing, then flights.
     static let morning: [Diary.Planted] = [
-        page("https://lumen.example/changelog", "Context Awareness · changelog · Lumen", at(9, 10),
+        page("https://aside.com/changelog", "Context Awareness · changelog · Acme", at(9, 10),
              text: "Context Awareness records what you do so agents can recall it. Context Awareness needs the Max plan."),
         page("https://x.com/someone/status/1", "dont know why this button doesn't work / X", at(9, 18),
-             text: "Lumen Context Awareness button does nothing. The Context Awareness switch is gray."),
-        page("https://github.com/lumen/issues/12", "Context Awareness switch stays off · Issue #12", at(9, 35)),
+             text: "Acme Context Awareness button does nothing. The Context Awareness switch is gray."),
+        page("https://github.com/aside/issues/12", "Context Awareness switch stays off · Issue #12", at(9, 35)),
         page("https://dia.com/pricing", "Dia Pro · Plans and pricing", at(10, 20)),
         page("https://arc.net/max", "Arc Max pricing", at(10, 31)),
         page("https://reddit.com/r/browsers/1", "Is Dia worth $20? : r/browsers", at(10, 50)),
@@ -317,7 +317,7 @@ struct DayThreadsTests {
     // MARK: the day's note
 
     @Test func theDaysNoteSaysWhatYouDidAndKeepsYourCorrection() throws {
-        let lines = ["- 9:10 to 10:05 AM · Read about Lumen's Context Awareness (4 pages)",
+        let lines = ["- 9:10 to 10:05 AM · Read about Acme's Context Awareness (4 pages)",
                      "- 10:20 to 11:40 AM · Compared Arc and Dia pricing. Dia Pro is $20 a month billed yearly."]
         let fresh = try #require(DayNotes.written("", day: "2026-10-20", lines: lines, last: nil))
         #expect(fresh == "# 2026-10-20\n\n## What you did\n" + lines.joined(separator: "\n") + "\n")
@@ -338,9 +338,9 @@ struct DayThreadsTests {
         // Corrected by hand: left as you wrote it.
         let corrected = again.replacingOccurrences(of: "Chose UA 1123", with: "Chose UA 1130")
         #expect(DayNotes.written(corrected, day: "2026-10-20", lines: lines, last: DayNotes.section(more)) == nil)
-        #expect(DayNotes.line(DayThread(id: 1, day: "2026-10-20", space: "", start: Self.at(9, 10), end: Self.at(10, 5), topic: "Lumen",
-                                        name: "Reading about Lumen", done: "Read about Lumen", summary: "", named: 1, order: 0,
-                                        pages: [], acts: [], open: false)) == "- 9:10 to 10:05 AM · Read about Lumen (0 pages)")
+        #expect(DayNotes.line(DayThread(id: 1, day: "2026-10-20", space: "", start: Self.at(9, 10), end: Self.at(10, 5), topic: "Acme",
+                                        name: "Reading about Acme", done: "Read about Acme", summary: "", named: 1, order: 0,
+                                        pages: [], acts: [], open: false)) == "- 9:10 to 10:05 AM · Read about Acme (0 pages)")
     }
 
     @Test func aNameFromTitlesDropsTheSite() {

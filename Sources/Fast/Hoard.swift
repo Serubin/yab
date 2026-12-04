@@ -873,7 +873,7 @@ final class Hoard: ObservableObject {
         // window's left edge, over the desktop, the rows hushed under where
         // they should have stood (2026-10-13). On the right the clip came
         // in the column's own space, the cards at the window's left edge
-        // (a tester's picture, 2026-10-12).
+        // (Torsten's picture, 2026-10-12).
         let pages = ColumnPages.of(browser)
         pages?.moved()
         var rows = (pages?.window === window ? pages?.rowsInWindow : nil) ?? browser.rowsClip ?? .zero
@@ -1133,7 +1133,7 @@ struct HoardFetchIcon: View {
 }
 
 /// A download whose size nobody said: a short piece of the bar running
-/// across it, so a long file still reads as coming.
+/// across it, as the system browser's does, so a long file still reads as coming.
 /// Still, a third of the way in, when motion is reduced.
 struct HoardUnsized: View {
     let width: CGFloat
@@ -2153,7 +2153,8 @@ final class HoardSkyView: NSView {
 
     /// Thrown from where it was clicked: a dark disc with a white arrow
     /// lifts off the page, small and faint, then flies the arc every file
-    /// flew before 2026-10-30 into the button, brought back on 2026-11-01. Both points in window coordinates; where it lands is
+    /// flew before 2026-10-30 into the button, as asked for back
+    /// on 2026-11-01. Both points in window coordinates; where it lands is
     /// asked once it has lifted off.
     func fly(from start: CGPoint, name: String, to landing: @escaping () -> CGPoint?, landed: @escaping () -> Void) {
         // Core Animation raises on a position that isn't a number (0.0.21

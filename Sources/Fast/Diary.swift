@@ -876,7 +876,7 @@ final class Diary: @unchecked Sendable {
         }
     }
 
-    /// Asks as a plain browser would, and remembers nothing it is told.
+    /// Asks as the system browser would, and remembers nothing it is told.
     private static let fetcher: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.httpCookieAcceptPolicy = .never

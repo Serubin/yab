@@ -31,7 +31,7 @@ struct PageFonts: Codable, Equatable {
     /// Apple Color Emoji under a name of Yab's own that covers only real
     /// emoji. Named directly, it also has ©, ®, ™, arrows, ‼ and the digits,
     /// so a chosen face without them drew them as color pictures; outside
-    /// this range they fall to the generic face as text.
+    /// this range they fall to the generic face as text, as in the system browser.
     static let emojiFamily = "Yab Emoji"
 
     /// Characters drawn as emoji by default (Emoji_Presentation), the joiner,
@@ -159,7 +159,7 @@ enum PageAppearance {
     }
 }
 
-/// Pages' size, three Aa; and their fonts, set
+/// Pages' size, as a launcher's Interface Size, three Aa; and their fonts, set
 /// once and seldom again, in a sheet behind Customize….
 struct PageAppearanceSettings: View {
     @ObservedObject var prefs: Preferences

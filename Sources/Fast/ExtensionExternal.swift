@@ -337,7 +337,7 @@ final class ExtensionExternal {
         }
     }
 
-    /// The worker went: what it still owed is answered as Chromium does, and
+    /// The worker went: what it still owed is answered as Chrome does, and
     /// every page's port to it closes.
     private func lost(_ id: String) {
         links[id] = nil

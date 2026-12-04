@@ -2,8 +2,8 @@ import Foundation
 
 // What agents know about you, kept between tasks.
 //
-// Plain Markdown in the browser's own folder, laid out so an agent can
-// read it as plain files:
+// Plain Markdown in the browser's own folder, laid out the way an agent browser lays
+// its memory out, so an agent that knows one knows the other:
 //
 //     memory/USER.md          who you are, in a few lines: in every brief
 //     memory/MEMORY.md        how to work for you, in a few lines: in every brief
@@ -311,6 +311,18 @@ enum Memory {
         body.components(separatedBy: "\n").contains { line in
             let line = line.trimmingCharacters(in: .whitespaces)
             return !line.isEmpty && !line.hasPrefix("#") && !line.hasPrefix("<!--")
+        }
+    }
+
+    /// Whether a page is only what an empty memory starts with: a brief
+    /// that says nothing past its seed, or the taxonomy as it ships. Sync
+    /// never sends one, so a fresh Mac's seeds can't win over the briefs
+    /// another Mac wrote (register 3060).
+    static func seedOnly(_ path: String, _ text: String) -> Bool {
+        switch path {
+        case "USER.md", "MEMORY.md": return !meaningful(text)
+        case "TAXONOMY.md": return text.trimmingCharacters(in: .whitespacesAndNewlines) == Seeds.taxonomy.trimmingCharacters(in: .whitespacesAndNewlines)
+        default: return false
         }
     }
 

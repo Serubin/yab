@@ -48,7 +48,7 @@ final class MailDesk: ObservableObject {
         var late = false
         /// What is coming, before its time: an invitation's next meeting
         /// ("Fri 2:00 PM"), else the day the mail names ("by Fri", "2d
-        /// late"), in words.
+        /// late"), as a mail app's calendar mark says it, in words.
         var soon = ""
         /// That day gone: said in orange.
         var soonLate = false
@@ -2546,7 +2546,7 @@ final class MailDesk: ObservableObject {
     /// person.
     private var place: String { split + "|" + query.trimmingCharacters(in: .whitespaces) + "|" + (who?.title ?? "") }
 
-    /// An act ⌘Z can take back, kept as it stands once it is done.
+    /// An act ⌘Z can take back, as things stand once it is done.
     func remember(_ act: Undo) {
         // Yours, not Skip the inbox's on its own: the card has said its piece.
         if act.kind != .skip { MailList.shared.doneSorting() }
@@ -3518,7 +3518,7 @@ final class MailDesk: ObservableObject {
         choose(Chip(message: message.id, part: message.files[next].part))
     }
 
-    /// ⌘O: the first file of the mail the arrows are on
+    /// ⌘O, as in a mail app: the first file of the mail the arrows are on
     /// (the last, when none), looked at; with none, its first link in a
     /// peek; with neither, the newest mail's of the thread with a file.
     func openFirst() {

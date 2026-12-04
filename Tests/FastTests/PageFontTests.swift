@@ -287,12 +287,12 @@ struct PageFontTests {
     static let emoji = ["\u{1F642}", "\u{1F389}", "\u{1F44D}\u{1F3FD}", "\u{1F469}\u{200D}\u{1F4BB}",
                         "\u{1F1FA}\u{1F1F8}", "\u{26A1}", "\u{2705}", "\u{2764}\u{FE0F}"]
     // Kept in the picture and the record: the presentation selector asks for
-    // emoji; whether WebKit honors it is its own fallback.
+    // emoji; whether WebKit honors it is its own fallback, as in the system browser.
     static let selected = ["\u{A9}\u{FE0F}", "\u{2194}\u{FE0F}", "\u{263A}\u{FE0F}", "1\u{FE0F}\u{20E3}"]
 
-    /// Georgia lacks ↔, ‼, ▶, ☺ and more. Drawn by stock WebKit, the
+    /// Georgia lacks ↔, ‼, ▶, ☺ and more. Drawn as the system browser draws them, the
     /// 0.42.0 list (Apple Color Emoji named second), and Yab's own defaults:
-    /// text symbols stay text as in stock WebKit, emoji are color pictures. With
+    /// text symbols stay text as in the system browser, emoji are color pictures. With
     /// YAB_FARM_OUT set, the picture and each glyph's colored pixels.
     @MainActor @Test(.timeLimit(.minutes(1))) func customFontsKeepTextSymbolsAsTextAndEmojiInColor() async throws {
         var fonts = PageFonts()
@@ -376,7 +376,7 @@ struct PageFontTests {
         for (index, glyph) in glyphs.enumerated() {
             let name = glyph.unicodeScalars.map { "U+" + String($0.value, radix: 16, uppercase: true) }.joined(separator: " ")
             if index < Self.textSymbols.count {
-                #expect(yab[index] == stock[index], "\(name) as stock WebKit draws it")
+                #expect(yab[index] == stock[index], "\(name) as the system browser draws it")
                 if index < 5 { #expect(!yab[index], "\(name) stays text") }
             } else if index < Self.textSymbols.count + Self.emoji.count {
                 #expect(yab[index], "\(name) is a color emoji")

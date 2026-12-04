@@ -708,7 +708,7 @@ enum EdgeReach {
     }
 
     /// The pointer has left the window for another display: outside the
-    /// window and off the screen the window is on, in screen space (a tester's
+    /// window and off the screen the window is on, in screen space (Erik's
     /// report, 2026-10-13). With a display arranged beside the window's
     /// edge, going out past the edge is going over to that display, not
     /// reaching the edge: it brings nothing, and lets a card go. Out past
@@ -1250,7 +1250,7 @@ final class Brim {
 
         // The band with the lights above the page, beside a column on the
         // right (HeadBand): out once the pointer has rested in the seam
-        // above the page, in a little after it has left the
+        // above the page, as some browsers do, in a little after it has left the
         // band, or the window's top on the way to the menu bar. Held, it
         // stays as it is: that is the window being dragged by it.
         if browser.headBand {

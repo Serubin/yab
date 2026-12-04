@@ -104,7 +104,7 @@ struct AddressTests {
     @Test func schemesAreTakenAtTheirWord() {
         #expect(Self.url("http://a.b") == "http://a.b")
         #expect(Self.url("about:blank") == "about:blank")
-        #expect(Self.url("github.com/sam") == "https://github.com/sam")
+        #expect(Self.url("github.com/serena") == "https://github.com/serena")
     }
 
     /// A "://" further on, in the path or the query, is the address's own,

@@ -865,8 +865,8 @@ struct ChatColumn: View {
         removal: .opacity.animation(Motion.leave)
     )
 
-    /// The chats kept and a chat's turns trading places, as screens
-    /// should: what goes is washed out in a strong blur within a few frames, so
+    /// The chats kept and a chat's turns trading places, as a wallet app's screens
+    /// do: what goes is washed out in a strong blur within a few frames, so
     /// only what comes reads sharp. The chats sit behind (they go back a
     /// little as they go), the chat in front (it comes from a little nearer).
     /// What the browser says about the sheet and the open project, both at
@@ -1308,7 +1308,7 @@ struct ChatHead: View {
         // column's glass by its own mask (ChatTranscript, ChatHistory).
     }
 
-    /// The scrolling words disappear softly
+    /// Like the earlier app's profile: the scrolling words disappear softly
     /// beneath the floating controls, without a hard edge. Under the field
     /// from the foot.
     static func veil(from start: UnitPoint, to end: UnitPoint) -> some View {

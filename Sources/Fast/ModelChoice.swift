@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// Which model does a piece of work: one list you
+// Which model does a piece of work, the way a launcher has it: one list you
 // can search, the models grouped by the plan they come from and each saying
 // which agent runs it, so picking a model picks Claude Code or Codex too.
 // Claude's are Claude Code's aliases, each following the newest release;
@@ -93,7 +93,7 @@ enum AgentModels {
         return title(model.split(separator: "-").enumerated().map { $0.offset == 0 ? $0.element.uppercased() : $0.element.capitalized }.joined(separator: "-"))
     }
 
-    /// "GPT-6-Astra" written for people: "GPT-6 Astra".
+    /// "GPT-6-Astra" as a launcher writes it: "GPT-6 Astra".
     static func title(_ name: String) -> String {
         let parts = name.split(separator: "-").map(String.init)
         guard parts.count > 2 else { return name }
@@ -390,10 +390,11 @@ final class ModelDefaults: ObservableObject {
         let pick = pick(work)
         let plans = PlanAccounts.shared
         guard pick.cli == "claude" || pick.cli == "codex",
-              Agents.startsOnOther(pick.cli, room: { plans.hasRoom($0) }, here: AgentModels.here, connected: AgentSetup.connected)
+              let other = Agents.standIn(for: pick.cli, room: { plans.hasRoom($0) }, here: AgentModels.here, connected: AgentSetup.connected,
+                                         takes: { $0 != "gemini" || work.refusal("gemini") == nil })
         else { return pick }
         let effort = pick.effort.flatMap { ["low", "medium", "high"].contains($0) ? $0 : nil }
-        return (Agents.other(pick.cli), nil, effort)
+        return (other, nil, effort)
     }
 
     /// "Claude Haiku", or "Auto" when yours picks.
@@ -599,7 +600,7 @@ private struct ModelList: View {
     @State private var query = ""
     @State private var hovered: AgentModel?
     /// The row the keys are on, among `rows`; the pointer moves it too, so
-    /// one row is lit at a time.
+    /// one row is lit at a time, as in a launcher.
     @State private var spot = 0
     /// Set by the keys, so the list scrolls to them; never by the pointer.
     @State private var scrollTo: String?
@@ -1088,7 +1089,7 @@ private struct GeminiPlanRow: View {
 }
 
 
-/// One plan account: whose plan it is in
+/// One plan account, as an agent browser lists its providers: whose plan it is in
 /// its mark and name, who it is signed in as, how much room it has left in
 /// words, and the rest behind ···. Tasks try them top to bottom.
 private struct PlanAccountRow: View {
@@ -1282,7 +1283,7 @@ struct Renewal: Equatable {
     }
 }
 
-/// How full the account's plan is: a ring, the fullest
+/// How full the account's plan is, as an agent browser shows it: a ring, the fullest
 /// window's share drawn round it, and each window in words in a popover on
 /// a click. An empty ring until the plan has said.
 private struct QuotaRing: View {
@@ -1377,7 +1378,7 @@ struct QuotaDetails: View {
     }
 }
 
-/// + Add Account: the plans there are, each connected,
+/// + Add Account, an agent browser's + Connect: the plans there are, each connected,
 /// installed or signed in to again as it needs. Another account's sign-in
 /// opens in a private tab.
 private struct AddAccountRow: View {

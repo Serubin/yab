@@ -70,8 +70,8 @@ struct PageAsk: Identifiable, Equatable {
         /// To send a file nobody asked for (SiteDownloads.swift), with its
         /// name in `message`.
         case download
-        /// To send more files than the one a click asked for, as
-        /// Arc asks (SiteDownloads.swift), with their names in `message`.
+        /// To send more files than the one a click asked for, as a Chromium browser and
+        /// Arc ask (SiteDownloads.swift), with their names in `message`.
         case downloads
         /// The page's beforeunload: leaving it, closed or taken elsewhere,
         /// may lose what was typed in it (LeavePage.swift).
@@ -232,7 +232,7 @@ extension Browser {
                 reply(question.kind == .alert ? .yes(nil) : .no, question)
                 return
             }
-            // From a page's second question on, the box to
+            // From a page's second question on, as in the system browser, the box to
             // make it stop: until the tab shows another document.
             question.persistent = tab.pageDialogs > 0
             tab.pageDialogs += 1
@@ -623,7 +623,7 @@ extension Browser {
     }
 
     /// An Allow with the box unticked holds for the tab while it stays on
-    /// the site, as Chromium's "Allow this time": closing the tab or leaving
+    /// the site, as a Chromium browser's "Allow this time": closing the tab or leaving
     /// the site asks again.
     private struct Visit { weak var tab: Tab?; var site: String; var types: Set<PageCapture> }
     private static var visits: [Tab.ID: Visit] = [:]
@@ -652,7 +652,7 @@ extension Browser {
     }
 
     /// The tab closed or left the site: its visit's yes is over, here and in
-    /// Chromium, where a one-time grant ends the same way.
+    /// Chromium, as a Chromium browser's one-time grant ends.
     static func visitMoved(_ tab: Tab) {
         guard let visit = visits[tab.id], tab.gone || origin(of: tab.address) != visit.site else { return }
         visits[tab.id] = nil
@@ -676,7 +676,7 @@ extension Browser {
     static func locationKey(_ site: String) -> String { "location.\(site)" }
 
     /// A Chromium page's Allow with the box unticked holds for the tab while
-    /// it stays on the site, as the camera's does and as Chromium's "Allow this
+    /// it stays on the site, as the camera's does and as a Chromium browser's "Allow this
     /// time": Chromium asks again for every connection a page opens (a
     /// watchPosition after a getCurrentPosition was a second card nobody
     /// expected, and the page timed out). WebKit asks once a document.

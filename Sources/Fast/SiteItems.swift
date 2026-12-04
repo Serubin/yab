@@ -10,7 +10,8 @@ import WebKit
 // (`action: Reply | @Message | …`). Yab puts a button in the row the site
 // keeps for that thing (Slack's hover actions, Gmail's Reply / Forward),
 // in the site's own look, and ⌘J over the thing gives the line a chip for
-// it rather than the page alone (docs/site-buttons.md).
+// it rather than the page alone. An agent browser does the first for Gmail and Slack
+// only, from code of its own for each (docs/site-buttons.md).
 //
 // Saying no is one click wherever the button is: its tooltip says
 // right-click, whose menu hides it for that thing, never on the site, or

@@ -334,7 +334,7 @@ extension Browser {
     }
 
     /// The system window's button back to the page, while its tab is out of
-    /// sight: that tab, in front.
+    /// sight: that tab, in front, as the system browser does.
     @objc(_webViewFullscreenMayReturnToInline:)
     func webViewFullscreenMayReturnToInline(_ webView: WKWebView) {
         // Its tab may wait in another space (BrowserWindows.reveal).

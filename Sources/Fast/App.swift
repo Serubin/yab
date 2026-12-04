@@ -117,7 +117,7 @@ private struct FileItems: View {
         }
             .shortcut(.pasteAndGo)
         Divider()
-        // Close Tab and Close Window in
+        // Close Tab and Close Window, as a Chromium browser and Arc have them in
         // File, in place of AppKit's own Close and Close All (see
         // .saveItem): those kept ⌘W behind Close Tab and shut the
         // whole window once Close Tab had another key. Another
@@ -676,7 +676,7 @@ private struct StripPlaced<Content: View>: View {
                                  travel: Metrics.row + (peek.card ? CardMotion.shadow : 0)))
             // Pressed while a page has the screen too: WebKit lends the page
             // to a window of its own, on a desktop of its own, and this
-            // window's other tabs are still there to use
+            // window's other tabs are still there to use, as in the system browser
             // (request 1007).
             .allowsHitTesting(out)
             .accessibilityHidden(!out)
@@ -1217,7 +1217,7 @@ struct ContentView: View {
 
             // With the column on the right in a window, the lights and the
             // site's name in the room the page makes above itself while the
-            // pointer is at the window's top; the column
+            // pointer is at the window's top, as some browsers do; the column
             // keeps the whole height beside it (HeadBand, Brim).
             leaf { if sidebar && browser.headBand {
                 Group {
@@ -1948,7 +1948,7 @@ struct ContentView: View {
                 .modifier(Presence(shown: browser.prefs.sidebar, edge: browser.flank.edge))
                 // Its rows choose tabs while a video plays full screen: the
                 // video is in WebKit's window, on its own desktop, and this
-                // one stays usable (request 1007).
+                // one stays usable, as the system browser's does (request 1007).
                 .transition(.move(edge: browser.flank.edge))
         }
     }
@@ -2254,12 +2254,12 @@ struct ContentView: View {
     private static var passed: NSEvent?
 
     /// A key a page may want for itself, ⌘F in a Google Doc, ⌘K in Slack,
-    /// ⌘D in Figma, ⌘P in an editor, goes to the page first,
+    /// ⌘D in Figma, ⌘P in an editor, goes to the page first, as in a Chromium browser,
     /// and is yab's only if the page leaves it unused: WebKit then sends
     /// the same event back through the app, and it comes here a second
     /// time. Only while the page has the keyboard; in the address field or
     /// a panel, yab's keys are yab's. The keys that make, close and move
-    /// between tabs stay yab's first, as a browser keeps them its own, and so
+    /// between tabs stay yab's first, as a Chromium browser keeps them its own, and so
     /// does ⇧⌘V, which no page has a use for: `reserved`, for the ones
     /// Settings › Shortcuts can change whatever keys they have now
     /// (Shortcut.first).
@@ -2887,7 +2887,7 @@ struct ContentView: View {
             return Keymap.shared.run(command, in: browser)
         }
         if chord, let action = Keymap.shared.action(for: event)?.action {
-            // F12 is the page's first (Shortcut.also).
+            // F12 is the page's first, as in a Chromium browser (Shortcut.also).
             let reserved = Shortcut.reservesPageKey(action, readAs: Hotkey(event))
             if pageFirst(event, reserved: reserved) { return false }
             return perform(action, event)
