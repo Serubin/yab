@@ -159,7 +159,7 @@ jobs:
     needs: meta
     # macOS 27 and Xcode 27 (a preview image): Yab's macOS 27 fixes compile only with Xcode 27.
     runs-on: xcode-27
-    timeout-minutes: 300
+    timeout-minutes: 355
     environment: release
     permissions:
       contents: write
