@@ -210,13 +210,13 @@ struct SyncShapesTests {
         for folder in [a, b] { try FileManager.default.createDirectory(at: folder.appendingPathComponent("episodic"), withIntermediateDirectories: true) }
         try "# 2026-10-05\n\n## 09:00 Morning on A\nRead mail.\n".write(to: a.appendingPathComponent("episodic/2026-10-05.md"), atomically: true, encoding: .utf8)
         try "# 2026-10-05\n\n## 11:30 Noon on B\nBooked a table.\n".write(to: b.appendingPathComponent("episodic/2026-10-05.md"), atomically: true, encoding: .utf8)
-        try "Sam likes short answers.".write(to: a.appendingPathComponent("USER.md"), atomically: true, encoding: .utf8)
+        try "Serena likes short answers.".write(to: a.appendingPathComponent("USER.md"), atomically: true, encoding: .utf8)
         let ja = try Journal(path: nil, device: "a"), jb = try Journal(path: nil, device: "b")
         try ja.reconcile(SyncShapes.memory, SyncShapes.memory(in: a))
         try jb.reconcile(SyncShapes.memory, SyncShapes.memory(in: b))
         _ = try jb.receive(ja.pending().map { ($0.record, 1) })
         let files = SyncShapes.memoryFiles(from: jb.all(SyncShapes.memory))
-        #expect(files["USER.md"] == "Sam likes short answers.")
+        #expect(files["USER.md"] == "Serena likes short answers.")
         let day = try #require(files["episodic/2026-10-05.md"])
         #expect(day.hasPrefix("# 2026-10-05"))
         #expect(day.range(of: "## 09:00 Morning on A")!.lowerBound < day.range(of: "## 11:30 Noon on B")!.lowerBound)
@@ -293,7 +293,7 @@ struct SyncShapesTests {
 
     @Test func formAnswersGoOneByOneAndMeetAnother() throws {
         let a = FormAnswers.Said(question: "what are you working on", answer: "Yab", site: "lu.ma", at: Date(timeIntervalSince1970: 100))
-        let b = FormAnswers.Said(question: "company", answer: "Acme", site: "lu.ma", at: Date(timeIntervalSince1970: 200), fresh: true)
+        let b = FormAnswers.Said(question: "company", answer: "2labs", site: "lu.ma", at: Date(timeIntervalSince1970: 200), fresh: true)
         let out = SyncShapes.answers([a, b])
         #expect(out.count == 2 && out[b.id]?["fresh"] == .bool(true) && out[a.id]?["fresh"] == .null)
         let j = try Journal(path: nil, device: "a")

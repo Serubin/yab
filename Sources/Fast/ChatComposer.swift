@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 import FoundationModels
 #endif
 
-// The chat column's foot: one line on the
+// The chat column's foot, as a launcher's chat has it: one line on the
 // field's glass, + for a tab to talk about, the words, and the one button
 // that sends them; the words grown too long for the line, the field opens
 // into two rows, the words on top and the buttons under them. While the
@@ -234,7 +234,7 @@ struct ChatComposer: View {
 
     private var field: some View {
         // One line until the words, or a tab to talk about, need more: then
-        // two rows, the words over the buttons.
+        // two rows, the words over the buttons, as a launcher's field opens.
         // A new chat begun in a project wears its pill by the +, which picks another.
         let pill = chat == nil ? Projects.shared.project(newProject) : nil
         let long = ChatComposer.long(words, chip: nil, button: buttonWidth) || !attached.isEmpty || pill != nil

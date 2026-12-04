@@ -47,6 +47,10 @@ final class GeminiAccount: ObservableObject {
 
     /// The CLI found on this Mac, nil when there is none.
     @Published private(set) var binary: String?
+    /// How a look finds the CLI when its caller names no way: the login
+    /// shell's (Shell.find). A test's sign-in is given its fixture here, so
+    /// what it waits for is the provider, not the host's shell startup.
+    var discovery: (Bool) async -> Shell.Found = { await Shell.find(fresh: $0) }
     /// Whether it answered in Yab's profile when last asked; nil before.
     @Published private(set) var signedIn: Bool?
     @Published private(set) var models: [AgentModel] = []
@@ -139,7 +143,7 @@ final class GeminiAccount: ObservableObject {
     /// Asks the CLI once a minute at most, or now when `fresh`.
     /// `within`: seconds `agy models` may take (25 at most).
     func look(fresh: Bool = false, within: TimeInterval = 25, permit: ProviderLaunchPermit? = nil,
-              find: (Bool) async -> Shell.Found = { await Shell.find(fresh: $0) }, profile: URL = GeminiSupport.profile,
+              find: ((Bool) async -> Shell.Found)? = nil, profile: URL = GeminiSupport.profile,
               confirmed: ((Bool) -> Void)? = nil) async {
         var usable = false
         defer { confirmed?(usable) }
@@ -147,7 +151,7 @@ final class GeminiAccount: ObservableObject {
         let mine = attempt
         if !fresh, let lookedAt, lookedAt.timeIntervalSinceNow > -60 { return }
         lookedAt = Date()
-        let found = await find(fresh)
+        let found = await (find ?? discovery)(fresh)
         guard permit.valid, attempt == mine else { return }
         binary = found.gemini
         guard let binary else { return keep(signedIn: nil) }
@@ -253,7 +257,7 @@ final class GeminiAccount: ObservableObject {
 
     private func keep(signedIn: Bool?) {
         // A passive refresh during Switch Account must not accept the old
-        // shared login, or finish before its new public identity is read.
+        // shared login before this attempt completes authentication.
         if signedIn == true, let login, waiting == .signingIn, choice?.source != .mac {
             checkedLogin = login.opened || login.authenticated
             return
@@ -330,17 +334,22 @@ final class GeminiAccount: ObservableObject {
                             trouble = "Antigravity couldn't verify Google's sign-in. Try again."
                             return
                         }
-                        await identify(permit: permit, profile: profile, duringSignIn: true)
-                        guard permit.valid, attempt == mine else { return }
-                        guard identity != nil else {
-                            trouble = "Antigravity couldn't confirm the signed-in Google account. Try again."
-                            return
-                        }
+                        // ACP and the fresh backend check prove this sign-in.
+                        // The public TUI header is optional account metadata:
+                        // a fresh CLI may show theme/privacy setup instead of
+                        // that header, even after Google authenticated it.
+                        // Never keep Connect waiting for that unrelated UI or
+                        // label the login with the address the person picked.
                         waiting = nil
                         keep(signedIn: true)
-                        if let picked = selected.email, let actual = identity?.email,
-                           picked.lowercased() != actual.lowercased() {
-                            notice = "You picked \(picked); Google signed in \(actual)."
+                        Task { [weak self] in
+                            guard let self, permit.valid, attempt == mine, ready else { return }
+                            await identify(permit: permit, profile: profile, duringSignIn: true)
+                            guard permit.valid, attempt == mine, ready else { return }
+                            if let picked = selected.email, let actual = identity?.email,
+                               picked.lowercased() != actual.lowercased() {
+                                notice = "You picked \(picked); Google signed in \(actual)."
+                            }
                         }
                         if let settings = SettingsWindow.shared.window, settings.isVisible { settings.makeKeyAndOrderFront(nil) }
                         NSApp.activate()

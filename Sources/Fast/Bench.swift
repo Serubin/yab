@@ -1198,6 +1198,11 @@ final class Bench {
                  "awaitingConfirmation": sync.awaitingJoinConfirmation]
             }
             switch request["action"] as? String ?? "status" {
+            case "memory-restore":
+                // Pages another device removed since `since` (seconds since
+                // 1970) put back from the journal (register 3060).
+                let since = Date(timeIntervalSince1970: request["since"] as? Double ?? 0)
+                answer(["restored": sync.restoreRemovedMemory(since: since)])
             case "category-controls":
                 syncCategoryControls(request, answer: answer)
             case "categories":
@@ -1661,7 +1666,7 @@ final class Bench {
             if request["inprocess"] as? Bool == true {
                 RunLoop.main.perform {
                     var failure: NSDictionary?
-                    // JXA through OSAKit, as the Raycast extension reads tabs (evals/raycast).
+                    // JXA through OSAKit, as a launcher's extension reads tabs (evals/raycast).
                     if request["language"] as? String == "JavaScript", let jxa = OSALanguage(forName: "JavaScript") {
                         let result = OSAScript(source: source, language: jxa).executeAndReturnError(&failure)
                         answer(["stdout": result?.stringValue ?? "", "exit": failure == nil ? 0 : 1,
@@ -1676,7 +1681,7 @@ final class Bench {
             }
             let script = Process()
             script.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-            // "language": "JavaScript" for JXA, as the Raycast extension reads tabs (evals/raycast).
+            // "language": "JavaScript" for JXA, as a launcher's extension reads tabs (evals/raycast).
             script.arguments = (request["language"] as? String == "JavaScript" ? ["-l", "JavaScript"] : []) + ["-e", source]
             let out = Pipe(), err = Pipe()
             script.standardOutput = out
@@ -7929,6 +7934,7 @@ final class Bench {
                 "cmd-q": (12, "q", [.command]), "esc": (53, "\u{1b}", []), "return": (36, "\r", []),
                 "cmd-w": (13, "w", [.command]), "cmd-r": (15, "r", [.command]), "shift-cmd-w": (13, "w", [.shift, .command]),
                 "cmd-l": (37, "l", [.command]), "shift-cmd-c": (8, "c", [.shift, .command]),
+                "cmd-period": (47, ".", [.command]),
                 "opt-cmd-o": (31, "o", [.option, .command]), "cmd-o": (31, "o", [.command]),
                 "down": (125, String(UnicodeScalar(UInt32(NSDownArrowFunctionKey))!), [.function, .numericPad]),
                 "up": (126, String(UnicodeScalar(UInt32(NSUpArrowFunctionKey))!), [.function, .numericPad]),
@@ -9910,6 +9916,9 @@ final class Bench {
             // The mark it wears: "picture", "blank" (one that draws nothing,
             // feedback #368) or "letter".
             "mark": tab.displayIcon.map { Favicons.blank($0) ? "blank" : "picture" } ?? "letter",
+            // What its hover card and the band offer to play, "" for nothing
+            // (evals/tab-marks-3104): only a tab that was heard has one.
+            "tune": tab.tune.map { $0.playing ? "playing" : "paused" } ?? "",
             // Where it was pinned or kept, and gone on from there.
             "home": tab.home?.absoluteString ?? "",
             "away": tab.awayFromHome,

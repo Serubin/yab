@@ -214,14 +214,14 @@ final class SettingsStore {
         set { withMutation(keyPath: \.syncHistory) { values.syncHistory = newValue }; write(newValue, Key.syncHistory) }
     }
     /// Settings › General › Swipe from Anywhere: a sideways swipe anywhere
-    /// on a page goes back or forward; off, only from the screen's edges.
-    /// On until turned off.
+    /// on a page goes back or forward, as in Arc Search; off, only from the
+    /// screen's edges, as in the system browser. On until turned off.
     var swipeAnywhere: Bool {
         get { access(keyPath: \.swipeAnywhere); return values.swipeAnywhere }
         set { withMutation(keyPath: \.swipeAnywhere) { values.swipeAnywhere = newValue }; write(newValue, Key.swipeAnywhere) }
     }
     /// Settings › General › Open Keyboard at Launch: Yab opens on New Tab's
-    /// field with the keyboard up (Field/LaunchKeyboard).
+    /// field with the keyboard up, as Arc Search does (Field/LaunchKeyboard).
     /// On until turned off.
     var openKeyboardAtLaunch: Bool {
         get { access(keyPath: \.openKeyboardAtLaunch); return values.openKeyboardAtLaunch }

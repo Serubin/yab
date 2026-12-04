@@ -124,7 +124,7 @@ struct Page: View {
 
             if tab.floating {
                 // The tab is not empty, its page is simply elsewhere. Saying so
-                // is kinder than a white rectangle.
+                // is kinder than a white rectangle, and said as the system browser says it.
                 AwayPlacard(call: tab.onCall)
                     .transition(.opacity)
             }

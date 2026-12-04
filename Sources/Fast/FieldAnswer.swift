@@ -1,10 +1,11 @@
 import QuartzCore
 import SwiftUI
 
-// A command's answer in the ⌘J field: at the head the command and the model it ran on (the model a
+// A command's answer in the ⌘J field, as a launcher shows an AI command's
+// output: at the head the command and the model it ran on (the model a
 // menu: ⇧⌘R, the command again on another), then the command and the
 // words it was given as your line, and the answer in full under it, a
-// rewrite's changes marked. The
+// rewrite's changes marked, as a launcher's Highlight Editing Changes. The
 // field itself moves down to the foot for a follow-up (Omnibox), this
 // head taking its place; beside it the pill says what Return does
 // (Replace Selection over a field's text, Copy Response elsewhere) and
@@ -108,7 +109,7 @@ struct FieldAnswer: View {
                 model
             }
             Spacer(minLength: 8)
-            // Top right, one mark: the chat in
+            // Top right, one mark, as a launcher's answer has it: the chat in
             // full, the answer becoming the column (ChatFlight). Continue
             // as a Task stays in ⌘K's list.
             if commands.hasAgent {

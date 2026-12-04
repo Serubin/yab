@@ -66,7 +66,8 @@ struct AutomaticPiPEntryTests {
             try #require(loaded, "Local document must load before policy assertions")
             tab.setAddressOptimistically(url)
             tab.noisy = true
-            browser.moveIn(tab)
+            // Fixture construction must not trigger the automatic departure under test.
+            browser.moveIn(tab, selecting: false)
             try #require(!tab.asleep)
             try await js(tab, """
                 window.__policy = { on: 0, pip: 0, off: 0, automaticOn: 0, automaticPiP: 0, onPolicy: 0, pipPolicy: 0, hold: '', resolve: null };

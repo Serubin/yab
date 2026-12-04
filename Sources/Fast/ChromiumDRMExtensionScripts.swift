@@ -7,7 +7,7 @@ enum ChromiumDRMExtensionScripts {
       if(globalThis.__yabWK)return;
       const config=__CONFIG__,ports=new Map();let serial=0;
       // An extension's messages and stored values reach \#(Brand.name) as plain data,
-      // as Chromium's JSON-serialized messaging has them: a DOMRect posted
+      // as a Chromium browser's JSON-serialized messaging has them: a DOMRect posted
       // whole crashed WebKit of macOS 15 in \#(Brand.name)'s own JavaScript context
       // (WebKitIPCBoundary.plainScript).
       const plain=\#(WebKitIPCBoundary.plainScript);

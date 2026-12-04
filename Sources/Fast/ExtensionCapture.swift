@@ -96,7 +96,7 @@ enum ExtensionCapture {
     }
 
     /// tabCapture.getMediaStreamId: a tab the extension was invoked on, its
-    /// button or menu pressed there (activeTab), as Chromium asks.
+    /// button or menu pressed there (activeTab), as Chrome asks.
     static func tabStream(tabIndex: Int, context: WKWebExtensionContext, owner: Extensions) throws -> String {
         let listed = owner.listedTabs
         guard listed.indices.contains(tabIndex) else { throw ExtensionShims.Unsupported(what: "No tab with that id") }

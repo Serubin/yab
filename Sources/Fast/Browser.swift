@@ -229,7 +229,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 veiling = false
                 tab(id: oldValue)?.stopPicking()
             }
-            // Developer Tools are the tab's (DevTools.swift).
+            // Developer Tools are the tab's, as in a Chromium browser (DevTools.swift).
             devFollows(left: oldValue)
             // The tab just left is the tab just looked at. Whether a tab has
             // gone unwatched long enough to sleep is counted from here, not
@@ -796,7 +796,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     /// ⌘S's menu item as it reads now: the sidebar's, or with the tabs
-    /// across the top, the tab bar's.
+    /// across the top, the tab bar's, as the system browser names its strip.
     var columnTitle: String { Self.menuTitle(sidebar: prefs.sidebar, away: tabsAway) }
 
     static func menuTitle(sidebar: Bool, away: Bool) -> String {
@@ -1028,7 +1028,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// The column is on the right and the window isn't full screen: the
     /// lights and the page's title are in a band over the page that comes
-    /// down while the pointer is at the window's top, the
+    /// down while the pointer is at the window's top, as Zen has it, the
     /// column keeping the whole height beside it (HeadBand).
     var headBand: Bool {
         flank == .right && !fullScreen
@@ -1867,8 +1867,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
         takeBookmarks(file: url, on: corner)
     }
 
-    /// Yab's bookmarks out to a file any browser takes in, in the usual
-    /// bookmarks HTML format (BookmarkFile.write).
+    /// Yab's bookmarks out to a file any browser takes in, as a Chromium browser
+    /// exports its own (BookmarkFile.write).
     func exportBookmarksFile(on corner: Toaster? = nil) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.html]
@@ -3341,6 +3341,10 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         // The pins every space shares lead the row of one that shows them.
         pinsShared = !blank && prefs.usesSpaces && prefs.pinsEverySpace
+        // Any left in their file while they aren't shared return to the
+        // existing Pins Off heir/home before its row is read. Its profile
+        // and sign-in choice are unchanged (SharedPins.handBack).
+        if windowID == nil, !blank, !(prefs.usesSpaces && prefs.pinsEverySpace) { SharedPins.handBack(to: homeSpaceID) }
         var row = windowID == nil ? Startup.stage("session") { loadRow(spaceID) } : loadRow(spaceID)
         if showsShared(spaceID) { row = joinShared(row, along: [], fromShowing: false) }
         guard !row.tabs.isEmpty else {
@@ -3732,7 +3736,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// in it, so it is written at once when the address comes.
     private var rowShape: [String] {
         tabs.compactMap { tab in
-            guard !tab.shy, !tab.bench, let url = tab.pending ?? tab.address, Session.writes(url) else { return nil }
+            guard !tab.shy, !tab.bench, let url = tab.pending ?? tab.address, Session.writes(url, pinned: tab.pin != nil) else { return nil }
             return "\(tab.id.uuidString)\(tab.kept ? "+" : "")\(tab.pin ?? "")"
         }
     }
@@ -3806,7 +3810,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     /// A tab as its row's file keeps it, under `id`, or nil for one that is
-    /// never written: an agent's, a private one, one with no web address.
+    /// never written: an agent's, a private one, one with no web address
+    /// unless it is an explicitly pinned Mail door.
     func sessionEntry(_ tab: Tab, id: Tab.ID) -> Session.Entry? {
         // An agent's tab that is waiting for you (a sign-in, a yes) or that
         // you are looking at is kept: granting Full Disk Access for a texted
@@ -3817,11 +3822,14 @@ final class Browser: NSObject, ObservableObject, Relaying {
         // A sleeping tab holds its address in `pending`; asking for
         // it there too means a pin can never be written out of
         // existence by whatever its web view happens to be showing.
-        guard let url = tab.pending ?? tab.address, Session.writes(url) else { return nil }
+        guard let url = tab.pending ?? tab.address, Session.writes(url, pinned: tab.pin != nil) else { return nil }
         // The one on screen is being looked at now.
         let seen = onScreen(tab.id) ? Date() : tab.touched
         let nest = tab.kept || tab.nest?.today == true ? tab.nest : nil
-        return Session.Entry(url: url.absoluteString, title: tab.title, pin: tab.pin, name: tab.name, seen: seen.timeIntervalSince1970,
+        // Mail's saved door is navigation chrome, never a message locator
+        // or subject carried in stale page/home metadata into sync.
+        let mail = MailPage.isMail(url)
+        return Session.Entry(url: url.absoluteString, title: mail ? "Mail" : tab.title, pin: tab.pin, name: tab.name, seen: seen.timeIntervalSince1970,
                              kept: tab.kept ? true : nil, folder: nest?.id.uuidString, folderName: nest?.name, folderOpen: nest?.open,
                              folderPath: nest?.path, folderSearch: nest?.search, folderToday: nest.map { ($0.fleeting || $0.ordinaryToday) && !tab.kept } == true ? true : nil,
                              folderOrdinaryToday: nest?.ordinaryToday == true ? true : nil,
@@ -3829,7 +3837,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                              folderLive: tab.kept ? nest?.live : nil, live: tab.kept ? tab.live : nil,
                              customMark: tab.customMark, folderMark: nest?.customMark, folderColor: nest?.color,
                              visits: tab.visits > 0 ? tab.visits : nil, id: id.uuidString, depth: tab.depth,
-                             home: tab.home?.absoluteString, homeTitle: tab.home == nil ? nil : tab.homeTitle, engine: tab.engineKind.rawValue)
+                             home: mail ? nil : tab.home?.absoluteString, homeTitle: mail || tab.home == nil ? nil : tab.homeTitle, engine: tab.engineKind.rawValue)
     }
 
     /// The row in a new order, or with a tab more, from Split.swift, which
@@ -3991,7 +3999,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// The page in front has the screen in WebKit's own window (a video's
     /// full screen), over this one, where the field would open unseen
-    /// (register 939): it is given back first, and
+    /// (register 939): it is given back first, as a Chromium browser and Safari do, and
     /// `then` runs once the page is in its tab again and WebKit's window
     /// gone, which hands the keyboard back to the page as it goes: a field
     /// opened before that lost it and shut. False when no page has the
@@ -4181,7 +4189,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         keepSpare()
     }
 
-    /// Whether a spare is kept ready all along, a spare
+    /// Whether a spare is kept ready all along, as a Chromium browser keeps a spare
     /// renderer, and not only for a window's first page. Every other tab
     /// opened started a content process of its own on the way to its first
     /// frame, 45-50 ms of it: with a spare kept, the stand's open tab went
@@ -4302,7 +4310,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         tabs[index] = page
         if #available(macOS 15.4, *) { Extensions.all.forEach { $0.rehome(page) } }
         // The back list of the site it was, so Back goes there from the
-        // extension's page.
+        // extension's page, as in a Chromium browser.
         if url.scheme == Extensions.scheme, let web = tab.webKitOnly("WebKit native page lifecycle", build: false), let was = web.url, was.scheme != "about" {
             page.backList = web.interactionState
         }
@@ -5230,7 +5238,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     func reopen() {
-        // A window closed since the last tab was: the window, as
+        // A window closed since the last tab was: the window, as a Chromium browser's
         // ⇧⌘T brings back whatever was closed last.
         if reopensWindow {
             BrowserWindows.shared.reopenClosedWindow()
@@ -5566,8 +5574,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     /// A new tab, at the top of today's, as Arc opens one you asked for (at
-    /// the end of the strip with the tabs across the top,
-    /// as a strip grows), or at the end of the row for one of a batch, which keeps
+    /// the end of the strip with the tabs across the top, as a Chromium browser and
+    /// Safari do), or at the end of the row for one of a batch, which keeps
     /// the order it came in.
     ///
     /// `from`: the tab it came out of. A private one's opens private, in the
@@ -5576,7 +5584,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// goes after that page and what the page already opened (Placement.swift).
     @discardableResult
     /// `rowNow`: in the row at once, even in front: a tab an extension
-    /// opens has its place from the start, and those it
+    /// opens has its place from the start, as in a Chromium browser, and those it
     /// opens after it come after it.
     /// `userLink`: a person opened this link, for its video on first display.
     func open(_ url: URL, foreground: Bool, atEnd: Bool = false, from source: Tab? = nil, shy: Bool = false, linked: Bool = false, backToSource: Bool = true, into nest: Nest? = nil, rowNow: Bool = false, userLink: Bool = false) -> Tab {
@@ -5811,7 +5819,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
     }
 
     /// Past this many, opening a folder's bookmarks all at once asks first,
-    /// so a slip of the hand opens nothing big.
+    /// as a Chromium browser does.
     static let openAllAsk = 15
 
     /// Every bookmark in a folder, its folders' too, each in a tab of its
@@ -6081,7 +6089,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
 
     /// A window's occlusion changed with Yab still in front. Only the window
     /// the page in front is shown in counts (the page's own full-screen
-    /// window, else the browser's), as Chromium decides automatic Picture in
+    /// window, else the browser's), as a Chromium browser decides automatic Picture in
     /// Picture from the tab's own view being occluded
     /// (AutoPictureInPictureTabHelper::OnOcclusionStateChanged), not from
     /// the desktop changing. A three-finger swipe, ⌃→, Mission Control or
@@ -6112,7 +6120,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             guard changed === window, window !== sightSliding else { return }
             // Minimized or hidden has its own departure (FullscreenPiPDeparture).
             guard !NSApp.isHidden, !window.isMiniaturized, window.isVisible else { return }
-            // Gone: occluded, as Chromium reads the tab's view. Not whether it
+            // Gone: occluded, as a Chromium browser reads the tab's view. Not whether it
             // is on the active Space: macOS says a window is on its Space
             // until the slide away is over, after its occlusion has changed
             // (night-16, another Yab window taken full screen: nothing came
@@ -6538,6 +6546,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             self.land(mediaAlreadyClosing: true)
         }
         if let departure { fullscreenDeparture.installed(departure) }
+        floater.pageWords = picture.native == nil
         floater.lift(picture.view, shape: picture.shape, whole: true)
         player.restage()
         return true
@@ -6890,7 +6899,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             curtain.hide(selector, label: label, note: note, on: host)
             let css = curtain.css(on: host)
             tab.arm(hiding: css)
-            // It goes from the page in a puff of dust, and
+            // It goes from the page in a puff of dust, as in the system browser, and
             // the hint along the bottom already says ⌘Z.
             HideDust.play(on: tab.webKitOnly("WebKit native page lifecycle", build: false), css: rect) { tab.applyVeils(css) }
         }
@@ -6943,7 +6952,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             return source.title.isEmpty ? (source.address?.host() ?? "Tab") : source.title
         }
         // The mouse's side buttons: the toolbar's Back and Forward, the
-        // doors kicked and the last frame put up, as browsers treat
+        // doors kicked and the last frame put up, as a Chromium browser and Arc treat
         // them, not a step of WebKit's own beside ours.
         tab.onStep = { [weak self] tab, forward in
             guard let self else { return }
@@ -7006,7 +7015,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 return
             }
             // A password manager's extension on in Yab has the box: its
-            // icon and its menu are the only list on it, and
+            // icon and its menu are the only list on it, as in a Chromium browser, and
             // Yab draws nothing beside them (docs/password-manager-fields.md).
             if PasswordManagers.fieldOwner(on: tab) != nil {
                 if suggesting?.tab == tab.id { suggesting = nil }
@@ -7017,7 +7026,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             // itself and its extension isn't on (ManagerVaults.listed). The
             // vaults are read on the way, so a manager that turns out open
             // comes in. A box in another site's frame is asked for under
-            // that frame's site (fieldAddress), as Chromium and the iCloud
+            // that frame's site (fieldAddress), as a Chromium browser and the iCloud
             // Passwords extension ask for the frame's own origin.
             if prefs.fillsPasswords, !ManagerVaults.readable.isEmpty,
                let host = curtain.host(of: tab.fieldAddress) {
@@ -7035,7 +7044,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 || (tab.fieldFrame == nil && Store.testing && ManagerLists.shared.staged != nil)
             // A page's pending conditional get, and its site's passkeys, on
             // a box it marked webauthn (Chromium tabs, CEF 0127): listed
-            // whatever Yab's passwords are set to, as Chromium lists them
+            // whatever Yab's passwords are set to, as a Chromium browser lists them
             // beside its passwords (ChromiumWebAuthn+Conditional.swift).
             let passkeys = ChromiumWebAuthn.offer(for: tab) != nil
             let passwords = prefs.fillsPasswords && (prefs.usesYabPasswords || managing)
@@ -7112,7 +7121,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             // The page checks its document, identity and contents again after
             // Touch ID, so typing or navigation while it waits cannot be lost.
             // A form that takes passkeys (a box marked webauthn) waits for a
-            // pick, as Chromium fills none on load (password_form_filling.cc,
+            // pick, as a Chromium browser fills none on load (password_form_filling.cc,
             // kAcceptsWebAuthnCredentials).
             if fillsAlone, !tab.fieldWebAuthnForm, tab.fieldAutomatic,
                let login = PasswordAutofill.login(in: local, secret: tab.fieldSecret, empty: tab.fieldEmpty,
@@ -7193,11 +7202,25 @@ final class Browser: NSObject, ObservableObject, Relaying {
             let check = UUID()
             let address = tab.address
             tab.passwordOfferCheck = check
+            let current: @MainActor @Sendable () -> Bool = { [weak self, weak tab] in
+                guard let self, let tab, self.tab(id: tab.id) === tab,
+                      tab.passwordOfferCheck == check, tab.address == address, !tab.shy,
+                      !Vault.isNever(host),
+                      frame != nil || (tab.address?.host()).map({ Vault.registrable($0) == Vault.registrable(host) }) == true,
+                      self.prefs.passwordSource.saver == (apple ? PasswordManagers.apple : nil), self.prefs.savesPasswords,
+                      apple || (self.prefs.passwordSource.yabSaves && PasswordManagers.fieldOwner == nil)
+                else { return false }
+                return true
+            }
             Task { @MainActor [weak self, weak tab] in
                 await PasswordSaveDecision.waitForSave(login)
+                guard current() else { return }
                 let known = await Task.detached { Vault.logins(matching: host) }.value
+                guard current() else { return }
+                var appleVault = AppleVault()
+                appleVault.mayReadSecret = { await current() }
                 let decision = await PasswordSaveDecision.check(login, known: known,
-                                                               apple: apple ? AppleVault() : nil)
+                                                               apple: apple ? appleVault : nil)
                 guard let self, let tab, self.tab(id: tab.id) === tab,
                       tab.passwordOfferCheck == check, tab.address == address, !tab.shy,
                       !Vault.isNever(host),
@@ -7480,7 +7503,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         let openMatches = MainBudget.chunk("field.open") { openPageMatches(matching: typed) }
         let open = openMatches.rows
         let already = Set(open.filter { automaticOpenPage($0) }.compactMap { $0.url.map(History.key(for:)) })
-        // Bookmarks among the places, as browsers' address fields
+        // Bookmarks among the places, as a Chromium browser's and Safari's fields
         // offer them: read again only after they change.
         history.keep(bookmarks: bookmarks.roots, revision: bookmarks.revision)
         let saved = savedPageRows(matching: typed).filter { !already.contains($0.key) }
@@ -7580,8 +7603,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 // Extension (its "install extension"), and Return goes there.
                 // Only rows the list shows count: with Open Tabs or History
                 // off in Settings › Field, a hidden tab doesn't hold it back.
+                // A chat project the words begin is a place of its own, not a
+                // command's alias: it still leads, as it does over History's
+                // ending ("lis" is the Lisbon Research project).
+                let project = projectNamed.map { thing.0.menuTargetID == $0.id } ?? false
                 let shown = open.contains(where: FieldUnder.shared.wants) || places.contains(where: FieldUnder.shared.wants)
-                if shown, !calledByName(thing.0, text) { return nil }
+                if shown, !project, !calledByName(thing.0, text) { return nil }
                 // Empty-window Close Tab now closes the window itself. Keep
                 // its row discoverable, but require picking it deliberately.
                 // A page's existing full-title Return behavior stays unchanged.
@@ -8918,7 +8945,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
     }
 
-    /// Keyboard/menu reload uses the selected tabs, as Chromium's
+    /// Keyboard/menu reload uses the selected tabs, as a Chromium browser's
     /// ReloadInternal does. A peek or a half's own button has its own target.
     /// Snapshot before reloading: navigation callbacks can change selection.
     func reloadTargets(_ given: Tab? = nil) -> [Tab] {
@@ -9604,8 +9631,8 @@ extension Browser: PageDownloadEvents {
         if let site = alone ?? more {
             if alone != nil, let said = SiteDownloads.answer(for: site) { return said ? go() : refuse() }
             // A site let download automatically (Site Controls) sends every
-            // file, the first unasked one too, as Chromium's Allowed does; a
-            // blocked one still gets its first, as Chromium's Blocked does.
+            // file, the first unasked one too, as a Chromium browser's Allowed does; a
+            // blocked one still gets its first, as a Chromium browser's Blocked does.
             if let said = SiteDownloads.many(for: site), said || more != nil { return said ? go() : refuse() }
             guard let tab = download.page.flatMap({ self.tab(owning: $0) }) ?? active else { return refuse() }
             askDownloads(site, name: name, many: more != nil, on: tab) { yes in yes ? go() : refuse() }
@@ -9615,7 +9642,7 @@ extension Browser: PageDownloadEvents {
     }
 
     /// One card per tab and site for the files a page sends that nobody's
-    /// click asked for, as Chromium asks once for a site's parts (Google
+    /// click asked for, as a Chromium browser asks once for a site's parts (Google
     /// Drive's "zip 1 of 4", each started seconds after the click, #1940).
     /// A file that comes while the card is up waits on its answer, and a
     /// second one makes it the "multiple files" card; one Allow lets every
@@ -9785,7 +9812,7 @@ extension Browser: PageDownloadEvents {
     /// tab, or a peek from a pinned Gmail), a site's window.open of an
     /// invoice. Left, it was a blank tab or an empty peek over the page,
     /// the file going quietly to the stack, and the download looked as if
-    /// it hadn't worked (a tester's Stripe invoices, 2026-10-12). Closed, as
+    /// it hadn't worked (Chandra's Stripe invoices, 2026-10-12). Closed, as
     /// Chrome and Safari close it, and you are back where you clicked.
     /// A tab of yours you typed the address into stays.
     func closeIfOnlyFetched(_ webView: any PageHandle, fetching: [URL?] = []) {
@@ -10220,7 +10247,7 @@ extension Browser: PageEvents {
 
         // ⌘-click opens beside this tab and leaves you where you are; ⌘⇧-click
         // takes you with it. Middle-click does what ⌘-click does, for hands
-        // that learned it that way, ⇧ with it taking you there.
+        // that learned it that way, ⇧ with it taking you there as in a Chromium browser.
         // ⌥-click opens it in Split View beside.
         if action.kind == .linkActivated,
            ["http", "https"].contains(scheme) {
@@ -10306,7 +10333,7 @@ extension Browser: PageEvents {
             // its own (Slack's "Redirecting..." page, feedback #143/#144),
             // and so may a click inside any of its frames; a frame from
             // another site that asks on its own, an advertisement, is
-            // ignored.
+            // ignored, as in a Chromium browser and Arc.
             decisionHandler(.cancel)
             let clicked = action.kind == .linkActivated
             // Our site's dress-up block, worn here and never another app's.
@@ -10494,12 +10521,14 @@ extension Browser: PageEvents {
             tab.releaseNavigation()
             tab.uncover()
             tab.returnToPlace()
+            tab.returnTyped()
             if !tab.shy && !tab.bench { history(for: tab).record(url, title: tab.title, space: visitSpace(tab)) }
             return
         }
         if floating == tab.id, floater.kind == .video, picturing == nil { refloat(tab) }
         tab.uncover()
         tab.returnToPlace()
+        tab.returnTyped()
         tab.retone()
         tab.retoneAsItSettles()
         tellStore(tab)

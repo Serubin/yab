@@ -227,7 +227,7 @@ final class Extensions: NSObject, ObservableObject {
 
     /// The id Chrome gives `id`'s extension, the one native hosts let in:
     /// a store one's own, and for one loaded from a folder the id its
-    /// manifest's "key" makes, as Chrome works it out (Anchor's
+    /// manifest's "key" makes, as Chrome and Orion work it out (Anchor's
     /// host lets in only that). Without a key, the one yab gave it.
     static func chromeID(_ id: String) -> String {
         guard id.hasPrefix("local-"),
@@ -4180,7 +4180,7 @@ final class Extensions: NSObject, ObservableObject {
             // with the icon it ships, as Chrome shows every button at once.
             // Yab loads them one after another, a moment apart, and the
             // buttons came in one by one over seconds, as if each extension
-            // were being installed again (a tester, Oct 10: "on each launch
+            // were being installed again (Ganidhu, Oct 10: "on each launch
             // all the chrome extensions load up").
             // So is one asleep until it is used, and both wear the badge and
             // label they last had.
@@ -4525,7 +4525,7 @@ extension Extensions: WKWebExtensionControllerDelegate {
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, promptForPermissionToAccess urls: Set<URL>, in tab: (any WKWebExtensionTab)?, for extensionContext: WKWebExtensionContext) async -> (Set<URL>, Date?) {
-        // WebKit asks this whenever an extension reaches
+        // WebKit asks this the way the system browser does: whenever an extension reaches
         // for a page it has no host permission for, listing tabs, running a
         // script in one, often with nobody having touched anything. Chrome
         // never asks there: the extension has the sites its manifest named,

@@ -373,7 +373,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
     /// Now a page is told its own rectangle on the screen: outerWidth is
     /// its width, so outerWidth / innerWidth is its zoom, all Docs wanted,
     /// and its canvases hold one pixel for each of the screen's. Not the
-    /// whole window: beside Yab's column, in Split View or
+    /// whole window, as the system browser says: beside Yab's column, in Split View or
     /// a small window, the window is wider than the page by more than any
     /// zoom, and Docs drew its pages at up to twice the screen's pixels
     /// each way, four times the memory; scripts that take a window much
@@ -406,7 +406,7 @@ extension Browser: WKNavigationDelegate, WKUIDelegate {
 
     /// The Download button on WebKit's own PDF viewer, the bar along the
     /// bottom of a PDF (private API, WKUIDelegatePrivate). Unanswered,
-    /// WebKit dropped the file and the button did nothing (a tester,
+    /// WebKit dropped the file and the button did nothing (Erik,
     /// 2026-10-22). WebKit hands over the document as it is shown; it is
     /// kept as a download is: in Downloads, or where the panel says when
     /// you're asked, with where it came from, and in the stack.

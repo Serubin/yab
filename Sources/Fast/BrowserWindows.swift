@@ -252,10 +252,15 @@ final class BrowserWindows: ObservableObject {
         window.isExcludedFromWindowsMenu = false
         let center = NotificationCenter.default
         watches[id] = [
-            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
+            center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self, weak browser] _ in
                 MainActor.assumeIsolated {
                     self?.focusedID = id
-                    if id == Self.primaryID { self?.closedAt[id] = nil }
+                    if id == Self.primaryID {
+                        self?.closedAt[id] = nil
+                        // Back after a close, however it came (the Dock,
+                        // ⇧⌘T, the Window menu): its pages in view again.
+                        browser?.showAfterClosedWindow()
+                    }
                     self?.menuRevision += 1
                 }
             },
@@ -357,6 +362,12 @@ final class BrowserWindows: ObservableObject {
     private var closedFirst: Date? { closedAt[Self.primaryID] }
 
     var canReopen: Bool { !shown.closed.isEmpty || closedFirst != nil }
+
+    /// The first window, closed and kept out of sight: no one can see its
+    /// pages until it is back (ChromiumPage.windowCovered).
+    func shut(_ window: NSWindow) -> Bool {
+        closedFirst != nil && !window.isVisible && entries[Self.primaryID]?.window === window
+    }
 
     /// The window an agent's tools work in: `kept`, the one the bench took
     /// at launch, unless it was closed while another is up. A closed first
@@ -462,6 +473,8 @@ final class BrowserWindows: ObservableObject {
             // one, and the second close went unseen once these were let go.
             WelcomeStage.shared.dismissReplay(in: entry.browser)
             closedAt[id] = Date()
+            // After this turn: on willClose the window is still on screen.
+            DispatchQueue.main.async { [weak browser = entry.browser] in browser?.hideForClosedWindow() }
         }
         focusedID = order.last(where: { entries[$0]?.window.isVisible == true })
         menuRevision += 1

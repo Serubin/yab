@@ -779,7 +779,7 @@ extension Browser {
         }
     }
 
-    /// The snippets: one line each, the name and
+    /// The snippets as a launcher lists its own: one line each, the name and
     /// what is typed for it, under when it was last used (This Month, This
     /// Year, Earlier), the last used first. Searched, by name first, then
     /// by their words.
@@ -1850,7 +1850,7 @@ extension Browser {
             self.close()
             self.open(url, foreground: false, from: self.active)
         })
-        // Deleted, in the red of what goes for
+        // Deleted, as the system browser and Chrome say it, in the red of what goes for
         // good; ⌘ or ⇧ picks more rows for one Delete (PlacePicks).
         out.append(FieldAction(id: "delete", title: "Delete from History", keys: Keymap.shared.text(.fieldDelete), symbol: "yab.page.trash", group: 3, danger: true) {
             Diary.shared.forget(keys: [key]) { [weak self] in self?.askHistory() }
@@ -2108,7 +2108,8 @@ extension Browser {
 }
 
 extension Browser {
-    /// Where a downloaded file came from, written on it: the file's address, then the page's. The Finder's Get Info shows
+    /// Where a downloaded file came from, written on it as the system browser writes
+    /// it: the file's address, then the page's. The Finder's Get Info shows
     /// it, and a file dropped back in knows its page.
     nonisolated static func writeWhereFrom(_ file: URL, _ sources: [URL]) {
         guard !sources.isEmpty,

@@ -26,7 +26,7 @@ import SwiftUI
 // looked, the folder and its tabs go (Agents.putAway), but never a tab you
 // haven't come to yet. A tab you drag above the folder is yours from then on.
 //
-// Under it, subagents (the `subagent` and
+// Under it, subagents as an agent browser runs them (the `subagent` and
 // `subagent_wait` tools): a child session per objective, at most eight at
 // once, each in its own tabs, told to conclude within the time its task
 // gave it (twenty minutes unless it said otherwise) and stopped soon after, never asking the user anything, its report handed to

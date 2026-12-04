@@ -23,7 +23,7 @@ import WebKit
 // process swap on navigation), as always.
 //
 // What it costs: pages sharing a process share its main thread, so a busy
-// one slows the other, and a crash takes both, as with any shared renderer process.
+// one slows the other, and a crash takes both, as in a Chromium browser past its limit.
 // Putting one of them to sleep gives back only its share (PageProcesses),
 // and a stuck one is ended with its group (StuckWatch), as tabs a page
 // opened always were.
