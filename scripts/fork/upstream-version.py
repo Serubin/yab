@@ -7,6 +7,8 @@ import argparse
 import re
 import sys
 
+VERSION = re.compile(r"\d+(\.\d+)+")
+
 
 def parse(version):
     return tuple(int(part) for part in version.split("."))
@@ -22,7 +24,7 @@ def main():
     except OSError as error:
         print(f"upstream-version: can't read {opts.version_file}: {error}", file=sys.stderr)
         return 1
-    if not re.fullmatch(r"\d+(\.\d+)+", version):
+    if not VERSION.fullmatch(version):
         print(f"upstream-version: {version!r} in {opts.version_file} isn't a version", file=sys.stderr)
         return 1
     print(f"upstream-version: {version} from {opts.version_file}", file=sys.stderr)

@@ -6,10 +6,18 @@ usage: python3 -I scripts/fork/release-plan.py sync --releases FILE --runs FILE 
        python3 -I scripts/fork/release-plan.py matrix --engines all|webkit --latest FLAVOR
 """
 import argparse
+import importlib.util
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+# Loaded by path: under `python3 -I` the script's own directory isn't on sys.path.
+_spec = importlib.util.spec_from_file_location("upstream_version", Path(__file__).resolve().with_name("upstream-version.py"))
+upstream_version = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(upstream_version)
+parse = upstream_version.parse
 
 # Every flavor Pane has shipped: the suffix its tags carry and the feed its installs follow, in dispatch order.
 FLAVORS = {"chromium": {"suffix": "", "feed_dir": "pane"},
@@ -36,10 +44,6 @@ def parse_tag(name):
     return match["upstream"], int(match["r"]), flavor
 
 
-def parse(version):
-    return tuple(int(part) for part in version.split("."))
-
-
 def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
 
@@ -59,7 +63,7 @@ class Repo:
             version = git("show", f"{self.commit(tag)}:VERSION")
         except subprocess.CalledProcessError:
             return None
-        return version if re.fullmatch(r"\d+(\.\d+)+", version) else None
+        return version if upstream_version.VERSION.fullmatch(version) else None
 
     def fork_changes(self, base, head):
         return int(git("rev-list", "--no-merges", "--count", f"{base}..{head}", f"^{self.upstream_ref}",

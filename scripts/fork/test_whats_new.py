@@ -33,8 +33,8 @@ SITE = "https://example.github.io/yab"
 class FakeSource:
     """Tags that are all ancestors of head and unordered, unless `at` (tags at head) and `order` (tags oldest first) say."""
 
-    def __init__(self, pulls=(), tags=(), ancestors=None, at=(), order=()):
-        self.pulls, self._tags = list(pulls), list(tags)
+    def __init__(self, pulls=(), tags=(), ancestors=None, at=(), order=(), versions=None):
+        self.pulls, self._tags, self.versions = list(pulls), list(tags), versions or {}
         self.ancestors = set(tags if ancestors is None else ancestors)
         self.here, self.order = set(at), list(order)
 
@@ -50,6 +50,9 @@ class FakeSource:
     def precedes(self, tag, other):
         return tag in self.order and other in self.order and self.order.index(tag) < self.order.index(other)
 
+    def version_at(self, tag):
+        return self.versions.get(tag)
+
     def pulls_between(self, prev, head):
         return self.pulls
 
@@ -57,8 +60,9 @@ class FakeSource:
 class RangeSource:
     """A fake with a history: pull requests per (previous tag, head) range, commits per tag, builds per release."""
 
-    def __init__(self, tags, commits, builds, pulls, ancestors=None, order=None):
+    def __init__(self, tags, commits, builds, pulls, ancestors=None, order=None, versions=None):
         self._tags, self.commits, self.builds, self.ranges = list(tags), commits, builds, pulls
+        self.versions = versions or {}
         # Commits oldest first; by default their letters, which is how SHA below names them.
         self.order = order or sorted(set(commits.values()))
         self.ancestors = set(tags if ancestors is None else ancestors)
@@ -85,6 +89,9 @@ class RangeSource:
 
     def commit(self, tag):
         return self.commits[tag]
+
+    def version_at(self, tag):
+        return self.versions.get(tag)
 
     def release_builds(self):
         return self.builds
@@ -329,9 +336,13 @@ class NonMonotonicVersions(unittest.TestCase):
     def test_a_lower_version_follows_the_newest_release_in_history(self):
         self.assertEqual(wn.previous_tag(self.source(), "0.57.0-r1", "d"), "v0.59.0-r1-webkit")
 
-    def test_a_later_release_of_the_same_tree_is_not_the_previous_one(self):
-        self.assertEqual(wn.previous_tag(self.source(), "0.58.0-r2", "c"), "v0.58.0-r1-webkit")
-        self.assertEqual(wn.previous_tag(self.source(), "0.59.0-r1", "c"), "v0.58.0-r2-webkit")
+    def test_a_backfilled_entry_skips_a_later_release_of_the_same_tree(self):
+        self.assertEqual(wn.previous_tag(self.source(), "0.58.0-r2", "c", backfill=True), "v0.58.0-r1-webkit")
+        self.assertEqual(wn.previous_tag(self.source(), "0.59.0-r1", "c", backfill=True), "v0.58.0-r2-webkit")
+
+    def test_a_live_release_counts_a_higher_version_at_its_own_commit(self):
+        self.assertEqual(wn.previous_tag(self.source(), "0.57.0-r1", "c"), "v0.59.0-r1-webkit")
+        self.assertEqual(wn.previous_tag(self.source(), "0.58.0-r2", "c"), "v0.59.0-r1-webkit")
 
     def test_a_tag_ahead_of_the_history_is_not_an_ancestor_so_it_is_not_picked(self):
         source = RangeSource(self.TAGS, self.COMMITS, {}, {}, ancestors=self.TAGS[:2])
@@ -363,11 +374,65 @@ class NonMonotonicVersions(unittest.TestCase):
         head = commit("four")
         source = wn.Source("Serubin/yab", cwd=tmp.name)
         self.assertEqual(wn.previous_tag(source, "0.57.0-r1", head), "v0.59.0-r1-webkit")
-        self.assertEqual(wn.previous_tag(source, "0.58.0-r2", mislabelled), "v0.58.0-r1-webkit")
+        self.assertEqual(wn.previous_tag(source, "0.58.0-r2", mislabelled, backfill=True), "v0.58.0-r1-webkit")
+        self.assertEqual(wn.previous_tag(source, "0.57.0-r1", mislabelled), "v0.59.0-r1-webkit")
         self.assertTrue(source.at("v0.59.0-r1-webkit", mislabelled))
         self.assertFalse(source.at("v0.59.0-r1-webkit", head))
         self.assertTrue(source.precedes("v0.58.0-r1-webkit", "v0.59.0-r1-webkit"))
         self.assertFalse(source.precedes("v0.58.0-r2-webkit", "v0.59.0-r1-webkit"))
+
+
+class CodeUpstream(unittest.TestCase):
+    """A tag labelled ahead of its code: the previous upstream is VERSION at its commit."""
+
+    def entry(self, versions, upstream, tag="v0.58.0-r1-webkit"):
+        source = RangeSource([tag], {tag: "a"}, {}, {}, versions=versions)
+        with contextlib.redirect_stderr(io.StringIO()):
+            return wn.build_entry(opts(version="0.58.0-r2", upstream=upstream, head="b", prev_tag=tag, feed=FEED),
+                                  source)
+
+    def test_the_label_ahead_of_its_code_does_not_say_unchanged(self):
+        e = self.entry({"v0.52.0-r1-webkit": "0.51.0"}, upstream="0.52.0", tag="v0.52.0-r1-webkit")
+        self.assertIsNone(e["upstream"]["unchanged_since"])
+        self.assertEqual([u["minor"] for u in e["upstream"]["entries"]], ["0.52"])
+
+    def test_a_release_whose_code_is_the_same_upstream_says_unchanged(self):
+        e = self.entry({"v0.58.0-r1-webkit": "0.52.0"}, upstream="0.52.0")
+        self.assertEqual(e["upstream"]["unchanged_since"], "v0.58.0-r1-webkit")
+
+    def test_the_label_is_used_when_version_cannot_be_read(self):
+        e = self.entry({}, upstream="0.52.0", tag="v0.52.0-r1-webkit")
+        self.assertEqual(e["upstream"]["unchanged_since"], "v0.52.0-r1-webkit")
+
+    def test_against_a_scratch_git_repo(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=tmp.name, env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        def commit(name, version=None):
+            Path(tmp.name, name).write_text(name)
+            if version is not None:
+                Path(tmp.name, "VERSION").write_text(version)
+            git("add", "-A")
+            git("commit", "-q", "-m", name)
+
+        git("init", "-q", "-b", "canary")
+        commit("one")
+        git("tag", "v0.58.0-r1", "HEAD")
+        commit("two", "not a version\n")
+        git("tag", "v0.58.0-r2", "HEAD")
+        commit("three", "0.57.0\n")
+        git("tag", "v0.59.0-r1", "HEAD")
+        source = wn.Source("Serubin/yab", cwd=tmp.name)
+        self.assertIsNone(source.version_at("v0.58.0-r1"))
+        self.assertIsNone(source.version_at("v0.58.0-r2"))
+        self.assertEqual(source.version_at("v0.59.0-r1"), "0.57.0")
 
 
 SHA = {name: name * 40 for name in "abcdef"}

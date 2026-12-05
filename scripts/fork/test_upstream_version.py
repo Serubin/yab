@@ -58,12 +58,18 @@ class VersionFile(unittest.TestCase):
 class Module(unittest.TestCase):
     def test_it_does_no_network_io(self):
         public = {name for name in dir(module) if not name.startswith("_")}
-        self.assertEqual(public, {"argparse", "re", "sys", "parse", "main"})
+        self.assertEqual(public, {"argparse", "re", "sys", "parse", "main", "VERSION"})
 
     def test_parse_orders_numerically(self):
         self.assertLess(module.parse("0.9.0"), module.parse("0.10.0"))
         self.assertLess(module.parse("0.57.0"), module.parse("0.57.1"))
         self.assertEqual(module.parse("0.58.0"), (0, 58, 0))
+
+    def test_version_matches_only_a_whole_dotted_version(self):
+        for good in ("0.57.0", "1.2", "0.57.0.1"):
+            self.assertTrue(module.VERSION.fullmatch(good), good)
+        for bad in ("", "0", "0.57.0-r1", "v0.57.0", "0.57.0\n", "0..1"):
+            self.assertFalse(module.VERSION.fullmatch(bad), bad)
 
 
 if __name__ == "__main__":

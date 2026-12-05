@@ -43,8 +43,8 @@ VERSION = re.compile(r"(?P<upstream>\d+(?:\.\d+)*)-r(?P<r>\d+)")
 MERGE_TITLE = re.compile(r"Merge (upstream|branch|remote-tracking|pull request)", re.I)
 # Conventional Commit types that are fork infrastructure, not something a person using Pane sees.
 QUIET_TYPE = re.compile(r"(chore|ci|build|docs|test|style|refactor)(\([^)]*\))?!?:")
-# The last line of a release's notes, which the release step writes itself.
 BUILD = re.compile(r"\d{12}")
+# The last line of a release's notes, which the release step writes itself.
 BUILD_LINE = re.compile(r"^Upstream Yab [\w.]+, build (\d{12})\. Built from ", re.M)
 # Entries shown open; older ones fold into a <details> so dozens still scroll on a phone.
 OPEN_ENTRIES = 3
@@ -107,6 +107,12 @@ class Source:
         return (self.commit(tag) != self.commit(other) and self.git(
             "merge-base", "--is-ancestor", f"refs/tags/{tag}", f"refs/tags/{other}", check=False).returncode == 0)
 
+    def version_at(self, tag):
+        """The VERSION file at the tag's commit, or None when it's missing or isn't a version there."""
+        shown = self.git("show", f"{self.commit(tag)}:VERSION", check=False)
+        version = shown.stdout.strip()
+        return version if shown.returncode == 0 and upstream_version.VERSION.fullmatch(version) else None
+
     def pulls_between(self, prev, head):
         """Merged pull requests of the commits on head's first-parent line after prev, oldest first."""
         span = f"{prev}..{head}" if prev else head
@@ -161,15 +167,18 @@ class FilePulls:
     def commit(self, tag):
         return self.source.commit(tag)
 
+    def version_at(self, tag):
+        return self.source.version_at(tag)
+
     def release_builds(self):
         return self.source.release_builds()
 
 
-def previous_tag(source, version, head):
+def previous_tag(source, version, head, backfill=False):
     """The newest canary release tag in head's history other than `version`'s own, else None.
 
-    Newest follows history, not version numbers, which can go down. A higher version at head's own commit
-    is a later release of the same tree, so it doesn't count.
+    Newest follows history, not version numbers, which can go down. When rebuilding a past entry (`backfill`),
+    a higher version at head's own commit is a later release of the same tree, so it doesn't count.
     """
     own = version_key(version)
     found = []
@@ -178,7 +187,7 @@ def previous_tag(source, version, head):
         if not parsed:
             continue
         key = (upstream_version.parse(parsed[0]), parsed[1])
-        if key == own or not source.is_ancestor(tag, head) or (own and key > own and source.at(tag, head)):
+        if key == own or not source.is_ancestor(tag, head) or (backfill and own and key > own and source.at(tag, head)):
             continue
         # The chromium tag wins a tie with its WebKit twin: same release, same commit.
         found.append((key, parsed[2] == "chromium", tag))
@@ -192,6 +201,14 @@ def previous_tag(source, version, head):
 
 def tag_upstream(tag):
     return release_plan.parse_tag(tag)[0]
+
+
+def tag_code_upstream(source, tag):
+    """The upstream version the tag's code contains: VERSION at its commit, else the tag's label.
+
+    Older labels run ahead of their code.
+    """
+    return source.version_at(tag) or tag_upstream(tag)
 
 
 # Fork pull requests.
@@ -317,10 +334,11 @@ def upstream_part(upstream, prev_upstream, prev_tag, entries):
 
 
 def build_entry(opts, source, entries=None):
-    prev = previous_tag(source, opts.version, opts.head) if opts.prev_tag == "auto" else opts.prev_tag or None
-    prev_upstream = tag_upstream(prev) if prev else None
-    if prev and prev_upstream is None:
+    prev = (previous_tag(source, opts.version, opts.head, getattr(opts, "backfill", False))
+            if opts.prev_tag == "auto" else opts.prev_tag or None)
+    if prev and release_plan.parse_tag(prev) is None:
         raise NotesError(f"{prev} isn't a canary release tag")
+    prev_upstream = tag_code_upstream(source, prev) if prev else None
     pulls = source.pulls_between(prev, opts.head) if prev else []
     if entries is None:
         entries = feed_entries(opts.feed)
@@ -373,7 +391,7 @@ def backfill_entries(source, head, repo, site, entries, live_versions=()):
         tag = flavors.get("chromium") or flavors["webkit"]
         made.append(validate(build_entry(argparse.Namespace(
             version=version, upstream=tag_upstream(tag), head=commits.pop(), repo=repo, site=site,
-            date=build_date(known[0]), build=known[0], prev_tag="auto", feed=None), source, entries)))
+            date=build_date(known[0]), build=known[0], prev_tag="auto", feed=None, backfill=True), source, entries)))
     return sorted(made, key=newest_first, reverse=True)
 
 
