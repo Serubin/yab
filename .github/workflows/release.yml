@@ -298,6 +298,7 @@ jobs:
       - name: Build, sign and notarize Pane
         env:
           YAB_CEF: ${{ matrix.flavor == 'chromium' && '1' || '0' }}
+          YAB_UNIVERSAL: '0'
         run: ./build.sh release ship
 
       - name: Check what was built
@@ -318,7 +319,8 @@ jobs:
               || { echo "::error::a WebKit-only build carries Chromium"; exit 1; }
           fi
           [ "$(plist YabFeed)" = "${YAB_DOWNLOAD_URL%/}/appcast.json" ] || { echo "::error::YabFeed is $(plist YabFeed)"; exit 1; }
-          lipo -archs "$app/Contents/MacOS/pane" | grep -qw x86_64
+          [ "$(lipo -archs "$app/Contents/MacOS/pane")" = arm64 ] \
+            || { echo "::error::pane's archs are $(lipo -archs "$app/Contents/MacOS/pane"), not arm64 only"; exit 1; }
           codesign --verify --deep --strict "$app"
           spctl --assess --type execute -vv "$app"
           xcrun stapler validate "$app"
