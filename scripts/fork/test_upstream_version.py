@@ -57,8 +57,8 @@ class VersionFile(unittest.TestCase):
 
 class Module(unittest.TestCase):
     def test_it_does_no_network_io(self):
-        for name in ("urllib", "fetch", "FEED", "PAGE", "TITLE", "newest_build", "newest_minor"):
-            self.assertFalse(hasattr(module, name), name)
+        public = {name for name in dir(module) if not name.startswith("_")}
+        self.assertEqual(public, {"argparse", "re", "sys", "parse", "main"})
 
     def test_parse_orders_numerically(self):
         self.assertLess(module.parse("0.9.0"), module.parse("0.10.0"))
