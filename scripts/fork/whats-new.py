@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pane's What's New: release notes for one canary release, and the hosted page that keeps them all.
 
-usage: python3 -I scripts/fork/whats-new.py notes --version V --upstream U --head SHA --repo OWNER/NAME --site URL --date YYYY-MM-DD --out DIR [--prev-tag TAG|auto] [--feed URL|PATH] [--prs FILE]
+usage: python3 -I scripts/fork/whats-new.py notes --version V --upstream U --head SHA --repo OWNER/NAME --site URL --date YYYY-MM-DD --out DIR [--build BUILD] [--prev-tag TAG|auto] [--feed URL|PATH] [--prs FILE]
        python3 -I scripts/fork/whats-new.py page --entry FILE --site URL --out DIR [--live FILE] [--seed FILE]
        python3 -I scripts/fork/whats-new.py backfill --head REF --repo OWNER/NAME --site URL --out DIR [--live FILE] [--feed URL|PATH]
 """
@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import urllib.request
 import xml.etree.ElementTree as ElementTree
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +30,9 @@ def load(name, file):
 upstream_version = load("upstream_version", "upstream-version.py")
 release_plan = load("release_plan", "release-plan.py")
 
+FEED = "https://yetanotherbrowser.com/changelog/feed.xml"
+PAGE = "https://yetanotherbrowser.com/changelog"
+TITLE = re.compile(r"Yab (\d+\.\d+)(?:\.\d+)?\b")
 PAGE_PATH = "pane/whats-new"
 CREDIT = "Based on Yab, by Serafim Korablev."
 MAX_UPSTREAM = 5
@@ -39,6 +43,7 @@ VERSION = re.compile(r"(?P<upstream>\d+(?:\.\d+)*)-r(?P<r>\d+)")
 MERGE_TITLE = re.compile(r"Merge (upstream|branch|remote-tracking|pull request)", re.I)
 # Conventional Commit types that are fork infrastructure, not something a person using Pane sees.
 QUIET_TYPE = re.compile(r"(chore|ci|build|docs|test|style|refactor)(\([^)]*\))?!?:")
+BUILD = re.compile(r"\d{12}")
 # The last line of a release's notes, which the release step writes itself.
 BUILD_LINE = re.compile(r"^Upstream Yab [\w.]+, build (\d{12})\. Built from ", re.M)
 # Entries shown open; older ones fold into a <details> so dozens still scroll on a phone.
@@ -55,6 +60,17 @@ def version_key(version):
     """(upstream, r) of a release version like 0.52.0-r3, or None for any other version."""
     match = VERSION.fullmatch(version)
     return (upstream_version.parse(match["upstream"]), int(match["r"])) if match else None
+
+
+def fetch(source):
+    if not source.startswith("https://"):
+        with open(source, encoding="utf-8") as f:
+            return f.read()
+    request = urllib.request.Request(source, headers={"User-Agent": "yab-fork-release", "Cache-Control": "no-cache"})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        if response.status != 200:
+            raise RuntimeError(f"{source} answered {response.status}")
+        return response.read().decode("utf-8")
 
 
 def minor_of(version):
@@ -81,6 +97,21 @@ class Source:
 
     def is_ancestor(self, tag, head):
         return self.git("merge-base", "--is-ancestor", f"refs/tags/{tag}", head, check=False).returncode == 0
+
+    def at(self, tag, head):
+        """Whether the tag points at head's commit."""
+        return self.commit(tag) == self.git("rev-parse", f"{head}^{{commit}}").stdout.strip()
+
+    def precedes(self, tag, other):
+        """Whether the tag's commit is a strict ancestor of the other tag's."""
+        return (self.commit(tag) != self.commit(other) and self.git(
+            "merge-base", "--is-ancestor", f"refs/tags/{tag}", f"refs/tags/{other}", check=False).returncode == 0)
+
+    def version_at(self, tag):
+        """The VERSION file at the tag's commit, or None when it's missing or isn't a version there."""
+        shown = self.git("show", f"{self.commit(tag)}:VERSION", check=False)
+        version = shown.stdout.strip()
+        return version if shown.returncode == 0 and upstream_version.VERSION.fullmatch(version) else None
 
     def pulls_between(self, prev, head):
         """Merged pull requests of the commits on head's first-parent line after prev, oldest first."""
@@ -124,36 +155,60 @@ class FilePulls:
     def is_ancestor(self, tag, head):
         return self.source.is_ancestor(tag, head)
 
+    def at(self, tag, head):
+        return self.source.at(tag, head)
+
+    def precedes(self, tag, other):
+        return self.source.precedes(tag, other)
+
     def pulls_between(self, prev, head):
         return self.pulls
 
     def commit(self, tag):
         return self.source.commit(tag)
 
+    def version_at(self, tag):
+        return self.source.version_at(tag)
+
     def release_builds(self):
         return self.source.release_builds()
 
 
-def previous_tag(source, version, head):
-    """The newest canary release tag before `version` that is an ancestor of head, else None."""
+def previous_tag(source, version, head, backfill=False):
+    """The newest canary release tag in head's history other than `version`'s own, else None.
+
+    Newest follows history, not version numbers, which can go down. When rebuilding a past entry (`backfill`),
+    a higher version at head's own commit is a later release of the same tree, so it doesn't count.
+    """
     own = version_key(version)
-    best = None
+    found = []
     for tag in source.tags():
         parsed = release_plan.parse_tag(tag)
         if not parsed:
             continue
         key = (upstream_version.parse(parsed[0]), parsed[1])
-        if key == own or (own and key > own):
+        if key == own or not source.is_ancestor(tag, head) or (backfill and own and key > own and source.at(tag, head)):
             continue
         # The chromium tag wins a tie with its WebKit twin: same release, same commit.
-        rank = (key, parsed[2] == "chromium")
-        if (best is None or rank > best[0]) and source.is_ancestor(tag, head):
-            best = (rank, tag)
-    return best[1] if best else None
+        found.append((key, parsed[2] == "chromium", tag))
+    newest = []
+    for candidate in sorted(found, reverse=True):
+        if any(source.precedes(candidate[2], kept[2]) for kept in newest):
+            continue
+        newest = [kept for kept in newest if not source.precedes(kept[2], candidate[2])] + [candidate]
+    return max(newest)[2] if newest else None
 
 
 def tag_upstream(tag):
     return release_plan.parse_tag(tag)[0]
+
+
+def tag_code_upstream(source, tag):
+    """The upstream version the tag's code contains: VERSION at its commit, else the tag's label.
+
+    Older labels run ahead of their code.
+    """
+    return source.version_at(tag) or tag_upstream(tag)
 
 
 # Fork pull requests.
@@ -236,13 +291,13 @@ def upstream_entries(feed):
     entries = []
     for item in ElementTree.fromstring(feed).iter("item"):
         title = " ".join((item.findtext("title") or "").split())
-        match = upstream_version.TITLE.match(title)
+        match = TITLE.match(title)
         if not match:
             continue
         link = (item.findtext("link") or "").strip()
         headline = title.split(": ", 1)[1] if ": " in title else ""
         entries.append({"minor": match[1], "title": f"Yab {match[1]}", "headline": cap(headline, HEADLINE_MAX),
-                        "link": link if UPSTREAM_URL.fullmatch(link) else upstream_version.PAGE,
+                        "link": link if UPSTREAM_URL.fullmatch(link) else PAGE,
                         "counts": counts(item.findtext("description"))})
     return sorted(entries, key=lambda e: upstream_version.parse(e["minor"]), reverse=True)
 
@@ -250,7 +305,7 @@ def upstream_entries(feed):
 def feed_entries(feed_source):
     """Upstream's Mac entries, or [] (with a warning) when the feed can't be read."""
     try:
-        return upstream_entries(upstream_version.fetch(feed_source))
+        return upstream_entries(fetch(feed_source))
     except Exception as error:
         warn(f"can't read upstream's changelog feed: {error}")
         return []
@@ -279,17 +334,21 @@ def upstream_part(upstream, prev_upstream, prev_tag, entries):
 
 
 def build_entry(opts, source, entries=None):
-    prev = previous_tag(source, opts.version, opts.head) if opts.prev_tag == "auto" else opts.prev_tag or None
-    prev_upstream = tag_upstream(prev) if prev else None
-    if prev and prev_upstream is None:
+    prev = (previous_tag(source, opts.version, opts.head, getattr(opts, "backfill", False))
+            if opts.prev_tag == "auto" else opts.prev_tag or None)
+    if prev and release_plan.parse_tag(prev) is None:
         raise NotesError(f"{prev} isn't a canary release tag")
+    prev_upstream = tag_code_upstream(source, prev) if prev else None
     pulls = source.pulls_between(prev, opts.head) if prev else []
     if entries is None:
         entries = feed_entries(opts.feed)
+    build = getattr(opts, "build", None)
+    if build is not None and not BUILD.fullmatch(build):
+        raise NotesError(f"build {build!r} isn't a 12-digit build number")
     return {"version": opts.version, "tag": f"v{opts.version}", "date": opts.date, "head": opts.head[:7],
             "repo": opts.repo, "prev_tag": prev, "url": f"{opts.site.rstrip('/')}/{PAGE_PATH}/#v{opts.version}",
             "upstream": upstream_part(opts.upstream, prev_upstream, prev, entries),
-            "prs": fork_prs(pulls, opts.repo)}
+            "prs": fork_prs(pulls, opts.repo)} | ({"build": build} if build else {})
 
 
 def build_date(build):
@@ -332,8 +391,13 @@ def backfill_entries(source, head, repo, site, entries, live_versions=()):
         tag = flavors.get("chromium") or flavors["webkit"]
         made.append(validate(build_entry(argparse.Namespace(
             version=version, upstream=tag_upstream(tag), head=commits.pop(), repo=repo, site=site,
-            date=build_date(known[0]), prev_tag="auto", feed=None), source, entries)))
-    return sorted(made, key=lambda e: version_key(e["version"]), reverse=True)
+            date=build_date(known[0]), build=known[0], prev_tag="auto", feed=None, backfill=True), source, entries)))
+    return sorted(made, key=newest_first, reverse=True)
+
+
+def newest_first(entry):
+    """Sort key: release date, then build, then version. Versions can go down; builds only go up."""
+    return entry["date"], entry.get("build") or "", version_key(entry["version"])
 
 
 def merge(*lists):
@@ -344,7 +408,7 @@ def merge(*lists):
             if version_key(e["version"]) not in seen:
                 seen.add(version_key(e["version"]))
                 merged.append(e)
-    return sorted(merged, key=lambda e: version_key(e["version"]), reverse=True)
+    return sorted(merged, key=newest_first, reverse=True)
 
 
 # Validation of entries, ours or the live page's.
@@ -360,6 +424,7 @@ def validate(entry):
     check(isinstance(entry.get("repo"), str) and REPO.fullmatch(entry["repo"]), "repo")
     for key in ("tag", "date", "head", "url"):
         check(isinstance(entry.get(key), str), key)
+    check("build" not in entry or (isinstance(entry["build"], str) and BUILD.fullmatch(entry["build"])), "build")
     check(entry.get("prev_tag") is None or isinstance(entry["prev_tag"], str), "prev_tag")
     up = entry.get("upstream")
     check(isinstance(up, dict) and isinstance(up.get("version"), str), "upstream")
@@ -414,7 +479,7 @@ def render_markdown(entry):
     out = ["### Upstream Yab", ""]
     if up["missing"]:
         out.append(f"Based on upstream Yab {md(up['version'])}, by Serafim Korablev. Its notes: "
-                   f"{md_link('yetanotherbrowser.com/changelog', upstream_version.PAGE)}.")
+                   f"{md_link('yetanotherbrowser.com/changelog', PAGE)}.")
     else:
         if up["unchanged_since"]:
             out += [f"Upstream Yab {md(up['version'])}, unchanged since Pane "
@@ -428,7 +493,7 @@ def render_markdown(entry):
                 line += f" ({counts_text(e['counts'])})"
             read = md_link(f"Read {e['title']} notes", link)
             out.append(f"{line}. {read}.")
-        out += ["", f"{CREDIT} Upstream notes: {md_link('yetanotherbrowser.com/changelog', upstream_version.PAGE)}."]
+        out += ["", f"{CREDIT} Upstream notes: {md_link('yetanotherbrowser.com/changelog', PAGE)}."]
     if entry["prs"]:
         out += ["", "### Pane changes", ""]
         for pr in entry["prs"]:
@@ -468,7 +533,7 @@ def render_article(entry, repo, folded=False):
         out = [f'<article id="{tag}">', f'<h2><a href="#{tag}">Pane {esc(entry["version"])}</a></h2>']
     out += [f'<p class="meta">Released {esc(entry["date"])}, built from <code>{esc(entry["head"])}</code>.</p>',
             "<h3>Upstream Yab</h3>"]
-    page = link("yetanotherbrowser.com/changelog", upstream_version.PAGE)
+    page = link("yetanotherbrowser.com/changelog", PAGE)
     if up["missing"]:
         out.append(f'<p>Based on upstream Yab {esc(up["version"])}, by Serafim Korablev. Its notes: {page}.</p>')
     else:
@@ -629,7 +694,8 @@ def main():
     for flag in ("version", "upstream", "head", "repo", "site", "date", "out"):
         n.add_argument(f"--{flag}", required=True)
     n.add_argument("--prev-tag", default="auto")
-    n.add_argument("--feed", default=upstream_version.FEED)
+    n.add_argument("--build")
+    n.add_argument("--feed", default=FEED)
     n.add_argument("--prs")
     p = commands.add_parser("page")
     for flag in ("entry", "site", "out"):
@@ -640,7 +706,7 @@ def main():
     for flag in ("head", "repo", "site", "out"):
         b.add_argument(f"--{flag}", required=True)
     b.add_argument("--live")
-    b.add_argument("--feed", default=upstream_version.FEED)
+    b.add_argument("--feed", default=FEED)
     opts = args.parse_args()
     try:
         {"notes": notes, "page": page, "backfill": backfill}[opts.command](opts)

@@ -4,11 +4,12 @@
 # installs look, serves the WebKit build, so they move over. To build Chromium again, add it to
 # RELEASED and to `engines` below.
 #
-# Versions: upstream's newest release (scripts/fork/upstream-version.py: its site's latest
-# build, or VERSION if higher) plus a fork revision, 0.50.2-r3. The revision counts
-# this fork's canary releases of that upstream version and starts at r1 when it
-# changes; every flavor of a run shares it. A run that only adds the flavor the
-# newest r lacks, at the commit that r was built from, reuses that r
+# Versions: VERSION at the commit being released (scripts/fork/upstream-version.py), which
+# upstream bumps in its "Sync Yab X.Y.Z" commits and which arrives with the upstream merge,
+# plus a fork revision, 0.50.2-r3. The revision counts this fork's canary releases of that
+# version and starts at r1 when it changes, so it can go down once, below the tags cut
+# before versions came from VERSION. Every flavor of a run shares it. A run that only adds
+# the flavor the newest r lacks, at the commit that r was built from, reuses that r
 # (scripts/fork/release-plan.py). The app shows it as its version.
 # The updater compares only the 12-digit build number, which every flavor of a run shares too.
 #
@@ -143,7 +144,7 @@ jobs:
           set -euo pipefail
           python3 -I scripts/fork/whats-new.py notes --version "$VERSION" --upstream "$UPSTREAM" \
             --head "$GITHUB_SHA" --repo "$REPO" --site "$SITE" \
-            --date "${BUILD:0:4}-${BUILD:4:2}-${BUILD:6:2}" --out "$RUNNER_TEMP/whats-new"
+            --date "${BUILD:0:4}-${BUILD:4:2}-${BUILD:6:2}" --build "$BUILD" --out "$RUNNER_TEMP/whats-new"
           cat "$RUNNER_TEMP/whats-new/notes.md" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Keep the notes for the build and feed jobs

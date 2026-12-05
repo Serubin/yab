@@ -31,15 +31,15 @@ release also adds its entry to `pane/whats-new/` on Pages
 `python3 -I scripts/fork/test_whats_new.py`); it links to upstream's notes
 instead of copying them; `scripts/fork/whats-new-seed.json` holds the earlier
 releases it adds when missing, made by `whats-new.py backfill`. A release
-is versioned as upstream's newest release plus a fork revision,
-`0.50.2-r3`. Upstream doesn't bump `VERSION` in the public repo when it
-ships, so `scripts/fork/upstream-version.py` reads the latest build from
-yetanotherbrowser.com/changelog (or `VERSION`, if higher). The revision
-restarts at r1 when that changes. Don't edit `VERSION` by hand.
+is versioned as `VERSION` at the released commit plus a fork revision,
+`0.50.2-r3` (`scripts/fork/upstream-version.py` reads it). `VERSION` arrives
+with the upstream merge, so a release names the upstream code it contains.
+The revision restarts at r1 when that changes. Don't edit `VERSION` by hand.
 `sync-upstream.yml` syncs upstream on the hour and, at half past, starts a
-release of the WebKit flavor of `canary` when it lacks upstream's new version or
-fork commits since its last release that touch more than
-Markdown, `docs/` or `.github/` (`scripts/fork/release-plan.py`, tested by
+release of the WebKit flavor of `canary` when its `VERSION` is newer than the
+`VERSION` at its newest release, or it has fork commits since that release
+that touch more than Markdown, `docs/` or `.github/`
+(`scripts/fork/release-plan.py`, tested by
 `python3 -I scripts/fork/test_release_plan.py`). It also reruns a release's
 failed feed deploy, up to three attempts.
 

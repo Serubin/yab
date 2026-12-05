@@ -6,10 +6,18 @@ usage: python3 -I scripts/fork/release-plan.py sync --releases FILE --runs FILE 
        python3 -I scripts/fork/release-plan.py matrix --engines all|webkit --latest FLAVOR
 """
 import argparse
+import importlib.util
 import json
+from pathlib import Path
 import re
 import subprocess
 import sys
+
+# Loaded by path: under `python3 -I` the script's own directory isn't on sys.path.
+_spec = importlib.util.spec_from_file_location("upstream_version", Path(__file__).resolve().with_name("upstream-version.py"))
+upstream_version = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(upstream_version)
+parse = upstream_version.parse
 
 # Every flavor Pane has shipped: the suffix its tags carry and the feed its installs follow, in dispatch order.
 FLAVORS = {"chromium": {"suffix": "", "feed_dir": "pane"},
@@ -49,6 +57,14 @@ class Repo:
     def commit(self, tag):
         return git("rev-parse", f"refs/tags/{tag}^{{commit}}")
 
+    def version_at(self, tag):
+        """The VERSION file at the tag's commit, or None when it's missing or isn't a version there."""
+        try:
+            version = git("show", f"{self.commit(tag)}:VERSION")
+        except subprocess.CalledProcessError:
+            return None
+        return version if upstream_version.VERSION.fullmatch(version) else None
+
     def fork_changes(self, base, head):
         return int(git("rev-list", "--no-merges", "--count", f"{base}..{head}", f"^{self.upstream_ref}",
                        "--", ".", *EXCLUDES))
@@ -86,9 +102,10 @@ def decide_flavor(flavor, tag, runs, head, upstream, repo):
     if tag is None:
         reason = "no release yet"
     else:
-        was = parse_tag(tag)[0]
         base = repo.commit(tag)
-        if was != upstream:
+        # The tag's code, not its label, is the baseline: older releases carry labels ahead of their code.
+        was = repo.version_at(tag) or parse_tag(tag)[0]
+        if parse(upstream) > parse(was):
             reason = f"upstream {was} -> {upstream} since {tag}"
         elif base == head:
             return False, f"{tag} is canary's head and upstream is still {upstream}"
