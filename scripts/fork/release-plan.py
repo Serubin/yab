@@ -36,6 +36,10 @@ def parse_tag(name):
     return match["upstream"], int(match["r"]), flavor
 
 
+def parse(version):
+    return tuple(int(part) for part in version.split("."))
+
+
 def git(*args):
     return subprocess.run(["git", *args], check=True, capture_output=True, text=True).stdout.strip()
 
@@ -48,6 +52,14 @@ class Repo:
 
     def commit(self, tag):
         return git("rev-parse", f"refs/tags/{tag}^{{commit}}")
+
+    def version_at(self, tag):
+        """The VERSION file at the tag's commit, or None when it's missing or isn't a version there."""
+        try:
+            version = git("show", f"{self.commit(tag)}:VERSION")
+        except subprocess.CalledProcessError:
+            return None
+        return version if re.fullmatch(r"\d+(\.\d+)+", version) else None
 
     def fork_changes(self, base, head):
         return int(git("rev-list", "--no-merges", "--count", f"{base}..{head}", f"^{self.upstream_ref}",
@@ -86,9 +98,10 @@ def decide_flavor(flavor, tag, runs, head, upstream, repo):
     if tag is None:
         reason = "no release yet"
     else:
-        was = parse_tag(tag)[0]
         base = repo.commit(tag)
-        if was != upstream:
+        # The tag's code, not its label, is the baseline: older releases carry labels ahead of their code.
+        was = repo.version_at(tag) or parse_tag(tag)[0]
+        if parse(upstream) > parse(was):
             reason = f"upstream {was} -> {upstream} since {tag}"
         elif base == head:
             return False, f"{tag} is canary's head and upstream is still {upstream}"

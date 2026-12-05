@@ -59,6 +59,11 @@ class Scratch:
             self.git("checkout", "-q", "canary")
         return self.git("rev-parse", branch)
 
+    def set_version(self, version):
+        """VERSION changes the way it does for real: upstream commits it and canary merges it."""
+        self.commit("VERSION", f"{version}\n", branch="upstream")
+        return self.merge_upstream()
+
     def merge_upstream(self):
         self.git("merge", "-q", "--no-edit", "upstream")
         return self.head()
@@ -117,8 +122,11 @@ class SyncTests(unittest.TestCase):
         self.assertIn("canary's head", reasons(result)["webkit"][1])
 
     def test_upstream_bump_releases_webkit(self):
+        self.repo.set_version("0.51.0")
         self.repo.tag("v0.51.0-r1")
         self.repo.tag("v0.51.0-r1-webkit")
+        self.repo.commit("Sources/Up.swift", "0.51.1", branch="upstream")
+        self.repo.set_version("0.51.1")
         result = self.repo.sync([release("v0.51.0-r1", "2026-11-20T01"), release("v0.51.0-r1-webkit", "2026-11-20T02")],
                                 upstream="0.51.1")
         self.assertEqual(result["engines"], "webkit")
@@ -215,9 +223,103 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.repo.sync([], runs)["engines"], "webkit")
 
 
+RELEASES = [release("v0.58.0-r1-webkit", "2026-11-28T01"), release("v0.58.0-r2-webkit", "2026-11-29T01"),
+            release("v0.59.0-r1-webkit", "2026-11-30T01")]
+
+
+class VersionTests(unittest.TestCase):
+    """Versions come from VERSION at the commits, not from the tags' labels."""
+
+    def setUp(self):
+        self.repo = Scratch(self)
+
+    def mislabelled(self, label="0.59.0", code="0.57.0"):
+        """A release tagged `label` whose code has VERSION `code`; returns its commit."""
+        sha = self.repo.set_version(code)
+        self.repo.tag(f"v{label}-r1-webkit")
+        return sha
+
+    def released(self, label="0.59.0"):
+        return [release(f"v{label}-r1-webkit", "2026-11-30T01")]
+
+    def test_a_version_bump_since_the_tag_releases_with_the_versions(self):
+        self.repo.set_version("0.51.0")
+        self.repo.tag("v0.51.0-r1-webkit")
+        self.repo.set_version("0.51.1")
+        result = self.repo.sync(self.released("0.51.0"), upstream="0.51.1")
+        self.assertEqual(reasons(result)["webkit"], (True, "upstream 0.51.0 -> 0.51.1 since v0.51.0-r1-webkit"))
+
+    def test_a_tag_labelled_ahead_of_its_code_does_not_rerelease_that_code(self):
+        self.mislabelled()
+        result = self.repo.sync(self.released(), upstream="0.57.0")
+        self.assertEqual(result["engines"], "none")
+        self.assertIn("canary's head", reasons(result)["webkit"][1])
+
+    def test_syncing_upstream_past_the_mislabelled_label_releases(self):
+        self.mislabelled()
+        self.repo.commit("Sources/Up.swift", "0.59", branch="upstream")
+        self.repo.set_version("0.59.0")
+        result = self.repo.sync(self.released(), upstream="0.59.0")
+        self.assertEqual(reasons(result)["webkit"], (True, "upstream 0.57.0 -> 0.59.0 since v0.59.0-r1-webkit"))
+
+    def test_a_version_below_the_label_with_a_fork_change_releases_for_the_change(self):
+        self.mislabelled()
+        self.repo.commit("Sources/Other.swift", "fork")
+        result = self.repo.sync(self.released(), upstream="0.57.0")
+        self.assertEqual(reasons(result)["webkit"], (True, "fork changes since v0.59.0-r1-webkit: 1"))
+
+    def test_a_version_below_the_label_with_only_upstream_and_doc_commits_releases_nothing(self):
+        self.mislabelled()
+        self.repo.commit("docs/x.md", "doc")
+        self.repo.commit("Sources/Up.swift", "upstream", branch="upstream")
+        self.repo.merge_upstream()
+        result = self.repo.sync(self.released(), upstream="0.57.0")
+        self.assertEqual(result["engines"], "none")
+        self.assertIn("beyond upstream commits", reasons(result)["webkit"][1])
+
+    def test_an_older_version_is_not_upstream_shipping(self):
+        self.repo.set_version("0.58.0")
+        self.repo.tag("v0.58.0-r2-webkit")
+        result = self.repo.sync([release("v0.58.0-r2-webkit", "2026-11-29T01")], upstream="0.57.0")
+        self.assertEqual(result["engines"], "none")
+
+    def test_a_tag_commit_without_a_version_file_falls_back_to_the_label(self):
+        self.repo.tag("v0.51.0-r1-webkit")
+        releases = [release("v0.51.0-r1-webkit", "2026-11-20T01")]
+        self.assertEqual(self.repo.sync(releases, upstream="0.51.0")["engines"], "none")
+        self.assertEqual(reasons(self.repo.sync(releases, upstream="0.51.1"))["webkit"],
+                         (True, "upstream 0.51.0 -> 0.51.1 since v0.51.0-r1-webkit"))
+
+    def test_a_malformed_version_file_at_the_tag_falls_back_to_the_label(self):
+        self.repo.commit("VERSION", "garbage\n")
+        self.repo.tag("v0.51.0-r1-webkit")
+        releases = [release("v0.51.0-r1-webkit", "2026-11-20T01")]
+        self.assertEqual(self.repo.sync(releases, upstream="0.51.0")["engines"], "none")
+        self.assertEqual(self.repo.sync(releases, upstream="0.51.1")["engines"], "webkit")
+
+    def test_the_newest_tag_is_the_one_published_last_even_when_its_version_is_lower(self):
+        self.repo.set_version("0.58.0")
+        self.repo.tag("v0.58.0-r2-webkit")
+        self.repo.set_version("0.57.0")
+        self.repo.tag("v0.57.0-r1-webkit")
+        releases = [release("v0.58.0-r2-webkit", "2026-11-29T01"), release("v0.57.0-r1-webkit", "2026-11-30T01")]
+        result = self.repo.sync(releases, upstream="0.57.0")
+        self.assertEqual(result["engines"], "none")
+        self.assertIn("v0.57.0-r1-webkit is canary's head", reasons(result)["webkit"][1])
+
+    def test_revisions_across_the_transition(self):
+        refs = {"v0.58.0-r1-webkit": "a", "v0.58.0-r2-webkit": "b", "v0.59.0-r1-webkit": "b"}
+        self.assertEqual(plan.plan_revision(refs, "0.57.0", "webkit", "c"), "0.57.0-r1")
+        self.assertEqual(plan.plan_revision(refs, "0.59.0", "webkit", "c"), "0.59.0-r2")
+        self.assertEqual(plan.plan_revision(refs, "0.58.0", "webkit", "c"), "0.58.0-r3")
+
+
 class NoRepo:
     def commit(self, tag):
         raise AssertionError("no tags to resolve")
+
+    def version_at(self, tag):
+        return None
 
 
 class TurnedBackOnTests(unittest.TestCase):

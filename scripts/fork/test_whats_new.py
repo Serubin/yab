@@ -31,15 +31,24 @@ SITE = "https://example.github.io/yab"
 
 
 class FakeSource:
-    def __init__(self, pulls=(), tags=(), ancestors=None):
+    """Tags that are all ancestors of head and unordered, unless `at` (tags at head) and `order` (tags oldest first) say."""
+
+    def __init__(self, pulls=(), tags=(), ancestors=None, at=(), order=()):
         self.pulls, self._tags = list(pulls), list(tags)
         self.ancestors = set(tags if ancestors is None else ancestors)
+        self.here, self.order = set(at), list(order)
 
     def tags(self):
         return self._tags
 
     def is_ancestor(self, tag, head):
         return tag in self.ancestors
+
+    def at(self, tag, head):
+        return tag in self.here
+
+    def precedes(self, tag, other):
+        return tag in self.order and other in self.order and self.order.index(tag) < self.order.index(other)
 
     def pulls_between(self, prev, head):
         return self.pulls
@@ -48,8 +57,10 @@ class FakeSource:
 class RangeSource:
     """A fake with a history: pull requests per (previous tag, head) range, commits per tag, builds per release."""
 
-    def __init__(self, tags, commits, builds, pulls, ancestors=None):
+    def __init__(self, tags, commits, builds, pulls, ancestors=None, order=None):
         self._tags, self.commits, self.builds, self.ranges = list(tags), commits, builds, pulls
+        # Commits oldest first; by default their letters, which is how SHA below names them.
+        self.order = order or sorted(set(commits.values()))
         self.ancestors = set(tags if ancestors is None else ancestors)
         self.calls = []
 
@@ -57,7 +68,15 @@ class RangeSource:
         return self._tags
 
     def is_ancestor(self, tag, head):
-        return tag in self.ancestors
+        # A head that isn't a known commit, like "HEAD", is the newest.
+        return tag in self.ancestors and (head not in self.order
+                                          or self.order.index(self.commits[tag]) <= self.order.index(head))
+
+    def at(self, tag, head):
+        return self.commits[tag] == head
+
+    def precedes(self, tag, other):
+        return self.order.index(self.commits[tag]) < self.order.index(self.commits[other])
 
     def pulls_between(self, prev, head):
         self.calls.append((prev, head))
@@ -144,6 +163,18 @@ class Notes(unittest.TestCase):
                       "[yetanotherbrowser.com/changelog](https://yetanotherbrowser.com/changelog).", text)
         self.assertNotIn("Read Yab", text)
         self.assertTrue(json.loads(Path(self.out(), "entry.json").read_text())["upstream"]["missing"])
+
+    def test_notes_writes_the_build_number_and_refuses_a_bad_one(self):
+        args = ["notes", "--version", "0.57.0-r1", "--upstream", "0.57.0", "--head", "a" * 40, "--repo", "Serubin/yab",
+                "--site", SITE, "--date", "2026-12-05", "--prev-tag", "v0.52.0-r2", "--feed", FEED,
+                "--prs", str(FIXTURES / "prs.json"), "--out", self.out()]
+        result = cli(*args, "--build", "202612051200")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        written = json.loads(Path(self.out(), "entry.json").read_text())
+        self.assertEqual(written["build"], "202612051200")
+        wn.validate(written)
+        self.assertEqual(cli(*args, "--build", "2026").returncode, 1)
+        self.assertNotIn("build", entry())
 
     def test_unreachable_feed_is_the_same_fallback(self):
         e = entry(feed=str(FIXTURES / "no-such-feed.xml"))
@@ -286,6 +317,59 @@ class PreviousTag(unittest.TestCase):
         self.assertEqual(wn.previous_tag(source, "0.52.0-r2", head), "v0.52.0-r1")
 
 
+class NonMonotonicVersions(unittest.TestCase):
+    """The newest release is the latest in history even when its version is lower."""
+
+    TAGS = ["v0.56.1-r1", "v0.58.0-r1-webkit", "v0.58.0-r2-webkit", "v0.59.0-r1-webkit"]
+    COMMITS = {"v0.56.1-r1": "a", "v0.58.0-r1-webkit": "b", "v0.58.0-r2-webkit": "c", "v0.59.0-r1-webkit": "c"}
+
+    def source(self):
+        return RangeSource(self.TAGS, self.COMMITS, {}, {})
+
+    def test_a_lower_version_follows_the_newest_release_in_history(self):
+        self.assertEqual(wn.previous_tag(self.source(), "0.57.0-r1", "d"), "v0.59.0-r1-webkit")
+
+    def test_a_later_release_of_the_same_tree_is_not_the_previous_one(self):
+        self.assertEqual(wn.previous_tag(self.source(), "0.58.0-r2", "c"), "v0.58.0-r1-webkit")
+        self.assertEqual(wn.previous_tag(self.source(), "0.59.0-r1", "c"), "v0.58.0-r2-webkit")
+
+    def test_a_tag_ahead_of_the_history_is_not_an_ancestor_so_it_is_not_picked(self):
+        source = RangeSource(self.TAGS, self.COMMITS, {}, {}, ancestors=self.TAGS[:2])
+        self.assertEqual(wn.previous_tag(source, "0.57.0-r1", "d"), "v0.58.0-r1-webkit")
+
+    def test_against_a_scratch_git_repo(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env |= {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+        def git(*args):
+            return subprocess.run(["git", *args], cwd=tmp.name, env=env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        def commit(name):
+            Path(tmp.name, name).write_text(name)
+            git("add", name)
+            git("commit", "-q", "-m", name)
+            return git("rev-parse", "HEAD")
+
+        git("init", "-q", "-b", "canary")
+        git("tag", "v0.56.1-r1", commit("one"))
+        git("tag", "v0.58.0-r1-webkit", commit("two"))
+        mislabelled = commit("three")
+        git("tag", "v0.58.0-r2-webkit", mislabelled)
+        git("tag", "v0.59.0-r1-webkit", mislabelled)
+        head = commit("four")
+        source = wn.Source("Serubin/yab", cwd=tmp.name)
+        self.assertEqual(wn.previous_tag(source, "0.57.0-r1", head), "v0.59.0-r1-webkit")
+        self.assertEqual(wn.previous_tag(source, "0.58.0-r2", mislabelled), "v0.58.0-r1-webkit")
+        self.assertTrue(source.at("v0.59.0-r1-webkit", mislabelled))
+        self.assertFalse(source.at("v0.59.0-r1-webkit", head))
+        self.assertTrue(source.precedes("v0.58.0-r1-webkit", "v0.59.0-r1-webkit"))
+        self.assertFalse(source.precedes("v0.58.0-r2-webkit", "v0.59.0-r1-webkit"))
+
+
 SHA = {name: name * 40 for name in "abcdef"}
 HISTORY = ["v0.50.2-r1", "v0.50.2-r1-webkit", "v0.51.0-r1-webkit", "v0.51.0-r2", "v0.51.0-r2-webkit",
            "v0.52.0-r1", "v0.52.0-r1-webkit", "v0.52.0-r2", "v0.53.0-r1",
@@ -334,10 +418,9 @@ class Backfill(unittest.TestCase):
 
     def test_each_entry_is_what_the_release_would_have_built(self):
         by = {e["version"]: e for e in backfill()}
-        source = FakeSource(RANGES[("v0.51.0-r1-webkit", SHA["c"])], tags=HISTORY)
         with contextlib.redirect_stderr(io.StringIO()):
             live = wn.build_entry(opts(version="0.51.0-r2", upstream="0.51.0", head=SHA["c"], date="2026-11-21",
-                                       prev_tag="auto"), source)
+                                       build=BUILDS["v0.51.0-r2"], prev_tag="auto"), history())
         self.assertEqual(by["0.51.0-r2"], live)
 
     def test_the_first_tag_has_no_previous_tag_and_shows_only_the_current_upstream(self):
@@ -423,11 +506,11 @@ class Merge(unittest.TestCase):
         live = [entry(version="0.52.0-r4", date="2026-11-24"), entry(version="0.52.0-r3")]
         before = json.dumps(live)
         seed = [entry(version="0.52.0-r4", date="2020-01-01"), entry(version="0.52.0-r2"), entry(version="0.52.0-r1")]
-        release = entry(version="0.52.0-r3", date="2026-12-01")
+        release = entry(version="0.52.0-r3", date="2026-11-24")
         merged = wn.merge([release], live, seed)
         self.assertEqual([e["version"] for e in merged], ["0.52.0-r4", "0.52.0-r3", "0.52.0-r2", "0.52.0-r1"])
         self.assertIs(merged[0], live[0])
-        self.assertEqual(merged[1]["date"], "2026-12-01")
+        self.assertEqual(merged[1]["date"], "2026-11-24")
         self.assertEqual(json.dumps(wn.merge([], live)), before)
         self.assertEqual(wn.merge([], [], [seed[1], dict(seed[1], date="2020-01-01")])[0]["date"], seed[1]["date"])
 
@@ -438,6 +521,35 @@ class Merge(unittest.TestCase):
         merged = wn.merge(live, seed)
         self.assertEqual(len(merged), 6)
         self.assertEqual([e for e in merged if e["version"] in {x["version"] for x in frozen}], frozen)
+
+
+class Order(unittest.TestCase):
+    def test_a_lower_version_released_later_is_listed_first(self):
+        old = entry(version="0.59.0-r1", date="2026-11-30", build="202611300100")
+        new = entry(version="0.57.0-r1", date="2026-12-05", build="202612051200")
+        self.assertEqual([e["version"] for e in wn.merge([old], [new])], ["0.57.0-r1", "0.59.0-r1"])
+
+    def test_the_same_day_goes_by_build(self):
+        a = entry(version="0.59.0-r1", date="2026-12-05", build="202612050100")
+        b = entry(version="0.57.0-r1", date="2026-12-05", build="202612051200")
+        self.assertEqual([e["version"] for e in wn.merge([a, b])], ["0.57.0-r1", "0.59.0-r1"])
+
+    def test_entries_without_a_build_keep_version_order_and_sit_below_a_build_on_the_same_day(self):
+        seed = json.loads((HERE / "whats-new-seed.json").read_text())
+        self.assertEqual(wn.merge(seed), seed)
+        legacy = entry(version="0.59.0-r1", date="2026-12-05")
+        new = entry(version="0.57.0-r1", date="2026-12-05", build="202612051200")
+        self.assertEqual([e["version"] for e in wn.merge([legacy], [new])], ["0.57.0-r1", "0.59.0-r1"])
+
+    def test_the_build_is_optional_and_twelve_digits(self):
+        wn.validate(entry())
+        wn.validate(entry(build="202612051200"))
+        for bad in ("2026", "2026120512000", "20261205120a", 202612051200, None):
+            with self.subTest(build=bad), self.assertRaises(wn.NotesError):
+                wn.validate(entry() | {"build": bad})
+
+    def test_backfilled_entries_carry_their_build(self):
+        self.assertEqual({e["version"]: e["build"] for e in backfill()}["0.51.0-r2"], "202611210836")
 
 
 class Layout(unittest.TestCase):
