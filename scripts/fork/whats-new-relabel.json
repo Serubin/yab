@@ -1,0 +1,230 @@
+{
+  "retired": [
+    {
+      "version": "0.58.0-r1",
+      "head": "3c83496"
+    },
+    {
+      "version": "0.58.0-r2",
+      "head": "c844434"
+    },
+    {
+      "version": "0.59.0-r1",
+      "head": "c844434"
+    },
+    {
+      "version": "0.57.0-r1",
+      "head": "e070005"
+    }
+  ],
+  "entries": [
+    {
+      "version": "0.57.0-r1",
+      "tag": "v0.57.0-r1",
+      "date": "2026-12-06",
+      "head": "e070005",
+      "repo": "Serubin/yab",
+      "prev_tag": "v0.57.0-r3-webkit",
+      "url": "https://serubin.github.io/yab/pane/whats-new/#v0.57.0-r1",
+      "upstream": {
+        "version": "0.57.0",
+        "unchanged_since": "v0.57.0-r3-webkit",
+        "missing": false,
+        "entries": [
+          {
+            "minor": "0.57",
+            "title": "Yab 0.57",
+            "headline": "Tasks move to another plan when Claude is signed out",
+            "link": "https://yetanotherbrowser.com/changelog/0.57",
+            "counts": [
+              {
+                "name": "fixed",
+                "count": 3
+              }
+            ]
+          }
+        ]
+      },
+      "prs": [
+        {
+          "number": 42,
+          "title": "fix(release): Version releases from VERSION, not the site",
+          "url": "https://github.com/Serubin/yab/pull/42",
+          "summary": null
+        }
+      ],
+      "build": "202612060108"
+    },
+    {
+      "version": "0.57.0-r3",
+      "tag": "v0.57.0-r3",
+      "date": "2026-12-05",
+      "head": "c844434",
+      "repo": "Serubin/yab",
+      "prev_tag": "v0.57.0-r2-webkit",
+      "url": "https://serubin.github.io/yab/pane/whats-new/#v0.57.0-r3",
+      "upstream": {
+        "version": "0.57.0",
+        "unchanged_since": "v0.57.0-r2-webkit",
+        "missing": false,
+        "entries": [
+          {
+            "minor": "0.57",
+            "title": "Yab 0.57",
+            "headline": "Tasks move to another plan when Claude is signed out",
+            "link": "https://yetanotherbrowser.com/changelog/0.57",
+            "counts": [
+              {
+                "name": "fixed",
+                "count": 3
+              }
+            ]
+          }
+        ]
+      },
+      "prs": [],
+      "build": "202612051102"
+    },
+    {
+      "version": "0.57.0-r2",
+      "tag": "v0.57.0-r2",
+      "date": "2026-12-05",
+      "head": "c844434",
+      "repo": "Serubin/yab",
+      "prev_tag": "v0.47.19-r1-webkit",
+      "url": "https://serubin.github.io/yab/pane/whats-new/#v0.57.0-r2",
+      "upstream": {
+        "version": "0.57.0",
+        "unchanged_since": null,
+        "missing": false,
+        "entries": [
+          {
+            "minor": "0.57",
+            "title": "Yab 0.57",
+            "headline": "Tasks move to another plan when Claude is signed out",
+            "link": "https://yetanotherbrowser.com/changelog/0.57",
+            "counts": [
+              {
+                "name": "fixed",
+                "count": 3
+              }
+            ]
+          },
+          {
+            "minor": "0.56",
+            "title": "Yab 0.56",
+            "headline": "Chromium 158, with address bar, downloads and Gemini fixes",
+            "link": "https://yetanotherbrowser.com/changelog/0.56",
+            "counts": [
+              {
+                "name": "added",
+                "count": 1
+              },
+              {
+                "name": "improved",
+                "count": 3
+              },
+              {
+                "name": "fixed",
+                "count": 10
+              }
+            ]
+          },
+          {
+            "minor": "0.55",
+            "title": "Yab 0.55",
+            "headline": "Updates to pinned tabs, split views, and agent payments",
+            "link": "https://yetanotherbrowser.com/changelog/0.55",
+            "counts": [
+              {
+                "name": "improved",
+                "count": 2
+              },
+              {
+                "name": "fixed",
+                "count": 6
+              }
+            ]
+          },
+          {
+            "minor": "0.54",
+            "title": "Yab 0.54",
+            "headline": "A smoother day of browsing",
+            "link": "https://yetanotherbrowser.com/changelog/0.54",
+            "counts": [
+              {
+                "name": "fixed",
+                "count": 7
+              }
+            ]
+          },
+          {
+            "minor": "0.53",
+            "title": "Yab 0.53",
+            "headline": "Chromium pages no longer break with Error code 9 on a slow reload, Macs stop sending the same data back and forth, YNAB opens, and Bitwarden fills in Peek.",
+            "link": "https://yetanotherbrowser.com/changelog/0.53",
+            "counts": [
+              {
+                "name": "improved",
+                "count": 3
+              },
+              {
+                "name": "fixed",
+                "count": 13
+              }
+            ]
+          }
+        ]
+      },
+      "prs": [],
+      "build": "202612050201"
+    },
+    {
+      "version": "0.47.19-r1",
+      "tag": "v0.47.19-r1",
+      "date": "2026-12-04",
+      "head": "3c83496",
+      "repo": "Serubin/yab",
+      "prev_tag": "v0.56.1-r1",
+      "url": "https://serubin.github.io/yab/pane/whats-new/#v0.47.19-r1",
+      "upstream": {
+        "version": "0.47.19",
+        "unchanged_since": "v0.56.1-r1",
+        "missing": false,
+        "entries": [
+          {
+            "minor": "0.47",
+            "title": "Yab 0.47",
+            "headline": "User script managers, passkey autofill and extension side panels work on Chromium tabs as in Chrome, AppleScript reaches Yab with Chromium tabs open, and Yab comes back by itself after Update.",
+            "link": "https://yetanotherbrowser.com/changelog/0.47",
+            "counts": [
+              {
+                "name": "added",
+                "count": 14
+              },
+              {
+                "name": "fixed",
+                "count": 113
+              }
+            ]
+          }
+        ]
+      },
+      "prs": [
+        {
+          "number": 36,
+          "title": "fix(extensions): Open popups in the window that was clicked",
+          "url": "https://github.com/Serubin/yab/pull/36",
+          "summary": null
+        },
+        {
+          "number": 38,
+          "title": "feat(icon): Make Midnight the app bundle icon",
+          "url": "https://github.com/Serubin/yab/pull/38",
+          "summary": null
+        }
+      ],
+      "build": "202612041024"
+    }
+  ]
+}

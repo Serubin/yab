@@ -30,7 +30,9 @@ release also adds its entry to `pane/whats-new/` on Pages
 (`scripts/fork/whats-new.py`, tested by
 `python3 -I scripts/fork/test_whats_new.py`); it links to upstream's notes
 instead of copying them; `scripts/fork/whats-new-seed.json` holds the earlier
-releases it adds when missing, made by `whats-new.py backfill`. A release
+releases it adds when missing, made by `whats-new.py backfill`;
+`scripts/fork/whats-new-relabel.json` retires and replaces the entries of
+relabeled releases (`page --relabel`). A release
 is versioned as `VERSION` at the released commit plus a fork revision,
 `0.50.2-r3` (`scripts/fork/upstream-version.py` reads it). `VERSION` arrives
 with the upstream merge, so a release names the upstream code it contains.
