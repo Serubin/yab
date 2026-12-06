@@ -19,6 +19,7 @@ LABEL = "upstream-sync"
 REFUSED = re.compile(r"without\s+`?workflows`?\s+permission")
 VERSION = re.compile(r"\d+(\.\d+)+")
 MAX_LISTED = 30
+BOT = "github-actions[bot]"
 PR_SETTING = "Allow GitHub Actions to create and approve pull requests"
 
 
@@ -119,6 +120,10 @@ class Sync:
         open_prs = self.gh(f"repos/{self.repo}/pulls?state=open&base={base}&head={self.head}")
         if open_prs:
             number = open_prs[0]["number"]
+            author = (open_prs[0].get("user") or {}).get("login")
+            if author != BOT:
+                raise SyncError(f"{base}: pull request #{number} from {self.head} was opened by {author}, "
+                                f"not {BOT}; close it so the sync can open its own.")
             if LABEL not in {label["name"] for label in open_prs[0].get("labels", [])}:
                 self.label(number)
             self.notice(f"{base}: pull request #{number} is open")

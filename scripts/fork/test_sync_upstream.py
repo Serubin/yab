@@ -59,7 +59,8 @@ if method == "GET" and "/pulls?" in endpoint:
     print(json.dumps([p for p in state["prs"] if p["base"] == query["base"]]))
 elif method == "POST" and endpoint.endswith("/pulls"):
     pr = {"number": 100 + len(state["prs"]), "base": fields["base"], "head": fields["head"],
-          "title": fields["title"], "body": fields["body"], "labels": []}
+          "title": fields["title"], "body": fields["body"], "labels": [],
+          "user": {"login": "github-actions[bot]"}}
     state["prs"].append(pr)
     save()
     print(json.dumps(pr))
@@ -167,9 +168,9 @@ class Scratch:
     def set_state(self, state):
         self.state.write_text(json.dumps(state))
 
-    def pr(self, base, number, labels=("upstream-sync",)):
+    def pr(self, base, number, labels=("upstream-sync",), author="github-actions[bot]"):
         return {"number": number, "base": base, "head": "yetanotherbrowser:main",
-                "labels": [{"name": name} for name in labels]}
+                "user": {"login": author}, "labels": [{"name": name} for name in labels]}
 
     def sync(self, *extra):
         env = self.env | {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}"}
@@ -267,6 +268,18 @@ class SyncUpstreamTest(unittest.TestCase):
         self.assertEqual(self.s.posts(), [])
         self.assertEqual(sorted(self.s.label_calls()),
                          ["repos/Serubin/yab/issues/7/labels", "repos/Serubin/yab/issues/8/labels"])
+
+    def test_pull_request_from_someone_else_is_not_adopted(self):
+        self.s.upstream(".github/workflows/ci.yml", "name: ci2\n")
+        self.s.set_state({"prs": [self.s.pr("main", 7, labels=(), author="stranger"),
+                                  self.s.pr("canary", 8)]})
+        done = self.s.sync()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("pull request #7", done.stdout)
+        self.assertIn("stranger", done.stdout)
+        self.assertEqual(self.s.posts(), [])
+        self.assertEqual(self.s.label_calls(), [])
+        self.assertEqual(self.s.prs()[0]["labels"], [])
 
     def test_diverged_main_is_an_error_and_canary_still_syncs(self):
         self.s.on_origin("main", "mirror-only.txt", "x\n")
