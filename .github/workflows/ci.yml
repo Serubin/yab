@@ -26,7 +26,8 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, canary]
+    # sync/** is the branch where an upstream merge is built and tested before it becomes canary.
+    branches: [main, canary, "sync/**"]
 
 permissions:
   contents: read

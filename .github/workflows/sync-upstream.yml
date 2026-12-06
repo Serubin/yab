@@ -1,5 +1,5 @@
-# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and
-# half an hour later a release of canary's released flavors (WebKit only today) whose newest release predates canary's VERSION or lacks the fork's changes since their last one.
+# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and a pull request from upstream's own branch takes what the token can't push.
+# Half an hour later, a release of canary's released flavors (WebKit only today) whose newest release predates canary's VERSION or lacks the fork's changes since their last one.
 
 name: Sync upstream
 
@@ -19,8 +19,6 @@ concurrency:
 env:
   UPSTREAM_URL: https://github.com/yetanotherbrowser/yab.git
   UPSTREAM_BRANCH: main
-  # Merged into; main is fast-forwarded separately.
-  BRANCHES: canary
 
 jobs:
   sync:
@@ -30,56 +28,21 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
-          # GITHUB_TOKEN may not push commits that touch .github/workflows; SYNC_TOKEN needs contents and workflows write.
-          token: ${{ secrets.SYNC_TOKEN || github.token }}
 
-      - name: Merge and push
+      - name: Sync upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # Keeps the fork's push credential off the upstream fetch.
-          git -c http.https://github.com/.extraheader= \
-            fetch --no-tags "$UPSTREAM_URL" "+refs/heads/$UPSTREAM_BRANCH:refs/remotes/upstream/$UPSTREAM_BRANCH"
-
-          failed=()
-          # main mirrors upstream exactly: fast-forward only, never a merge commit.
-          upstream_sha="$(git rev-parse "upstream/$UPSTREAM_BRANCH")"
-          if [ "$(git rev-parse origin/main)" = "$upstream_sha" ]; then
-            echo "main: up to date"
-          elif git merge-base --is-ancestor origin/main "$upstream_sha"; then
-            git push origin "$upstream_sha:refs/heads/main"
-            echo "main: fast-forwarded to $(git rev-parse --short "$upstream_sha")" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::error::main has commits upstream doesn't; reset it to upstream $UPSTREAM_BRANCH by hand."
-            failed+=(main)
-          fi
-
-          for branch in $BRANCHES; do
-            git checkout -q -B "$branch" "origin/$branch"
-            if git merge-base --is-ancestor "upstream/$UPSTREAM_BRANCH" HEAD; then
-              echo "$branch: up to date"
-              continue
-            fi
-            if ! git -c core.hooksPath=/dev/null merge --no-edit \
-                -m "Merge upstream $UPSTREAM_BRANCH into $branch" "upstream/$UPSTREAM_BRANCH"; then
-              git diff --name-only --diff-filter=U | sed "s/^/::error::$branch conflict: /"
-              git merge --abort
-              failed+=("$branch")
-              continue
-            fi
-            git push origin "HEAD:refs/heads/$branch"
-            echo "$branch: merged $(git rev-parse --short "upstream/$UPSTREAM_BRANCH")" >> "$GITHUB_STEP_SUMMARY"
-          done
-
-          if [ ${#failed[@]} -gt 0 ]; then
-            echo "::error::Not synced: ${failed[*]}. Fix by hand."
-            exit 1
-          fi
+          python3 -I scripts/fork/sync-upstream.py --repo "$REPO" --upstream-repo yetanotherbrowser/yab \
+            --upstream-url "$UPSTREAM_URL" --branch "$UPSTREAM_BRANCH" --merge-into canary
 
   release:
     name: Release canary if it has news

@@ -43,6 +43,16 @@ that touch more than Markdown, `docs/` or `.github/`
 `python3 -I scripts/fork/test_release_plan.py`). It also reruns a release's
 failed feed deploy, up to three attempts.
 
+When the sync can't push (the merge into `canary` conflicts, or upstream's new
+commits change `.github/workflows/` or `.github/actions/`), it opens a pull
+request from `yetanotherbrowser:main` into that branch, labeled
+`upstream-sync`; it does the same for `main` when GitHub refuses the
+fast-forward. An automated reviewer resolves it, checks the CI changes, and
+lands it: `canary` by merge commit, `main` by fast-forward. Never squash or
+merge such a pull request by hand; the label `sync-hold` pauses it. The logic
+is `scripts/fork/sync-upstream.py`, tested by
+`python3 -I scripts/fork/test_sync_upstream.py`.
+
 ## Build and test
 
 - `./build.sh` builds Yab Dev, ad hoc signed, with no update feed, no
