@@ -25,8 +25,8 @@ RELABELS=(
   "v0.58.0-r2-webkit v0.57.0-r2-webkit c8444344608e3c74d09e3c538be48da6fdefa4fe 202612050201"
   "v0.59.0-r1-webkit v0.57.0-r3-webkit c8444344608e3c74d09e3c538be48da6fdefa4fe 202612051102"
 )
-# Keeps its tag; its notes name v0.59.0-r1 as the release before it.
-NOTES_ONLY="v0.57.0-r1-webkit e070005831ae923c15f3a582459a7d1b628f8b89 202612060108"
+# Keeps its tag; its notes name v0.59.0-r1 as the release before it. The last field is its release ID.
+NOTES_ONLY="v0.57.0-r1-webkit e070005831ae923c15f3a582459a7d1b628f8b89 202612060108 470858511"
 LATEST=v0.57.0-r1-webkit
 
 bodies="$(mktemp -d)"
@@ -157,28 +157,37 @@ state_of() {
   fi
   if [ "$old_ref" = "commit $sha" ] && [ -z "$new_ref" ]; then
     release_of "$old"
-    [ -n "$REL" ] && [ "$(build_of "$REL")" = "$build" ] && [ "$(jq -r .name <<<"$REL")" = "$(title_of "$old")" ] \
-      && STATE=before
+    if [ -n "$REL" ] && [ "$(build_of "$REL")" = "$build" ] && [ "$(jq -r .name <<<"$REL")" = "$(title_of "$old")" ]; then
+      STATE=before
+    else
+      problem "$old: no release of build $build titled $(title_of "$old")"
+    fi
   elif [ -z "$old_ref" ] && [ "$new_ref" = "commit $sha" ]; then
     release_of "$new"
-    [ -n "$REL" ] && [ "$(jq -r .name <<<"$REL")" = "$(title_of "$new")" ] && body_is "$REL" "$new" \
-      && STATE=after
+    if [ -n "$REL" ] && [ "$(jq -r .name <<<"$REL")" = "$(title_of "$new")" ] && body_is "$REL" "$new"; then
+      STATE=after
+    else
+      problem "$new: its release isn't titled $(title_of "$new") with the planned notes"
+    fi
   fi
 }
 
 notes_state() {
-  local tag sha build
-  read -r tag sha build <<<"$NOTES_ONLY"
+  local tag sha build id
+  read -r tag sha build id <<<"$NOTES_ONLY"
   release_of "$tag"
   ref_of "$tag"
-  if [ -z "$REL" ] || [ "$REF" != "commit $sha" ] || [ "$(build_of "$REL")" != "$build" ]; then
-    STATE="partial $tag isn't the release of build $build at $sha"
+  if [ -z "$REL" ] || [ "$REF" != "commit $sha" ] || [ "$(build_of "$REL")" != "$build" ] \
+     || [ "$(jq -r .id <<<"$REL")" != "$id" ]; then
+    STATE="partial $tag isn't release $id of build $build at $sha"
+    problem "$STATE"
   elif jq -r .body <<<"$REL" | grep -q 'unchanged since Pane 0\.59\.0-r1\.'; then
     STATE=before
   elif body_is "$REL" "$tag"; then
     STATE=after
   else
     STATE="partial $tag's notes are neither the old text nor the new"
+    problem "$STATE"
   fi
 }
 
@@ -272,11 +281,12 @@ for line in "${RELABELS[@]}"; do
   [ "$mode" = apply ] || { echo "--- notes for $new"; cat "$bodies/$new.md"; }
   relabel_one "$old" "$new" "$sha"
 done
-read -r tag _ _ <<<"$NOTES_ONLY"
+read -r tag _ _ notes_id <<<"$NOTES_ONLY"
+[ "$fail" = 0 ] || exit 1
 [ "$mode" = apply ] || { echo "--- notes for $tag"; cat "$bodies/$tag.md"; }
 release_of "$tag"
 [ "$mode" != apply ] || printf '%s\n' "$REL" > "$backup/$tag.json"
-run gh api -X PATCH "repos/$repo/releases/$(jq -r .id <<<"$REL")" -F "body=@$bodies/$tag.md" --silent
+run gh api -X PATCH "repos/$repo/releases/$notes_id" -F "body=@$bodies/$tag.md" --silent
 
 if [ "$mode" = dry-run ]; then
   echo "relabel: dry run, nothing changed; run with apply to make these calls"
