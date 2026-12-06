@@ -30,6 +30,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      issues: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v6
         with:
@@ -38,6 +40,7 @@ jobs:
           token: ${{ secrets.SYNC_TOKEN || github.token }}
 
       - name: Merge and push
+        id: merge
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -67,7 +70,12 @@ jobs:
             fi
             if ! git -c core.hooksPath=/dev/null merge --no-edit \
                 -m "Merge upstream $UPSTREAM_BRANCH into $branch" "upstream/$UPSTREAM_BRANCH"; then
-              git diff --name-only --diff-filter=U | sed "s/^/::error::$branch conflict: /"
+              conflicts="$(git diff --name-only --diff-filter=U)"
+              sed "s/^/::error::$branch conflict: /" <<<"$conflicts"
+              # Read by the next step, which opens a pull request for the first conflicted branch.
+              if ! grep -q '^conflicted_branch=' "$GITHUB_OUTPUT"; then
+                { echo "conflicted_branch=$branch"; echo "conflicts<<CONFLICTS_EOF"; echo "$conflicts"; echo "CONFLICTS_EOF"; } >> "$GITHUB_OUTPUT"
+              fi
               git merge --abort
               failed+=("$branch")
               continue
@@ -80,6 +88,41 @@ jobs:
             echo "::error::Not synced: ${failed[*]}. Fix by hand."
             exit 1
           fi
+
+      # A merge that conflicts becomes a pull request from sync/upstream-<sha> (upstream's commit) into the branch,
+      # labeled sync-conflict, one at a time. Resolve it by merging the branch into it, and merge it with a
+      # merge commit: a squash drops upstream as a parent and the next sync conflicts again.
+      - name: Open a pull request for the conflicts
+        if: ${{ failure() && steps.merge.outputs.conflicted_branch != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ steps.merge.outputs.conflicted_branch }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          LABEL: sync-conflict
+        run: |
+          set -euo pipefail
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
+          open="$(gh api "repos/$REPO/pulls?state=open&base=$BRANCH&per_page=100" \
+            --jq "[.[] | select(any(.labels[]; .name == \"$LABEL\")) | .html_url][0] // \"\"")"
+          if [ -n "$open" ]; then say "$BRANCH: conflicts already open in $open"; exit 0; fi
+
+          upstream_sha="$(git rev-parse "upstream/$UPSTREAM_BRANCH")"
+          version="$(git show "$upstream_sha:VERSION" 2>/dev/null || echo "${upstream_sha:0:12}")"
+          work="sync/upstream-${upstream_sha:0:12}"
+          git push -f origin "$upstream_sha:refs/heads/$work"
+          gh api "repos/$REPO/labels" -f name="$LABEL" -f color=d93f0b \
+            -f description="Upstream merge that needs its conflicts resolved" >/dev/null 2>&1 || true
+          body="$(printf '%s\n' \
+            "Upstream $UPSTREAM_BRANCH (\`${upstream_sha:0:12}\`, $version) conflicts with \`$BRANCH\`." \
+            "" "Conflicted files:" "" "$(sed 's/.*/- `&`/' <<<"$CONFLICTS")" "" \
+            "Resolve by merging \`$BRANCH\` into \`$work\`, then merge this pull request with **Create a merge commit**, never squash: a squash drops upstream as a parent and the next sync conflicts again." \
+            "" "Found by $RUN_URL")"
+          number="$(gh api "repos/$REPO/pulls" -f title="chore(upstream): Merge upstream $version into $BRANCH" \
+            -f head="$work" -f base="$BRANCH" -f body="$body" --jq .number)"
+          gh api "repos/$REPO/issues/$number/labels" -f "labels[]=$LABEL" >/dev/null
+          say "$BRANCH: opened #$number for the conflicts"
 
   release:
     name: Release canary if it has news

@@ -42,6 +42,10 @@ that touch more than Markdown, `docs/` or `.github/`
 (`scripts/fork/release-plan.py`, tested by
 `python3 -I scripts/fork/test_release_plan.py`). It also reruns a release's
 failed feed deploy, up to three attempts.
+When merging upstream into `canary` conflicts, the sync opens a pull request
+from `sync/upstream-<upstream sha>` into `canary`, labeled `sync-conflict`,
+and opens no other until it closes. Resolve it by merging `canary` into that
+branch, and merge it with a merge commit, never a squash.
 
 ## Build and test
 
