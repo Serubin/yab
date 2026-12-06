@@ -2,7 +2,7 @@
 """Pane's What's New: release notes for one canary release, and the hosted page that keeps them all.
 
 usage: python3 -I scripts/fork/whats-new.py notes --version V --upstream U --head SHA --repo OWNER/NAME --site URL --date YYYY-MM-DD --out DIR [--build BUILD] [--prev-tag TAG|auto] [--feed URL|PATH] [--prs FILE]
-       python3 -I scripts/fork/whats-new.py page --entry FILE --site URL --out DIR [--live FILE] [--seed FILE]
+       python3 -I scripts/fork/whats-new.py page --entry FILE --site URL --out DIR [--live FILE] [--seed FILE] [--relabel FILE]
        python3 -I scripts/fork/whats-new.py backfill --head REF --repo OWNER/NAME --site URL --out DIR [--live FILE] [--feed URL|PATH]
 """
 import argparse
@@ -44,6 +44,7 @@ MERGE_TITLE = re.compile(r"Merge (upstream|branch|remote-tracking|pull request)"
 # Conventional Commit types that are fork infrastructure, not something a person using Pane sees.
 QUIET_TYPE = re.compile(r"(chore|ci|build|docs|test|style|refactor)(\([^)]*\))?!?:")
 BUILD = re.compile(r"\d{12}")
+HEAD = re.compile(r"[0-9a-f]{7}")
 # The last line of a release's notes, which the release step writes itself.
 BUILD_LINE = re.compile(r"^Upstream Yab [\w.]+, build (\d{12})\. Built from ", re.M)
 # Entries shown open; older ones fold into a <details> so dozens still scroll on a phone.
@@ -655,6 +656,30 @@ def load_seed(path):
         return []
 
 
+def load_relabel(path):
+    """(retired (version key, head) pairs, entries) of a relabel file; empty when absent or bad, so a deploy never fails on it."""
+    if not path or not Path(path).exists():
+        return set(), []
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        check(isinstance(data, dict) and isinstance(data.get("retired"), list)
+              and isinstance(data.get("entries"), list), "relabel file shape")
+        retired = set()
+        for item in data["retired"]:
+            check(isinstance(item, dict) and isinstance(item.get("version"), str) and version_key(item["version"])
+                  and isinstance(item.get("head"), str) and HEAD.fullmatch(item["head"]), "retired item")
+            retired.add((version_key(item["version"]), item["head"]))
+        return retired, [validate(e) for e in data["entries"]]
+    except (NotesError, OSError, ValueError) as error:
+        warn(f"skipping the relabel file {path}: {error}")
+        return set(), []
+
+
+def without(entries, retired):
+    return [e for e in entries if (version_key(e["version"]), e["head"]) not in retired]
+
+
 def write_page(entries, site, repo, out):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
@@ -666,7 +691,8 @@ def page(opts):
     with open(opts.entry, encoding="utf-8") as f:
         release = validate(json.load(f))
     live = load_entries(opts.live) if opts.live else []
-    entries = merge([release], live, load_seed(opts.seed))
+    retired, relabeled = load_relabel(opts.relabel)
+    entries = merge([release], relabeled, without(live, retired), without(load_seed(opts.seed), retired))
     write_page(entries, opts.site, release["repo"], opts.out)
     print(f"whats-new: page lists {len(entries)} releases", file=sys.stderr)
 
@@ -702,6 +728,7 @@ def main():
         p.add_argument(f"--{flag}", required=True)
     p.add_argument("--live")
     p.add_argument("--seed")
+    p.add_argument("--relabel")
     b = commands.add_parser("backfill")
     for flag in ("head", "repo", "site", "out"):
         b.add_argument(f"--{flag}", required=True)

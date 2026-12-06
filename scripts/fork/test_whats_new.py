@@ -757,6 +757,70 @@ class Page(unittest.TestCase):
         self.assertNotIn("warning", result.stderr)
         self.assertEqual(self.listed(), ["0.52.0-r3"])
 
+    def relabeled(self, retired, entries=(), live=None, seed=None, release=None):
+        args = ["page", "--entry", self.write("entry.json", release or entry(version="0.52.0-r9", head="9" * 40)),
+                "--site", SITE, "--out", str(self.dir / "out"),
+                "--relabel", self.write("relabel.json", {"retired": retired, "entries": list(entries)})]
+        if live is not None:
+            args += ["--live", self.write("live.json", live)]
+        if seed is not None:
+            args += ["--seed", self.write("seed.json", seed)]
+        return cli(*args)
+
+    def test_a_retired_version_and_head_is_dropped_from_live_and_from_the_seed(self):
+        stale = entry(version="0.58.0-r1", head="3c83496" + "0" * 33)
+        keep = entry(version="0.52.0-r2", head="2" * 40)
+        result = self.relabeled([{"version": "0.58.0-r1", "head": "3c83496"}], live=[stale, keep], seed=[stale])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.listed(), ["0.52.0-r9", "0.52.0-r2"])
+
+    def test_a_retired_version_at_another_head_is_kept(self):
+        later = entry(version="0.58.0-r1", head="b" * 40)
+        result = self.relabeled([{"version": "0.58.0-r1", "head": "3c83496"}], live=[later], seed=[later])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.listed(), ["0.58.0-r1", "0.52.0-r9"])
+
+    def test_a_relabel_entry_beats_a_live_entry_of_the_same_version(self):
+        old = entry(version="0.57.0-r1", head="e070005" + "0" * 33, prev_tag="v0.59.0-r1-webkit")
+        new = dict(old, prev_tag="v0.57.0-r3-webkit")
+        result = self.relabeled([{"version": "0.57.0-r1", "head": "e070005"}], [new], live=[old])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        kept = {e["version"]: e for e in json.loads((self.dir / "out" / "entries.json").read_text())}
+        self.assertEqual(kept["0.57.0-r1"]["prev_tag"], "v0.57.0-r3-webkit")
+
+    def test_the_release_entry_is_kept_even_when_it_is_retired(self):
+        result = self.relabeled([{"version": "0.52.0-r9", "head": "9" * 7}])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.listed(), ["0.52.0-r9"])
+
+    def test_a_bad_relabel_file_warns_and_the_page_still_builds(self):
+        good = entry(version="0.52.0-r4")
+        live = [entry(version="0.52.0-r3")]
+        item = {"version": "0.52.0-r3", "head": "a" * 7}
+        for relabel in ({"not": "a list"}, {"retired": [{"version": "oops", "head": "a" * 7}], "entries": []},
+                        {"retired": [{"version": "0.52.0-r3", "head": "xyz"}], "entries": []},
+                        {"retired": [item], "entries": [{"version": "0.52.0-r1"}]}, [], "{"):
+            args = ["page", "--entry", self.write("entry.json", good), "--site", SITE, "--out", str(self.dir / "out"),
+                    "--live", self.write("live.json", live), "--relabel", self.write("relabel.json", relabel)]
+            result = cli(*args)
+            self.assertEqual(result.returncode, 0, (relabel, result.stderr))
+            self.assertIn("::warning::whats-new: skipping the relabel file", result.stderr)
+            self.assertEqual(self.listed(), ["0.52.0-r4", "0.52.0-r3"])
+
+    def test_a_missing_relabel_file_is_fine_and_silent(self):
+        result = cli("page", "--entry", self.write("entry.json", entry()), "--site", SITE, "--out", str(self.dir / "out"),
+                     "--relabel", str(self.dir / "no-such.json"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("warning", result.stderr)
+
+    def test_the_committed_relabel_file_loads_and_retires_what_it_replaces(self):
+        retired, entries = wn.load_relabel(str(HERE / "whats-new-relabel.json"))
+        self.assertEqual(len(retired), 4)
+        self.assertEqual(sorted(e["version"] for e in entries),
+                         ["0.47.19-r1", "0.57.0-r1", "0.57.0-r2", "0.57.0-r3"])
+        self.assertEqual({e["version"] for e in entries if (wn.version_key(e["version"]), e["head"]) in retired},
+                         {"0.57.0-r1"})
+
     def test_the_page_stands_on_its_own(self):
         text = wn.render_page([entry(), entry(version="0.52.0-r2", prev_tag=None)], SITE, "Serubin/yab")
         tags = Tags(text)
