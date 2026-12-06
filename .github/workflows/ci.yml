@@ -56,7 +56,10 @@ jobs:
           if [ "${{ github.event_name }}" = pull_request ]; then
             echo "ref=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
           else
-            echo "ref=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+            before="${{ github.event.before }}"
+            # A new branch has no previous commit.
+            if [ "$before" = 0000000000000000000000000000000000000000 ]; then before=origin/canary; fi
+            echo "ref=$before" >> "$GITHUB_OUTPUT"
           fi
       # Lines the branch adds in Sources/ keep to the design system.
       - name: Design check
@@ -82,7 +85,10 @@ jobs:
           if [ "${{ github.event_name }}" = pull_request ]; then
             echo "ref=${{ github.event.pull_request.base.sha }}" >> "$GITHUB_OUTPUT"
           else
-            echo "ref=${{ github.event.before }}" >> "$GITHUB_OUTPUT"
+            before="${{ github.event.before }}"
+            # A new branch has no previous commit.
+            if [ "$before" = 0000000000000000000000000000000000000000 ]; then before=origin/canary; fi
+            echo "ref=$before" >> "$GITHUB_OUTPUT"
           fi
       # Every changed Swift file parses (scripts/swift-parse-check, as the
       # pre-commit hook does for staged files).
