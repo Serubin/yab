@@ -232,6 +232,9 @@ final class Agents: ObservableObject {
         var lastSent = ""
         /// Its plan turned it away for its limits.
         var limitHit = false
+        /// Its CLI said its sign-in is gone mid-turn (Codex's "Your access
+        /// token could not be refreshed"): the turn may start over elsewhere.
+        var signInLost = false
         /// Models turned away on this task, not to be tried again; the one
         /// Codex was last started on, its config's when the task named
         /// none; and how often this task started over on another.
@@ -1061,6 +1064,7 @@ final class Agents: ObservableObject {
             session.ended = nil
             // A new turn tries every account again: the ones still out say so.
             session.spent = []
+            session.signInLost = false
             session.resent = 0
             session.modelRetries = 0
             session.unshown = []
@@ -1702,6 +1706,14 @@ final class Agents: ObservableObject {
         Task { await launch(session) }
     }
 
+    /// Codex said its sign-in is gone: the account is out until signed in
+    /// again (PlanAccounts.lost), and the turn may start over elsewhere.
+    private func lostSignIn(_ session: Session, _ error: String) {
+        guard PlanAccounts.signedOutWords(error) else { return }
+        PlanAccounts.shared.lostSignIn(session.account, cli: session.cli)
+        session.signInLost = true
+    }
+
     /// Every account of its plan out of room partway through a chat: the
     /// chat says so, and when it is back. It stays on its plan; another
     /// plan is yours to choose, in a new chat.
@@ -1732,6 +1744,7 @@ final class Agents: ObservableObject {
         session.account = nil
         session.spent = []
         session.limitHit = false
+        session.signInLost = false
         session.broke = false
         // Its permit is its plan's: the new plan's own, under your consent.
         session.providerPermit = ProviderConsent.shared.permit(other)
@@ -2343,6 +2356,8 @@ final class Agents: ObservableObject {
         if session.agent == .codex, session.limitHit, carryOn(session) { return }
         if session.agent == .codex, session.limitHit, startsOver(session) { takeOver(session); return }
         if session.agent == .codex, session.limitHit { ranOutHere(session) }
+        // Its sign-in gone: a turn nothing happened in yet goes to another plan.
+        if session.agent == .codex, session.signInLost, startsOver(session) { session.signInLost = false; takeOver(session); return }
         if code != 0 || session.broke || (session.agent == .claude && !session.receivedResult) {
             session.broke = false
             let said = session.stderr.split(separator: "\n").last.map(String.init) ?? ""
@@ -3691,6 +3706,7 @@ final class Agents: ObservableObject {
             let error = (event["error"] as? [String: Any])?["message"] as? String ?? event["message"] as? String
             if let error { session.result = error }
             if let error, PlanAccounts.limitWords(error) { session.limitHit = true }
+            if let error { lostSignIn(session, error) }
             session.broke = true
         default:
             break
@@ -3768,6 +3784,7 @@ final class Agents: ObservableObject {
             case .failed(let error, let fatal):
                 if !session.remembering { session.result = error }
                 if PlanAccounts.limitWords(error) { session.limitHit = true }
+                lostSignIn(session, error)
                 session.broke = true
                 if fatal { turnOver(session, failed: true) }
             case .turnEnded(let status, let error):
@@ -3775,6 +3792,7 @@ final class Agents: ObservableObject {
                 if session.permission?.request.hasPrefix("codex:") == true { session.permission = nil }
                 if let error, !session.remembering { session.result = error }
                 if let error, PlanAccounts.limitWords(error) { session.limitHit = true }
+                if let error { lostSignIn(session, error) }
                 turnOver(session, failed: status == "failed" || session.broke)
             case .rateLimits(let limits):
                 PlanAccounts.shared.heard(codex: limits, on: session.account)

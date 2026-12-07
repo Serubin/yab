@@ -133,4 +133,15 @@ struct PlanTakeoverTests {
         #expect(!PlanAccounts.signedOutWords("You've hit your weekly limit"))
         #expect(!PlanAccounts.signedOutWords("Done: the rent is filed."))
     }
+
+    // 2026-12-03: the 10:00 routine failed on ChatGPT with Codex's words.
+    @Test func codexsGoneTokenReadsAsSignedOut() {
+        #expect(PlanAccounts.signedOutWords("Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again."))
+    }
+
+    // 2026-12-03: a Gemini research task held 35 tabs at once.
+    @Test func openRemindsToCloseOnlyPastAFewTabs() {
+        #expect(Mcp.heldWords(Mcp.heldEnough).isEmpty)
+        #expect(Mcp.heldWords(Mcp.heldEnough + 1).contains("Close each one"))
+    }
 }

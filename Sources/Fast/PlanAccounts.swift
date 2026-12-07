@@ -976,7 +976,10 @@ final class PlanAccounts: ObservableObject {
         current.email = who.email ?? account.email
         current.plan = settled(account.id, token: who.plan) ?? account.plan
         put(current)
-        if who.signedIn { signedOut.remove(account.id); lost.remove(account.id) } else { signedOut.insert(account.id); lost.insert(account.id) }
+        // Codex's `login status` reads its auth.json, which outlives a
+        // revoked token: only a sign-in takes a lost Codex account back.
+        if who.signedIn, account.cli == "codex", lost.contains(account.id) {
+        } else if who.signedIn { signedOut.remove(account.id); lost.remove(account.id) } else { signedOut.insert(account.id); lost.insert(account.id) }
         save()
     }
 

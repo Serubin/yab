@@ -316,6 +316,10 @@ final class ChromiumProcess {
         }
     }
     func keepDownload(_ download: ChromiumDownload) { downloads[download.remoteID] = download }
+    func forgetDownload(_ download: ChromiumDownload) {
+        if downloads[download.remoteID] === download { downloads[download.remoteID] = nil }
+    }
+
     private func receive(_ event: YabCoreEvent, from source: YabCoreClient, generation sourceGeneration: UUID) {
         guard isCurrent(source, generation: sourceGeneration) else { return }
         if ChromiumDRMExtensionSession.receive(event, from: client) { return }

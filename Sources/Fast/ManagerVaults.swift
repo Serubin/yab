@@ -171,6 +171,15 @@ enum ManagerVaults {
         }
         Task { @MainActor in
             defer { if guarded, fillIntents[tab.id] == intent { fillIntents[tab.id] = nil } }
+            var pickedName: UUID?
+            if guarded, caret, frame == nil, let document, let field, let page {
+                let arguments = [intent.uuidString, document, field]
+                guard let data = try? JSONEncoder().encode(arguments),
+                      let literal = String(data: data, encoding: .utf8),
+                      let isName = try? await page.run("window.__yabForms.prepareName(...\(literal))", in: .yab) as? Bool
+                else { done(.gone); return }
+                if isName { pickedName = intent }
+            }
             guard current(), let secret = try? await selected.secret(login) else { done(.gone); return }
             // The manager may take a while (Touch ID, an app's approval):
             // the caret has to be where the login was matched still, the
@@ -183,7 +192,7 @@ enum ManagerVaults {
                 PasswordSaveDecision.remember(host: host, user: secret.user.isEmpty ? login.user : secret.user, password: secret.password)
             }
             tab.fill(user: secret.user.isEmpty ? login.user : secret.user, password: secret.password, agent: agent,
-                     caret: caret, proven: secret.proven) { done($0) }
+                     caret: caret, proven: secret.proven, pickedName: pickedName) { done($0) }
         }
     }
 }

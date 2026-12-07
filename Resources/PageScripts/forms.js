@@ -185,6 +185,13 @@
   var autoDocument = String(performance.timeOrigin) + ':' + Math.random().toString(36).slice(2);
   var autoFields = new WeakMap(), nextAutoField = 0;
   var lastCode = null;
+  var pickedName = null;
+  function invalidatePickedName(event) {
+    if (!pickedName) return;
+    if (event.type === 'input' || event.composedPath()[0] !== pickedName.box) pickedName = null;
+  }
+  document.addEventListener('focusin', invalidatePickedName, true);
+  document.addEventListener('input', invalidatePickedName, true);
   function fieldIdentity(box, both) {
     var anchor = both ? both.pass : box;
     if (!anchor) return '';
@@ -493,6 +500,27 @@
     unsaved: unsaved,
     kept: kept,
     restore: restore,
+    prepareName: function (token, expectedDocument, expectedField) {
+      pickedName = null;
+      var el = inside(document.activeElement);
+      if (!el || autoDocument !== expectedDocument) return null;
+      var both = pair();
+      if (both) return (el === both.pass || el === both.user) && fieldIdentity(el, both) === expectedField ? false : null;
+      if (lone(el) !== el || fieldIdentity(el, null) !== expectedField) return null;
+      pickedName = { box: el, value: el.value, token: token };
+      return true;
+    },
+    fillPickedName: function (token, user) {
+      var picked = pickedName;
+      if (!picked || picked.token !== token) return false;
+      pickedName = null;
+      var el = picked.box, active = inside(document.activeElement);
+      if (!el.isConnected || el.disabled || el.readOnly || !seen(el) || el.value !== picked.value ||
+          (active !== el && active !== document.body && active !== document.documentElement) ||
+          pair() || lone(el) !== el) return false;
+      put(el, user);
+      return el.value === user;
+    },
     isCodeField: function (el) { return !!codeRow(el); },
     codeFill: function (expectedDocument, expectedField, code, fill, source) {
       if (autoDocument !== expectedDocument || !lastCode || !lastCode.isConnected) return false;

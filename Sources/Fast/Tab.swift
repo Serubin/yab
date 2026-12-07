@@ -2954,7 +2954,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// for Yab's own list, which listed that frame's site. Everyone else,
     /// an agent, a place, a manager, fills the page itself.
     func fill(user: String, password: String, agent: Bool = false, automatic: Bool = false, caret: Bool = false,
-              proven: Bool = false, done: ((Filled) -> Void)? = nil) {
+              proven: Bool = false, pickedName: UUID? = nil, done: ((Filled) -> Void)? = nil) {
         guard builtPage != nil else { done?(.gone); return }
         let frame = caret ? fieldFrame : nil
         let target = frame.flatMap { Tab.url(of: $0.origin) } ?? address
@@ -2988,6 +2988,14 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                       let responder = window.firstResponder as? NSView,
                       responder === web || responder.isDescendant(of: web)
                 else { done?(.gone); return }
+            }
+            if let pickedName {
+                guard let data = try? JSONEncoder().encode([pickedName.uuidString, user]),
+                      let literal = String(data: data, encoding: .utf8) else { done?(.gone); return }
+                web.runInYab("window.__yabForms?.fillPickedName(...\(literal))") { result in
+                    done?((result as? Bool) == true ? .filled : .gone)
+                }
+                return
             }
             let script = Tab.fillScript(user: user, password: password, automaticDocument: document, automaticField: identity)
             guard let frame = self.fieldFrame, caret else {

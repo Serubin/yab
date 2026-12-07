@@ -575,7 +575,7 @@ final class Hoard: ObservableObject {
         // response supply its filename when none was ever received.
         let retryName = browser?.downloadNames[fetch.id] ?? browser?.downloadFiles[fetch.id]?.lastPathComponent
         guard data != nil || request != nil,
-              let download, download.sourceView != nil || browser?.active?.builtPage != nil,
+              let download, download.sourceView != nil || browser?.active?.builtPage != nil || (download is ChromiumDownload && data == ChromiumDownload.resumeMark),
               let i = fetches.firstIndex(where: { $0.id == fetch.id }) else { return }
         fetches[i].failed = false
         fetches[i].paused = false

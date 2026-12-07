@@ -7508,7 +7508,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         history.keep(bookmarks: bookmarks.roots, revision: bookmarks.revision)
         let saved = savedPageRows(matching: typed).filter { !already.contains($0.key) }
         let savedKeys = Set(saved.map(\.key))
-        let found = saved + history.suggestions(for: typed, limit: 5).filter { !savedKeys.contains($0.key) }
+        let found = saved + history.fieldSuggestions(for: typed, limit: 5).filter { !savedKeys.contains($0.key) }
         let guessed = Address.url(from: typed)
         let address = guessed != nil && !Address.isBareName(typed)
         let quick = address ? [] : QuickActions.shared.matches(text)
@@ -7988,7 +7988,8 @@ final class Browser: NSObject, ObservableObject, Relaying {
     private func openPageMatches(matching typed: String) -> (rows: [Suggestion], named: Bool) {
         let needle = typed.trimmingCharacters(in: .whitespaces).lowercased()
         guard !needle.isEmpty else { return ([], false) }
-        let windows = BrowserWindows.shared.browsers
+        let privately = privateBrowsing
+        let windows = privately ? [] : BrowserWindows.shared.browsers
         var seen = Set<Tab.ID>()
         // A kept tab or a pin is in every window of its space: this
         // window's own tab for it, not another window's (KeptEverywhere.swift).
@@ -8001,7 +8002,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             // Mail's row and the shared pins' aside, as ⌃Tab leaves them (a
             // shared pin is in the row on screen already). Split View's
             // field takes only what can go beside the page here.
-            guard owner.prefs.usesSpaces, asked != .split else { continue }
+            guard !privately, owner.prefs.usesSpaces, asked != .split else { continue }
             for space in owner.spaces where space.id != owner.spaceID {
                 for tab in owner.parked[space.id]?.tabs ?? [] where !tab.bench && tab.guest == nil && seen.insert(tab.id).inserted
                     && (!owner.listed(tab) || keys.insert(KeptEverywhere.key(tab)).inserted) {
@@ -8011,7 +8012,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         }
         var named = false
         let rows = pool
-            .filter { owner, tab, _ in (owner !== self || tab.id != activeID) && !tab.isBlank && !tab.shy && !Agents.shared.sealed(tab) }
+            .filter { owner, tab, _ in (owner !== self || tab.id != activeID) && !tab.isBlank && tab.shy == privately && !Agents.shared.sealed(tab) }
             // Split View's field: only the ones that can go beside the page.
             .filter { _, tab, _ in asked != .split || splitTakes(tab) }
             .filter { _, tab, _ in
@@ -8083,6 +8084,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// same question but must not share an answer: a list that appears under a
     /// resting cursor would otherwise rewrite the field before you had moved.
     func take(_ offer: Suggestion, _ way: Way = .here, copyingTab: Bool = false) {
+        var offer = offer
+        // A cached or favorite row can still carry a regular tab's id.
+        // Open its URL in the private session instead of activating that tab.
+        if privateBrowsing, let id = offer.tab, tab(id: id)?.shy != true, offer.url != nil {
+            offer.tab = nil
+            offer.space = nil
+        }
         let previousInput = fieldNavigationInput
         fieldNavigationInput = offer.kind == .address ? typed : previousInput
         defer { fieldNavigationInput = previousInput }
