@@ -18,7 +18,8 @@ Pull requests go inside the fork (`--repo Serubin/yab --base canary`), never
 against upstream. The build, test, proof, design-system, command-field and
 settings rules still apply. `canary` is the fork; `main` is an exact mirror
 of upstream's `main` that the sync fast-forwards. Never commit to `main` or
-target it with a PR.
+open a pull request into it yourself; the only pull requests into `main` are
+the sync's own `upstream-sync` ones, described below.
 
 The fork ships as Pane. Releases (`.github/workflows/release.yml`) build
 WebKit only (`RELEASED` in `scripts/fork/release-plan.py`); Chromium's
@@ -44,6 +45,22 @@ that touch more than Markdown, `docs/` or `.github/`
 (`scripts/fork/release-plan.py`, tested by
 `python3 -I scripts/fork/test_release_plan.py`). It also reruns a release's
 failed feed deploy, up to three attempts.
+
+When the sync can't push (the merge into `canary` conflicts, or upstream's new
+commits change `.github/workflows/` or `.github/actions/`), it opens a pull
+request from `yetanotherbrowser:main` into that branch, labeled
+`upstream-sync`; it does the same for `main` when GitHub refuses the
+fast-forward. The sync starts the sync routine by calling the routine's fire
+URL, once for each sync pull request and head commit: a hidden marker in the
+pull request's body records the commit it fired for, written only after the
+call succeeds. A failed call fails the run, and the next hourly run tries
+again. The call runs in its own job, with no repository code, under the `sync`
+environment, which holds the `ROUTINE_FIRE_TOKEN` secret and the `ROUTINE_ID`
+variable. The sync routine resolves the pull request, checks the CI changes,
+and lands it: `canary` by merge commit, `main` by fast-forward. Never squash
+or merge such a pull request by hand; the label `sync-hold` pauses it. The
+logic is `scripts/fork/sync-upstream.py`, tested by
+`python3 -I scripts/fork/test_sync_upstream.py`.
 
 ## Build and test
 
