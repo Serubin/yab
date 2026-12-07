@@ -1,4 +1,4 @@
-# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and a pull request from upstream's own branch takes what the token can't push.
+# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and a pull request from upstream's own branch takes what the token can't push, with one call to the routine's fire URL per such pull request and head commit.
 # Half an hour later, a release of canary's released flavors (WebKit only today) whose newest release predates canary's VERSION or lacks the fork's changes since their last one.
 
 name: Sync upstream
@@ -29,20 +29,88 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    outputs:
+      fire: ${{ steps.sync.outputs.fire }}
+      fire_body: ${{ steps.sync.outputs.fire_body }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
       - name: Sync upstream
+        id: sync
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          python3 -I scripts/fork/sync-upstream.py --repo "$REPO" --upstream-repo yetanotherbrowser/yab \
+          python3 -I scripts/fork/sync-upstream.py sync --repo "$REPO" --upstream-repo yetanotherbrowser/yab \
             --upstream-url "$UPSTREAM_URL" --branch "$UPSTREAM_BRANCH" --merge-into canary
+
+  # The only job with the routine's token: keep checkouts, actions and repository code out of it.
+  fire:
+    name: Fire the sync routine
+    needs: sync
+    # A sync that failed on one branch still fires for the other's pull request.
+    if: ${{ !cancelled() && needs.sync.outputs.fire != '' && needs.sync.outputs.fire != '[]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: sync
+    permissions: {}
+    steps:
+      - name: Call the routine's fire URL
+        env:
+          ROUTINE_ID: ${{ vars.ROUTINE_ID }}
+          ROUTINE_FIRE_TOKEN: ${{ secrets.ROUTINE_FIRE_TOKEN }}
+          FIRE_BODY: ${{ needs.sync.outputs.fire_body }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${ROUTINE_ID:-}" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::Set the sync environment's ROUTINE_ID variable to the routine's id."
+            exit 1
+          fi
+          if [[ ! "${ROUTINE_FIRE_TOKEN:-}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
+            echo "::error::Set the sync environment's ROUTINE_FIRE_TOKEN secret."
+            exit 1
+          fi
+          response="$RUNNER_TEMP/fire.json"
+          # The token goes in on stdin to stay out of argv. No retry: a second call starts a second session.
+          status="$(printf 'header = "Authorization: Bearer %s"\n' "$ROUTINE_FIRE_TOKEN" |
+            curl -sS --max-time 60 -K - -o "$response" -w '%{http_code}' -X POST \
+              -H 'anthropic-version: 2026-10-21' -H 'Content-Type: application/json' \
+              --data-binary "$FIRE_BODY" "https://api.anthropic.com/v1/claude_code/routines/$ROUTINE_ID/fire")" || true
+          case "$status" in
+            200) echo "sync routine: fired" | tee -a "$GITHUB_STEP_SUMMARY" ;;
+            429)
+              echo "::error::The routine's fire URL is rate limited (HTTP 429, 30 fires an hour); the next hourly run tries again."
+              exit 1 ;;
+            *)
+              echo "::error::The routine's fire URL answered HTTP ${status:-none}: $(tr -d '\r\n' 2>/dev/null < "$response" | head -c 2000)"
+              exit 1 ;;
+          esac
+
+  # Runs only after a successful call, so a failed one is tried again next hour.
+  mark:
+    name: Record what was fired
+    needs: [sync, fire]
+    if: ${{ !cancelled() && needs.fire.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Mark the pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          FIRED: ${{ needs.sync.outputs.fire }}
+        run: python3 -I scripts/fork/sync-upstream.py mark-fired --repo "$REPO" --fired "$FIRED"
 
   release:
     name: Release canary if it has news
