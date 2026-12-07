@@ -58,8 +58,10 @@ again. The call runs in its own job, with no repository code, under the `sync`
 environment, which holds the `ROUTINE_FIRE_TOKEN` secret and the `ROUTINE_ID`
 variable. The sync routine resolves the pull request, checks the CI changes,
 and lands it: `canary` by merge commit, `main` by fast-forward. Never squash
-or merge such a pull request by hand; the label `sync-hold` pauses it. The
-logic is `scripts/fork/sync-upstream.py`, tested by
+or merge such a pull request by hand; the label `sync-hold` pauses it. CI
+runs on `main` are cancelled as soon as they're requested
+(`.github/workflows/cancel-main-ci.yml`). The logic is
+`scripts/fork/sync-upstream.py`, tested by
 `python3 -I scripts/fork/test_sync_upstream.py`.
 
 ## Build and test

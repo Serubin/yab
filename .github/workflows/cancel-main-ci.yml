@@ -1,0 +1,41 @@
+# Cancels CI runs requested by a push to main, to save runners.
+# main mirrors upstream, so its CI is upstream's file and can't be changed there.
+
+name: Cancel CI on main
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [requested]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  cancel:
+    name: Cancel the run
+    # The event check spares pull requests from a fork's branch named main.
+    if: github.repository == 'Serubin/yab' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          if [[ ! $RUN_ID =~ ^[0-9]+$ ]]; then
+            echo "::error::The run id is not a number."
+            exit 1
+          fi
+          if out=$(gh api -X POST "repos/$REPO/actions/runs/$RUN_ID/cancel" 2>&1); then
+            echo "Cancelled run $RUN_ID."
+          elif [[ $out == *"(HTTP 409)"* ]]; then
+            echo "::notice::Run $RUN_ID already finished."
+          else
+            printf '%s\n' "$out"
+            exit 1
+          fi
