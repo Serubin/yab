@@ -182,6 +182,9 @@ struct NativeSetting {
             EnergySaver.current = choice
         },
         flag("experimental-switcher-strip", "Recent Tabs Over the Page (Ctrl-Tab row)", key: SwitcherStrip.key, default: false),
+        flag("experimental-window-titles", "Titles for Window Tools (Small: prefix, AutoRaise)", key: WindowTitles.key, default: false) { _ in
+            WindowTitles.changed()
+        },
         stored("switcher-reach", "Recent tabs come from every space or this space", ["type": "string", "enum": SwitchReach.allCases.map(\.rawValue)],
                read: { .string(SwitchReach.current.rawValue) }) { value in
             guard case .string(let raw) = value, SwitchReach(rawValue: raw) != nil else { throw NativeFailure("invalid_arguments", "Unknown reach") }

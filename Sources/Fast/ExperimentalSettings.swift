@@ -6,6 +6,7 @@ struct ExperimentalPage: View {
     @ObservedObject var model: SettingsModel
     @ObservedObject private var keys = APIKeys.shared
     @AppStorage(SwitcherStrip.key, store: Store.settings) private var switcherStrip = false
+    @AppStorage(WindowTitles.key, store: Store.settings) private var windowTitles = false
 
     var body: some View {
         PageHero(page: .experimental)
@@ -31,6 +32,14 @@ struct ExperimentalPage: View {
                     .controlSize(.small)
             }
             .settingsAnchor("experimental-switcher-strip")
+            SettingsRow("Titles for Window Tools", detail: "Every window has a title, and Small Windows start with \"Small:\", so tools such as AutoRaise and AltTab treat them as windows.") {
+                Toggle("Titles for Window Tools", isOn: $windowTitles)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .onChange(of: windowTitles) { WindowTitles.changed() }
+            }
+            .settingsAnchor("experimental-window-titles")
             SettingsRow("Actions in the Field", detail: "Suggest actions for requests typed in ⌘T, such as scheduling a meeting.") {
                 Toggle("Actions in the Field", isOn: $prefs.fieldRequests)
                     .labelsHidden()

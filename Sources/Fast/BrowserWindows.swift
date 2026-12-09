@@ -680,8 +680,13 @@ final class BrowserWindows: ObservableObject {
             // No tab in front: the field, in the space it opens into.
             title = entry.browser.prefs.usesSpaces ? entry.browser.space.name : "\(Brand.name)"
         }
-        if entry.window.title != title { entry.window.title = title }
+        let shown = WindowTitles.main(title)
+        if entry.window.title != shown { entry.window.title = shown }
         PageContinuity.advertise(entry.browser, in: entry.window)
+    }
+
+    func retitleAll() {
+        for id in entries.keys { retitle(id) }
     }
 
     private func title(for entry: Entry) -> String {
