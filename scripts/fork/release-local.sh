@@ -33,6 +33,8 @@ if [ -n "${YAB_XCODE:-}" ]; then
   export DEVELOPER_DIR="$YAB_XCODE/Contents/Developer"
 fi
 xcodebuild -version | sed -n 1p
+# dmgbuild 1.6.7 needs 3.10; macOS's own /usr/bin/python3 is older.
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || die "python3 on PATH is $(python3 --version); dmgbuild needs 3.10+"
 if [ -z "${YAB_SIGN_IDENTITY:-}" ]; then
   # By hash: a renewed certificate shares its name with the old one, which codesign calls ambiguous.
   hashes="$(security find-identity -v -p codesigning | awk '/"Developer ID Application: /{print $2}' | sort -u)"
@@ -110,7 +112,7 @@ dmgbuild==1.6.7 --hash=sha256:37ee5771c377beb3203d9164aae8046ffed8531c06edf9227f
 ds-store==1.3.3 --hash=sha256:b92a371efbf1b4ccce2a04d1ed13fceacc4736c81ba09cf5aefb74c088160a35
 mac-alias==2.2.3 --hash=sha256:7362b521d2132ef92f606a37abfed5fcd849ceb2f28b6f9743e014b02af92f0d
 REQ
-/usr/bin/python3 -m venv .build/dmgbuild
+python3 -m venv .build/dmgbuild
 .build/dmgbuild/bin/pip install --quiet --require-hashes --only-binary :all: --no-deps -r "$work/dmgbuild.txt"
 
 # Only what release.yml gives build.sh: any other YAB_* from this shell would change the build.
