@@ -69,6 +69,10 @@ final class LinkWindow: NSObject, NSWindowDelegate {
     /// Only ordinary windows remember a user's adjustment. Page-sized
     /// sign-in popups and automatic placement never replace this choice.
     nonisolated static let frameKey = "links.small.frame"
+    /// A link's window up before its page is made and sent there, an
+    /// experiment (Settings › Experimental).
+    nonisolated static var first: Bool { Store.settings.bool(forKey: firstKey) }
+    nonisolated static let firstKey = "experimental.smallWindowFirst"
     private let remembersFrame: Bool
     private var moving = false
     private var moveEnd: DispatchWorkItem?
@@ -188,14 +192,24 @@ final class LinkWindow: NSObject, NSWindowDelegate {
         let tab = home.map { Tab(configuration: Web.configuration(store: Spaces.store(for: $0))) } ?? browser.blankTab()
         browser.prepare(tab)
         browser.outside.append(tab)
+        let later = first && ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+        if later { tab.expect(url) } else { tab.go(to: url) }
+        let link = present(tab, for: browser, home: home, pageLater: later)
+        guard later else { return }
+        // The window's first frame off to the render server before the page's process and load.
+        link.window.displayIfNeeded()
+        CATransaction.flush()
+        // With no screen, the row took the page in, and may have closed this tab for its own.
+        guard !tab.gone else { return }
         tab.go(to: url)
-        present(tab, for: browser, home: home)
+        if !link.kept { link.holder.attach() }
     }
 
     /// A page already made and already outside the row, a sign-in window
     /// a small window's page opened, say, in a small window of its own,
     /// at the size the page asked for if it asked.
-    static func present(_ tab: Tab, for browser: Browser, size: NSSize? = nil, home: UUID? = nil) {
+    @discardableResult
+    static func present(_ tab: Tab, for browser: Browser, size: NSSize? = nil, home: UUID? = nil, pageLater: Bool = false) -> LinkWindow {
         listen()
         let remembersFrame = size == nil && tab.opener == nil && tab.scripted == nil && !tab.popup
         let screens = NSScreen.screens
@@ -214,12 +228,16 @@ final class LinkWindow: NSObject, NSWindowDelegate {
         let over = admission.over
         let frame = screen.map { place(size, on: $0, remembering: remembersFrame) }
         let link = LinkWindow(tab: tab, browser: browser, from: origin(), home: home, size: frame?.size,
-                              remembersFrame: remembersFrame, over: over)
+                              remembersFrame: remembersFrame, over: over, pageLater: pageLater)
         open.append(link)
-        guard let frame else { return link.settle() }
+        guard let frame else {
+            link.settle()
+            return link
+        }
         if #available(macOS 15.4, *) { Extensions.all.forEach { $0.follow(link) } }
         if over { link.joinFullScreenSpace() }
         link.appear(at: frame)
+        return link
     }
 
     /// The app in front as one comes up. A link clicked in Spotify has
@@ -256,7 +274,8 @@ final class LinkWindow: NSObject, NSWindowDelegate {
         }
     }
 
-    private init(tab: Tab, browser: Browser, from app: NSRunningApplication?, home: UUID?, size: NSSize?, remembersFrame: Bool, over: Bool) {
+    private init(tab: Tab, browser: Browser, from app: NSRunningApplication?, home: UUID?, size: NSSize?, remembersFrame: Bool, over: Bool,
+                 pageLater: Bool) {
         self.tab = tab
         self.browser = browser
         self.home = home
@@ -270,7 +289,7 @@ final class LinkWindow: NSObject, NSWindowDelegate {
         holder = PageHolder(tab: tab, size: NSSize(
             width: max(size.width - 2 * LinkRoom.inset, 1),
             height: max(size.height - LinkRoom.bar - LinkRoom.inset, 1)
-        ))
+        ), attached: !pageLater)
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         if over {
             let panel = FullScreenFrame(contentRect: NSRect(origin: .zero, size: size),
@@ -852,7 +871,7 @@ final class PageHolder: NSView {
         return NSRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: max(0, bounds.height - tall))
     }
 
-    init(tab: Tab, size: NSSize = NSSize(width: 900, height: 600)) {
+    init(tab: Tab, size: NSSize = NSSize(width: 900, height: 600), attached: Bool = true) {
         self.tab = tab
         super.init(frame: NSRect(origin: .zero, size: size))
         // This holder owns the viewport. SwiftUI can resize its AppKit view
@@ -862,12 +881,26 @@ final class PageHolder: NSView {
         layer?.cornerRadius = Radius.surface
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
-        let web = tab.page
-        web.frame = bounds
-        web.autoresizingMask = []
-        addSubview(web)
+        if attached {
+            let web = tab.page
+            web.frame = bounds
+            web.autoresizingMask = []
+            addSubview(web)
+        }
         pull.frame = bounds
         addSubview(pull)
+    }
+
+    /// The page laid in under its swipes, made now if it isn't yet, for a
+    /// holder made without it. A page another view holds is left there.
+    func attach() {
+        let web = tab.page
+        guard web.superview == nil else { return }
+        web.frame = pageFrame
+        web.autoresizingMask = []
+        addSubview(web, positioned: .below, relativeTo: pull)
+        // The keys the page's, as AppKit makes them for a page there as the window comes up.
+        if let window, window.firstResponder === window { window.makeFirstResponder(web) }
     }
 
     /// The tab's swipes are drawn here while its page is here and shown.

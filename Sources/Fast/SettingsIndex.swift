@@ -60,6 +60,8 @@ struct SettingsItem: Identifiable, Hashable {
                      words: "experimental commands command menu palette field omnibox actions search index catalog developer mode folders spaces windows exact names history suggestions enable disable"),
         SettingsItem(id: "experimental-switcher-strip", page: .experimental, title: "Recent Tabs Over the Page (Experimental)",
                      words: "experimental ctrl tab control tab recent tabs switcher row strip page blur card enable disable"),
+        SettingsItem(id: "experimental-small-window-first", page: .experimental, title: "Small Windows Before Their Pages (Experimental)",
+                     words: "experimental small window little link links other app open slow load page first enable disable"),
         SettingsItem(id: "agents-row", page: .agents, title: "Agents in One Row",
                      words: "agents agent tabs routine routines terminal claude code codex hide sidebar row foot distracting quiet"),
         SettingsItem(id: "ai-instant-links", page: .whileYouBrowse, title: "Instant links",
