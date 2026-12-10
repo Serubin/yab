@@ -123,6 +123,7 @@ final class LinkWindow: NSObject, NSWindowDelegate {
 
     /// A question of yab's up over this window (QuestionStand).
     private(set) var asking = false
+    private var titling: ObservationLoop?
 
     /// The one a key was pressed in, if it was one.
     static func owning(_ window: NSWindow?) -> LinkWindow? {
@@ -341,6 +342,18 @@ final class LinkWindow: NSObject, NSWindowDelegate {
         // Ours, where the bar puts them, in its middle.
         Lights.hideOwn(of: window)
         updateLevel()
+        followTitle()
+    }
+
+    /// Titles the window from its page while WindowTitles is on; off, it
+    /// reads nothing of the tab, so the loop ends until turned on again.
+    func followTitle() {
+        titling?.cancel()
+        titling = ObservationLoop { [weak self] in
+            guard let self else { return }
+            let title = WindowTitles.small(tab)
+            if window.title != title { window.title = title }
+        }
     }
 
     /// Desktop Small Windows participate in normal click-to-front ordering.
@@ -831,6 +844,8 @@ final class LinkWindow: NSObject, NSWindowDelegate {
         moveEnd?.cancel()
         moveEnd = nil
         moving = false
+        titling?.cancel()
+        titling = nil
         LinkWindow.open.removeAll { $0 === self }
         if let browser, browser.fieldGuest === tab { browser.dismiss() }
         let pending = kept && !handed

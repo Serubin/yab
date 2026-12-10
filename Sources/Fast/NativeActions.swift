@@ -183,6 +183,9 @@ struct NativeSetting {
             EnergySaver.current = choice
         },
         flag("experimental-switcher-strip", "Recent Tabs Over the Page (Ctrl-Tab row)", key: SwitcherStrip.key, default: false),
+        flag("experimental-window-titles", "Titles for Window Tools (Small: prefix, AutoRaise)", key: WindowTitles.key, default: false) { _ in
+            WindowTitles.changed()
+        },
         flag("experimental-small-window-first", "Small Windows Before Their Pages (window first, then load)", key: LinkWindow.firstKey, default: false),
         stored("switcher-reach", "Recent tabs come from every space or this space", ["type": "string", "enum": SwitchReach.allCases.map(\.rawValue)],
                read: { .string(SwitchReach.current.rawValue) }) { value in
