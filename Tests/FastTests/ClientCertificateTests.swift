@@ -9,14 +9,14 @@ import YabCoreClient
 struct ClientCertificateTests {
     @Test func noWindowCannotPresentOrSelectAnIdentity() {
         var replies = 0
-        ClientCertificates.choose(in: NSView(), host: "mtls.invalid", port: 443) { identity in
-            #expect(identity == nil)
+        ClientCertificates.choose(in: NSView(), host: "mtls.invalid", port: 443) { choice in
+            guard case .withoutCertificate = choice else { Issue.record("expected withoutCertificate, got \(choice)"); return }
             replies += 1
         }
         #expect(replies == 1)
     }
 
-    @Test func webKitClientChallengeIsHandledInsteadOfSilentlyDefaulted() {
+    @Test func webKitClientChallengeGoesOnWithoutACertificateInsteadOfSilentlyDefaulted() {
         let view = WKWebView()
         let browser = Browser(windowID: UUID())
         defer { browser.dozing?.invalidate(); browser.stuck.timer?.invalidate(); browser.pressure?.cancel() }
@@ -26,9 +26,8 @@ struct ClientCertificateTests {
             previousFailureCount: 0, failureResponse: nil, error: nil, sender: ClientCertificateSender())
         var replies = 0
         WebKitQuestions.authenticate(view, challenge, listener: browser) { disposition, credential in
-            // This view has no window, so it cannot show a picker. Previously
-            // this challenge fell through to performDefaultHandling.
-            #expect(disposition == .cancelAuthenticationChallenge)
+            // No window to ask in: no certificate is sent, and the handshake goes on.
+            #expect(disposition == .rejectProtectionSpace)
             #expect(credential == nil)
             replies += 1
         }

@@ -58,11 +58,15 @@ enum WebKitQuestions {
             let space = challenge.protectionSpace
             let url = view.url
             ClientCertificates.choose(in: view, host: space.host, port: space.port,
-                                      issuers: space.distinguishedNames ?? []) { [weak view] identity in
-                guard let view, view.url == url, let identity else {
-                    done(.cancelAuthenticationChallenge, nil); return
+                                      issuers: space.distinguishedNames ?? []) { [weak view] choice in
+                switch choice {
+                case .chosen(let identity):
+                    guard let view, view.url == url else { done(.cancelAuthenticationChallenge, nil); return }
+                    done(.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
+                // Optional client auth (Teleport's proxy) must go on without a certificate, never with a default one.
+                case .withoutCertificate: done(.rejectProtectionSpace, nil)
+                case .abandoned: done(.cancelAuthenticationChallenge, nil)
                 }
-                done(.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
             }
         case NSURLAuthenticationMethodHTTPBasic, NSURLAuthenticationMethodHTTPDigest, NSURLAuthenticationMethodNTLM:
             if challenge.protectionSpace.isProxy() {
