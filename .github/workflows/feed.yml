@@ -1,0 +1,113 @@
+# Publishes the update feeds and What's New page for a canary release that already exists,
+# one cut by scripts/fork/release-local.sh rather than release.yml.
+#
+# Safety, read before changing this file:
+#
+# - Manual trigger only, on canary only. It builds nothing and holds no signing secrets:
+#   it copies the appcast.json and whats-new.json a release already carries onto Pages.
+# - A release is accepted only if it is a published, non-prerelease canary tag whose
+#   appcast names that same tag's files, so the feed can't point installs elsewhere.
+# - Shares release.yml's feed concurrency group, so two whole-site deploys never race.
+
+name: Feed
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version to publish the feeds for, e.g. 0.59.0-r3"
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  feed:
+    name: Publish the update feeds
+    if: github.ref == 'refs/heads/canary'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: pages-feed
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: This release's appcasts and notes
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+)*-r[0-9]+$ ]] \
+            || { echo "::error::$VERSION isn't a canary release version"; exit 1; }
+          latest="$(sed -n 's/^  LATEST_FLAVOR: //p' .github/workflows/release.yml)"
+          plan="$(python3 -I scripts/fork/release-plan.py matrix --engines all --latest "$latest")"
+          owner="$(tr '[:upper:]' '[:lower:]' <<<"$OWNER")"
+          echo "site=https://$owner.github.io/${REPO#*/}" >> "$GITHUB_OUTPUT"
+          echo "feeds=$(jq -r .feeds <<<"$plan")" >> "$GITHUB_OUTPUT"
+          found=0
+          while IFS=$'\t' read -r flavor suffix feed_dir; do
+            tag="v$VERSION$suffix"
+            if ! info="$(gh release view "$tag" -R "$REPO" --json isDraft,isPrerelease 2>"$RUNNER_TEMP/view.err")"; then
+              grep -q "release not found" "$RUNNER_TEMP/view.err" || { cat "$RUNNER_TEMP/view.err"; exit 1; }
+              echo "no release $tag; its feed keeps its live copy"
+              continue
+            fi
+            [ "$(jq -r '.isDraft or .isPrerelease' <<<"$info")" = false ] \
+              || { echo "::error::$tag is a draft or prerelease, not a canary release"; exit 1; }
+            gh release download "$tag" -R "$REPO" -p appcast.json -D "built/feed-$flavor"
+            base="https://github.com/$REPO/releases/download/$tag"
+            live="$RUNNER_TEMP/live-$flavor.json"
+            code="$(curl -sS --retry 3 -H 'Cache-Control: no-cache' -o "$live" -w '%{http_code}' \
+              "https://$owner.github.io/${REPO#*/}/$feed_dir/appcast.json?run=$GITHUB_RUN_ID")"
+            case "$code" in 200) ;; 404) echo '{}' > "$live" ;; *) echo "::error::live feed answered $code"; exit 1 ;; esac
+            python3 -I - "built/feed-$flavor/appcast.json" "$base" "$VERSION" "$live" <<'PY'
+          import json, sys
+          path, base, version, live = sys.argv[1:]
+          cast = json.load(open(path))
+          if cast.get("url") != base + "/pane.zip" or cast.get("dmg") != base + "/pane.dmg" or cast.get("version") != version:
+              sys.exit(f"::error::{path} doesn't describe {base}: {cast.get('url')}, {cast.get('version')}")
+          live_build = json.load(open(live)).get("build", 0)
+          if cast["build"] < live_build:
+              sys.exit(f"::error::build {cast['build']} is older than the live feed's {live_build}")
+          PY
+            if [ ! -f whats-new/entry.json ]; then
+              mkdir -p whats-new
+              gh release download "$tag" -R "$REPO" -p whats-new.json -O whats-new/entry.json \
+                || echo "$tag carries no whats-new.json"
+            fi
+            found=$((found + 1))
+          done < <(jq -r '.matrix.include[] | [.flavor, .suffix, .feed_dir] | @tsv' <<<"$plan")
+          [ "$found" -gt 0 ] || { echo "::error::no release of $VERSION"; exit 1; }
+          [ -f whats-new/entry.json ] \
+            || { echo "::error::no release of $VERSION carries whats-new.json"; exit 1; }
+
+      - name: Assemble the site
+        id: site
+        env:
+          SITE: ${{ steps.release.outputs.site }}
+          FEEDS: ${{ steps.release.outputs.feeds }}
+        run: bash scripts/fork/assemble-feed.sh built whats-new feed
+
+      - name: Feed for GitHub Pages
+        if: steps.site.outputs.shipped != '0'
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: feed
+
+      - id: deploy
+        if: steps.site.outputs.shipped != '0'
+        uses: actions/deploy-pages@v4
