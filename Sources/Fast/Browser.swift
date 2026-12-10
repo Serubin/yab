@@ -10534,6 +10534,8 @@ extension Browser: PageEvents {
             return
         }
         if floating == tab.id, floater.kind == .video, picturing == nil { refloat(tab) }
+        // A site with media keeps its pages in processes of their own.
+        if let web = page.webKit { SiteProcesses.learn(from: web) }
         tab.uncover()
         tab.returnToPlace()
         tab.returnTyped()
@@ -10608,12 +10610,22 @@ extension Browser: PageEvents {
         LoadFailureLog.note(engine: page.engine, domain: nsError.domain, code: code,
                             host: (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL)?.host ?? page.url?.host,
                             name: nsError.userInfo["netErrorName"] as? String)
-        tab.failure = PageLoadFailure.message(domain: nsError.domain, code: code)
+        let failureMessage = PageLoadFailure.message(domain: nsError.domain, code: code)
+        tab.failure = failureMessage
         // An extension's sign-in in a tab of its own reaching its redirect:
         // the tab says that address, which the extension reads the code off.
         if let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL, ExtensionAuth.ownTabRedirect(failed) {
-            tab.stand(at: failed, failure: PageLoadFailure.message(domain: nsError.domain, code: code))
+            tab.stand(at: failed, failure: failureMessage)
             return
+        }
+        // A sign-in or CLI proxy redirecting to a loopback callback (localhost,
+        // 127.0.0.1, [::1], *.localhost) when nothing is listening: show the
+        // callback URL in the address bar as Chrome does so it can be copied,
+        // rather than staying on the old page.
+        if let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+           ["http", "https"].contains(failed.scheme?.lowercased() ?? ""),
+           let host = failed.host(), LocalNetwork.space(of: host) == .loopback {
+            tab.stand(at: failed, failure: failureMessage)
         }
         if let failed = nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
            nsError.domain == NSURLErrorDomain, retryHTTP(tab, failed: failed, code: code) { return }

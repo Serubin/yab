@@ -485,23 +485,69 @@ extension Browser {
             ? Self.origin(of: owner?.address)
             : Self.origin(scheme: origin.scheme, host: origin.host, port: origin.port)
         let key = Self.captureKey(site ?? host, type)
+        let media: [AVMediaType] = type == .camera ? [.video] : type == .microphone ? [.audio] : [.video, .audio]
         // Remembered for the site when the box was ticked, or allowed on
         // this visit: a call asks again for its microphone alone, its camera
         // alone, at every join and device change, and each was a new card.
         if let remembered = Self.remembered(key, host: host, type) ?? Self.covered(site ?? host, host: host, type)
             ?? owner.flatMap({ Self.allowedThisVisit($0, site ?? host, type) }) {
-            decisionHandler(remembered ? .grant : .deny)
+            guard remembered else {
+                decisionHandler(.deny)
+                return
+            }
+            // A remembered site grant still depends on macOS TCC authorization:
+            // if macOS denied it or has not been asked yet, handle OS access
+            // instead of returning .grant silently.
+            if let refused = media.first(where: { [.denied, .restricted].contains(Self.macSaid($0)) }) {
+                decisionHandler(.deny)
+                if let tab = owner {
+                    askBarred(refused == .video ? .camera : .microphone, host: host, on: tab)
+                }
+                return
+            }
+            let asking = media.filter { Self.macSaid($0) == .notDetermined }
+            guard !asking.isEmpty else {
+                decisionHandler(.grant)
+                return
+            }
+            var settled = false
+            let finish: @MainActor (PagePermission) -> Void = { reply in
+                guard !settled else { return }
+                settled = true
+                decisionHandler(reply)
+            }
+            let pageAddress = owner?.address
+            nativeLifetime?.whenCancelled {
+                finish(.deny)
+            }
+            Self.request(asking) { [weak self, weak owner, weak webView] granted in
+                guard !settled, nativeLifetime?.isActive != false else {
+                    finish(.deny)
+                    return
+                }
+                if granted {
+                    finish(.grant)
+                } else {
+                    finish(.deny)
+                    // Only show the System Settings card if this tab is still on
+                    // the same page that made the request.
+                    if let self, let tab = owner, let webView,
+                       tab.builtPage === webView, tab.address == pageAddress {
+                        let no = media.first { Self.macSaid($0) != .authorized } ?? .video
+                        self.askBarred(no == .video ? .camera : .microphone, host: host, on: tab)
+                    }
+                }
+            }
             return
         }
         guard let tab = owner else {
             decisionHandler(.deny)
             return
         }
-        let media: [AVMediaType] = type == .camera ? [.video] : type == .microphone ? [.audio] : [.video, .audio]
         // macOS said no to yab itself: the site's question can't be kept.
         if let refused = media.first(where: { [.denied, .restricted].contains(Self.macSaid($0)) }) {
             decisionHandler(.deny)
-            ask(PageAsk(kind: .barred(refused == .video ? .camera : .microphone), host: host), on: tab) { _, _ in }
+            askBarred(refused == .video ? .camera : .microphone, host: host, on: tab)
             return
         }
         let requestID = UUID()
@@ -571,6 +617,12 @@ extension Browser {
         }
     }
 
+    private func askBarred(_ what: PageAsk.Barred, host: String, on tab: Tab) {
+        let kind: PageAsk.Kind = .barred(what)
+        guard !tab.asks.contains(where: { $0.kind == kind }) else { return }
+        ask(PageAsk(kind: kind, host: host), on: tab) { _, _ in }
+    }
+
     /// A site as the camera and the microphone are remembered for it: its
     /// scheme, host and port, so http and https on one name, or two servers
     /// on two ports of localhost, are each asked for themselves.
@@ -585,11 +637,15 @@ extension Browser {
         return origin(scheme: scheme, host: host, port: url.port ?? 0)
     }
 
+    static var macStatusInTests: ((AVMediaType) -> AVAuthorizationStatus)?
+    static var macRequestInTests: ((AVMediaType, @escaping @MainActor (Bool) -> Void) -> Void)?
+
     /// What macOS said about Yab and this device. A test world on a Mac with
     /// nobody at it can be told macOS said yes, so a card's Allow reaches the
     /// page instead of a macOS window nobody will answer (Store.macSaysYes).
     static func macSaid(_ media: AVMediaType) -> AVAuthorizationStatus {
-        Store.macSaysYes ? .authorized : AVCaptureDevice.authorizationStatus(for: media)
+        if let override = macStatusInTests { return override(media) }
+        return Store.macSaysYes ? .authorized : AVCaptureDevice.authorizationStatus(for: media)
     }
 
     static func captureKey(_ site: String, _ type: PageCapture) -> String {
@@ -712,6 +768,13 @@ extension Browser {
     private static func request(_ media: [AVMediaType], then done: @escaping @MainActor (Bool) -> Void) {
         guard let first = media.first else {
             done(true)
+            return
+        }
+        if let override = macRequestInTests {
+            override(first) { granted in
+                guard granted else { return done(false) }
+                request(Array(media.dropFirst()), then: done)
+            }
             return
         }
         AVCaptureDevice.requestAccess(for: first) { granted in

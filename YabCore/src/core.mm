@@ -26,6 +26,7 @@
 #include <memory>
 #include <iterator>
 #include "keyboard_event.h"
+#include "key_commands.h"
 #include <string>
 #include <cmath>
 #include <climits>
@@ -583,6 +584,12 @@ static NSNumber* WindowOnScreen(NSWindow* window) {
   return @NO;
 }
 static void State(Tab* t, NSDictionary* fields) { if (t && !t->internal) Event(@"page.state", t, fields); }
+static void RequestRendererPID(Tab& t) {
+  if (t.closing || !t.browser) return;
+  auto frame = t.browser->GetMainFrame();
+  if (!frame || !frame->IsValid()) return;
+  frame->SendProcessMessage(PID_RENDERER, CefProcessMessage::Create("yab.media.who"));
+}
 
 // A muted tab stays muted. Chrome's SoundContentSettingObserver, on every new
 // main document (PrimaryPageChanged: a reload, a link, the first page of a tab
@@ -703,7 +710,12 @@ class Observer : public CefDevToolsMessageObserver {
       if (![S(p, @"type") isEqual:@"BackForwardCacheRestore"]) {
         t->worlds.clear(); t->contextNames.clear(); t->drmFrames.clear();
       }
-      if ([m isEqual:@"Page.frameNavigated"]) t->drmMainFrame = Key(S(p[@"frame"], @"id"));
+      if ([m isEqual:@"Page.frameNavigated"]) {
+        t->drmMainFrame = Key(S(p[@"frame"], @"id"));
+        // BFCache restores and prerender activations keep their V8 context, so
+        // OnContextCreated does not run again to report the live renderer PID.
+        RequestRendererPID(*t);
+      }
     } else if ([m isEqual:@"Runtime.executionContextCreated"]) {
       NSDictionary* c = p[@"context"]; NSString* name = S(c, @"name");
       if (name.length) t->contextNames[[c[@"id"] intValue]] = Key(name);
@@ -954,23 +966,11 @@ class Client : public CefClient, public CefLifeSpanHandler, public CefLoadHandle
     if (source == PID_RENDERER && MediaFrameMessage(Find(b), frame, message)) return true;
     if (source != PID_RENDERER || !frame || !frame->IsValid() || !frame->IsMain() || message->GetName() != "yab.media.renderer") return false;
     auto t = Find(b); if (!t) return true;
+    auto current = b->GetMainFrame();
+    if (!current || current->GetIdentifier() != frame->GetIdentifier()) return true;
     auto args = message->GetArgumentList();
     if (args->GetSize() != 1 || args->GetType(0) != VTYPE_INT) return true;
-    pid_t pid = args->GetInt(0);
-    struct proc_bsdinfo info = {};
-    if (pid <= 0 || proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) != sizeof(info) || info.pbi_ppid != getpid()) return true;
-    // Isolated worlds create contexts too. Their repeated PID report must
-    // not cancel an input challenge for the very same renderer.
-    const bool swapped = t->rendererPID != pid;
-    if (swapped) HealthReset(t, true);
-    t->rendererPID = pid;
-    t->rendererBorn = info.pbi_start_tvsec * 1000000ULL + info.pbi_start_tvusec;
-#if YABCORE_OWNCEF_SURFACES
-    // A new renderer behind the same compositor: say who owns the surface.
-    if (swapped) PublishOwnCEFSurface(*t);
-#endif
-    State(t, @{ @"rendererPID": @(pid), @"nativeDiscard": NativeHookCapabilities()[@"nativeDiscard"],
-      @"audible": @(t->audible), @"audibleSource": YABCORE_NATIVE_AUDIBLE ? @"native" : @"page" });
+    AdoptRendererPID(t, args->GetInt(0));
     return true;
   }
   CefRefPtr<CefFindHandler> GetFindHandler() override { return this; }
@@ -1253,6 +1253,7 @@ class Client : public CefClient, public CefLifeSpanHandler, public CefLoadHandle
       }
       KeepMuted(t, b);
       Event(@"page.committed", t, @{@"url": Str(frame->GetURL())});
+      RequestRendererPID(*t);
       AccessibilityDocument(*t);
       MediaReset(t);
       t->themeReady = false; t->crashed = false;
@@ -1582,13 +1583,14 @@ static void PollHurry() {
 // copy. Older entries consumed by an AppKit modal text service are retired when
 // its next event is dispatched; closing a tab destroys its remaining entries.
 static void QueueKeyboard(Tab& tab, NSEvent* envelope, NSEvent* native,
-                          std::function<void()> edit = {}, std::function<void()> canceled = {}) {
+                          std::function<void()> edit = {}, std::function<void()> canceled = {},
+                          NSArray<NSString*>* commands = nil) {
   // The envelope carries routing and ownership, never replacement page text.
   NSEvent* payload = native ?: envelope;
   envelope = KeyboardEnvelopeMark(envelope);
   auto entry = std::make_shared<QueuedKeyboardEvent>();
   entry->stamp = KeyboardEventStamp(envelope); entry->type = envelope.type; entry->code = envelope.keyCode;
-  entry->native = payload; entry->edit = std::move(edit); entry->canceled = std::move(canceled);
+  entry->native = payload; entry->commands = commands; entry->edit = std::move(edit); entry->canceled = std::move(canceled);
   tab.keyboard.push_back(entry);
   [NSApp postEvent:envelope atStart:NO];
 }
@@ -1653,7 +1655,7 @@ static NSEvent* DispatchPageKeyboard(NSEvent* event) {
     NSResponder* target = [window.firstResponder isKindOfClass:NSView.class] &&
         [(NSView*)window.firstResponder isDescendantOf:window.contentView] ? window.firstResponder : view;
     if (event.type == NSEventTypeFlagsChanged) [target flagsChanged:native];
-    else if (event.type == NSEventTypeKeyDown) [target keyDown:native];
+    else if (event.type == NSEventTypeKeyDown) KeyDown(target, native, delivery ? delivery->commands : nil);
     else [target keyUp:native];
     return nil;
   }
@@ -1822,6 +1824,8 @@ static void Input(Tab& tab, NSDictionary* p, NSString* request, bool nativePopup
     NSEventType type = lone ? NSEventTypeFlagsChanged : [kind isEqual:@"keyDown"] ? NSEventTypeKeyDown : NSEventTypeKeyUp;
     NSEvent* native = p[@"event"] ? KeyboardEventDecode(p, type) : nil;
     if (p[@"event"] && !native) { Reply(request, nil, @"Invalid native keyboard event"); return; }
+    NSArray<NSString*>* commands = ParseKeyCommands(p[@"commands"]);
+    if (!commands) { Reply(request, nil, @"Invalid key commands"); return; }
     // AppKit's queue needs a window number from this process. Posting the
     // decoded event itself carries Yab's foreign window and may never reach
     // the local monitor. The envelope routes it; its payload is interpreted.
@@ -1831,7 +1835,7 @@ static void Input(Tab& tab, NSDictionary* p, NSString* request, bool nativePopup
     // Native correction panels consume subsequent events from AppKit's queue.
     // Calling keyDown directly strands that nested event loop and keeps the
     // input RPC unacknowledged, preventing the next key from reaching it.
-    QueueKeyboard(tab, event, native ?: event);
+    QueueKeyboard(tab, event, native ?: event, {}, {}, type == NSEventTypeKeyDown ? commands : nil);
 
   } else if ([kind isEqual:@"wheel"]) {
     // The scroll's own CGEvent, whole: Chrome's WebMouseWheelEventBuilder
@@ -2781,6 +2785,13 @@ class App : public CefApp, public CefBrowserProcessHandler {
     // Chromium tab. Off, the v10 key Yab Safe Storage hands over reads them
     // again; they were skipped on load, never deleted.
     disabled += ",KeychainKeyProviderUserDataDirProtection";
+    // Chromium 158 also turned this on by default: browser commands then run
+    // as actions through CommandActionUpdater and never reach
+    // BrowserCommandController::HandleCommandWithDisposition, where CEF calls
+    // OnChromeCommand. F12 skipped Client::OnChromeCommand and opened Chrome's
+    // own DevTools popup, which crashed the helper and reloaded every Chromium
+    // tab (chromiumembedded/cef#4387).
+    disabled += ",UseActionsForBrowserCommands";
     command->AppendSwitchWithValue("disable-features", disabled);
     command->AppendSwitch("disable-component-update");
     command->AppendSwitch("disable-domain-reliability");

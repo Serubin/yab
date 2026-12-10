@@ -55,13 +55,20 @@ struct PageFonts: Codable, Equatable {
         var rules: [String] = []
         if size != 16 { rules.append(":where(html) { font-size: \(min(72, max(9, size)))px; }") }
         let body = standard.isEmpty ? serif : standard
-        if !body.isEmpty { rules.append(":where(html, body) { font-family: \(Self.family(body, fallback: "serif")); }") }
+        // On html alone, for body to inherit: set on body too, it hid a
+        // font the site put on html (#1204).
+        if !body.isEmpty { rules.append(":where(html) { font-family: \(Self.family(body, fallback: "serif")); }") }
         if !sans.isEmpty { rules.append(":where(input, button, select, textarea) { font-family: \(Self.family(sans, fallback: "sans-serif")); }") }
         if !fixed.isEmpty { rules.append(":where(pre, code, kbd, samp) { font-family: \(Self.family(fixed, fallback: "monospace")); }") }
+        guard !rules.isEmpty else { return "" }
+        // In a layer of its own, the page's first, so every rule of the
+        // site's wins: unlayered, the sheet beat all of a site's layered
+        // rules whatever their selectors, Tailwind's base among them (#1204).
+        var sheet = "@layer {\n" + rules.joined(separator: "\n") + "\n}"
         // A custom family anywhere makes rules here, so the sheet brings the
         // emoji face; the generic families come from the engines (PageFamilies).
-        if [standard, serif, sans, fixed].contains(where: { !$0.isEmpty }) { rules.insert(Self.emojiFace, at: 0) }
-        return rules.joined(separator: "\n")
+        if [standard, serif, sans, fixed].contains(where: { !$0.isEmpty }) { sheet = Self.emojiFace + "\n" + sheet }
+        return sheet
     }
 }
 

@@ -2258,6 +2258,8 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             configuration.perform(Tab.relatedSelector, with: spare)
         }
         let web = OpenTrace.time("build.webview") { PageView(frame: .zero, configuration: configuration) }
+        web.navigationEvents.keepsOpener = { [weak self] in self?.scripted != nil }
+        web.navigationEvents.sentByYab = { [weak self] in self?.engineSent }
         if engineFactory.kinds.contains(.chromium) {
             let originalProfile = chromiumProfile
             web.navigationEvents.routeSiteEngine = { [weak self] request, byPerson in
@@ -3534,6 +3536,10 @@ final class Tab: ObservableObject, Identifiable, Relaying {
 
     @ObservationIgnored var onNavigate: ((URL) -> HTTPNavigation)?
     @ObservationIgnored var httpNavigation = HTTPNavigation(input: nil, destination: nil)
+
+    /// The address shown before the page is made and sent there, a small
+    /// window's first frame (LinkWindow.show); `go(to:)` follows at once.
+    func expect(_ url: URL) { address = url }
 
     func go(to url: URL, fresh: Bool = false) {
         if videoOpening.going(to: url) { built?.endVideoOpening() }

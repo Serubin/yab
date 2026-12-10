@@ -928,7 +928,8 @@ struct ContentView: View {
 
     @State private var keys: Any?
     @State private var middle: Any?
-    @State private var window: NSWindow?
+    @State private var held = WeakWindow()
+    private var window: NSWindow? { held.window }
     /// Whether the page in front has the screen, as the window's body reads
     /// it: Browser's copy, which changes only when that does, not the tab
     /// itself, which is another object at every switch.
@@ -1797,7 +1798,7 @@ struct ContentView: View {
                 if let window = note.object as? NSWindow { browser.fullscreenSlide(window, started: false) }
             }
             .background(WindowSetup(prepare: { LaunchArrival.shared.prepare($0, primary: browser.windowID == nil) }) {
-                window = $0; dress($0)
+                held.window = $0; dress($0)
             })
             // The tab in front followed in a leaf of its own, not in the
             // window's body (LiveLeaf).
@@ -1831,14 +1832,12 @@ struct ContentView: View {
         .onDisappear { unwatchKeys() }
         // A window of its own closing goes for good, unlike the first, which
         // is shown again, yet nothing in it disappears: its watchers, which
-        // hold this view and with it the window and its browser, go with
-        // it, and so does the view's own hold on the window. Kept, they held
-        // every closed window for as long as Yab ran (#1046).
+        // hold this view and with it the browser, go with it. Kept, they
+        // held every closed window for as long as Yab ran (#1046).
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             guard let window, note.object as? NSWindow === window,
                   (browser.windowID ?? BrowserWindows.primaryID) != BrowserWindows.primaryID else { return }
             unwatchKeys()
-            self.window = nil
         }
     }
 
@@ -2168,8 +2167,9 @@ struct ContentView: View {
         }
         keys = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             // A page's own full screen, a video's, is WebKit's window over
-            // this one: its tab keys are this window's (register 939).
-            if event.window !== window, let window, Self.fromPageFullScreen(event, browser: browser, window: window) { return nil }
+            // this one: its tab keys are this window's (register 939). In a
+            // window already full screen, a Chromium page's is this window.
+            if let window, Self.fromPageFullScreen(event, browser: browser, window: window) { return nil }
             guard event.window === window else { return event }
             // The settings window has keys of its own.
             if event.window is SettingsFrame { return event }
@@ -2205,10 +2205,44 @@ struct ContentView: View {
         .tab1, .tab2, .tab3, .tab4, .tab5, .tab6, .tab7, .tab8, .tab9,
     ]
 
+    /// Whether a key leaves the page's full screen before it is pressed
+    /// again: one of `leavesPageFullScreen`, from the window the page in
+    /// front is shown in while it holds the screen. That is WebKit's window
+    /// or Chromium's, or this window itself: one already full screen lends
+    /// itself to a Chromium page, drawn over its own chrome
+    /// (ChromiumFullscreen). Its keys came from this window then, and the
+    /// tab they chose came in front under the video, unseen.
+    static func leavesFullScreenFirst(_ action: Shortcut.Action?, from shown: NSWindow?, page: NSWindow?, immersed: Bool) -> Bool {
+        guard immersed, let shown, page === shown, let action else { return false }
+        return leavesPageFullScreen.contains(action)
+    }
+
+    /// The key pressed again once the page gave the screen back, and the
+    /// window it was pressed in. A page that still has the screen is not
+    /// asked again for it, every 3 s, for ever.
+    struct Replay {
+        let code: UInt16
+        let time: TimeInterval
+        weak var window: NSWindow?
+    }
+    static var replayed: Replay?
+
+    /// Whether a window's key monitor lets a key by as the one pressed
+    /// again. Every window's monitor sees it; only the window it was
+    /// pressed in forgets it, so another window's monitor, seeing it first,
+    /// cannot leave that one to take it for a new press.
+    static func letsReplayBy(_ code: UInt16, at time: TimeInterval, in window: NSWindow) -> Bool {
+        guard let replayed, replayed.code == code, replayed.time == time else { return false }
+        if replayed.window === window { Self.replayed = nil }
+        return true
+    }
+
     private static func fromPageFullScreen(_ event: NSEvent, browser: Browser, window: NSWindow) -> Bool {
-        guard event.type == .keyDown, let shown = event.window, let tab = browser.active, tab.immersed,
-              tab.builtPage?.window === shown, !Keymap.shared.recording,
-              let action = Keymap.shared.action(for: event)?.action, leavesPageFullScreen.contains(action) else { return false }
+        guard event.type == .keyDown else { return false }
+        if letsReplayBy(event.keyCode, at: event.timestamp, in: window) { return false }
+        guard let tab = browser.active, !Keymap.shared.recording,
+              let action = Keymap.shared.action(for: event)?.action,
+              leavesFullScreenFirst(action, from: event.window, page: tab.builtPage?.window, immersed: tab.immersed) else { return false }
         if event.isARepeat { return true }
         let flags = event.modifierFlags, chars = event.characters ?? "", bare = event.charactersIgnoringModifiers ?? "", code = event.keyCode
         browser.leavePageFullScreen { [weak window] in
@@ -2218,6 +2252,7 @@ struct ContentView: View {
                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                                context: nil, characters: chars, charactersIgnoringModifiers: bare,
                                                isARepeat: false, keyCode: code) else { return }
+            Self.replayed = Replay(code: code, time: again.timestamp, window: window)
             NSApp.postEvent(again, atStart: false)
             // ⌃ let go of while the page was coming back: a tap, which
             // lands on the tab it named rather than leaving the grid up.

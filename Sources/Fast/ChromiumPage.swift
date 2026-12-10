@@ -68,6 +68,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     private var tab: Tab? { get { navigationTab } set { navigationTab = newValue } }
     private(set) var diagnosticFailure: String?
     private var navigationTarget: URL?
+    private var awaitingNavigationStart = false
     var nativeFindTask: Task<Void, Never>?
     var nativeFindEpoch = 0
     var nativePrintTask: Task<Void, Never>?
@@ -121,8 +122,8 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     var popupForegroundFrom: Tab.ID?
     var popupRequestedForeground: Bool?
     var lastPress: (flags: NSEvent.ModifierFlags, button: Int, at: TimeInterval)?
-    /// Click trackers skipped in a row (receiveAction).
-    var skips = 0
+    /// Top-document rewrites in a row (receiveAction).
+    var rewrites = TopRewrite()
     /// ⇧ or ⌥ pressed on a link: Yab's click, never the page's or Chrome's.
     var modifiedLink: URL?
     var modifiedDown: NSEvent?
@@ -672,6 +673,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     }
     func navigate(to request: URLRequest) {
         navigationTarget = request.url
+        awaitingNavigationStart = request.url != nil
         diagnosticFailure = nil
         guard let target = request.url else { return }
         topGrab = false
@@ -780,6 +782,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     }
     func navigate(html: String, base: URL?) {
         navigationTarget = nil
+        awaitingNavigationStart = false
         swipe.invalidate()
         drmTurn &+= 1
         if let base, ["http", "https"].contains(base.scheme?.lowercased() ?? "") {
@@ -802,6 +805,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     }
     func reload(fromOrigin: Bool) {
         navigationTarget = nil
+        awaitingNavigationStart = false
         topGrab = false
         topPress = nil
         swipe.invalidate()
@@ -819,14 +823,16 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     func acceptNavigation(_ request: URLRequest) {
         diagnosticFailure = nil
         navigationTarget = request.url
+        awaitingNavigationStart = false
     }
     func stopLoading() {
         navigationTarget = nil
+        awaitingNavigationStart = false
         awaitingInitialDocument = false
         command("tab.stop")
     }
-    func navigateBack() { navigationTarget = nil; swipe.invalidate(); documentTurn &+= 1; invalidateOriginalPDFPresence(); scriptTarget = nil; command("tab.back") }
-    func navigateForward() { navigationTarget = nil; swipe.invalidate(); documentTurn &+= 1; invalidateOriginalPDFPresence(); scriptTarget = nil; command("tab.forward") }
+    func navigateBack() { navigationTarget = nil; awaitingNavigationStart = false; swipe.invalidate(); documentTurn &+= 1; invalidateOriginalPDFPresence(); scriptTarget = nil; command("tab.back") }
+    func navigateForward() { navigationTarget = nil; awaitingNavigationStart = false; swipe.invalidate(); documentTurn &+= 1; invalidateOriginalPDFPresence(); scriptTarget = nil; command("tab.forward") }
     func childFrames(_ done: @escaping @MainActor ([PageFrame]) -> Void) {
         Task { @MainActor in
             do {
@@ -862,6 +868,9 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     /// Heard from the helper: `url` is being navigated to in this page.
     func cookiesTouched(_ url: URL, mainFrame: Bool) {
         guard !retired else { return }
+        if mainFrame, !awaitingNavigationStart, navigationTarget != nil {
+            navigationTarget = url
+        }
         ChromiumDRMCookies.session(of: tab)?.touched(url, mainFrame: mainFrame, by: .chromium, in: tab?.id)
     }
     /// `recover`: the page comes back by itself, now if it is on screen,
@@ -874,6 +883,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         swipe.invalidate()
         remoteAccessibility.reset()
         navigationTarget = nil
+        awaitingNavigationStart = false
         helperWasLost = true
         // What was typed here goes back in once the page is loaded again,
         // by itself below or by your Reload (Tab.returnTyped, R3162).
@@ -940,6 +950,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     }
     private func finishOAuthRedirect(_ callback: URL) {
         navigationTarget = nil
+        awaitingNavigationStart = false
         diagnosticFailure = nil
         lastLoadError = [:]
         awaitingInitialDocument = false
@@ -1084,6 +1095,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             }
             if p["loading"] == .bool(false) { presentOriginalPDFPresence() }
         case "page.started":
+            awaitingNavigationStart = false
             invalidateOriginalPDFPresence()
             resetNativeTextInput()
             questionRequests.cancel()
@@ -1101,6 +1113,8 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
                       committed.absoluteString != "about:blank" else { return }
                 awaitingInitialDocument = false
             }
+            navigationTarget = nil
+            awaitingNavigationStart = false
             invalidateOriginalPDFPresence()
             originalPDFAdmissionAllowed = true
             serverTrust = nil
@@ -1122,6 +1136,8 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             OpenTrace.mark("chromium.finished")
             pictureSoon()
             guard !awaitingInitialDocument else { return }
+            navigationTarget = nil
+            awaitingNavigationStart = false
             originalPDFAdmissionAllowed = true
             restartOriginalPDFPresence(force: originalPDFPresence.ready == nil)
             committedURL = url; events?.page(self, navigation: .finished(navigation))
@@ -1168,6 +1184,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             CrashSessions.died(kind: "renderer", pid: contentProcess, reason: "terminated",
                                code: p["status"]?.number.map { Int($0) })
             navigationTarget = nil
+            awaitingNavigationStart = false
             questionRequests.cancel()
             resetNativeTextInput()
             swipe.invalidate()
@@ -2350,9 +2367,14 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         input(kind, fields)
     }
     override func keyDown(with event: NSEvent) {
+        // A ⌘ key the page already had and left unused (`receiveKeyUnhandled`):
+        // nothing in the app took it either, so it ends here, not at the page
+        // again. WhatsApp's ⌘K opened its search and shut it at once (#1252).
+        if event === resentKey { return }
         // Escape gives a page's full screen back, as in a Chromium browser and Safari.
         if event.keyCode == 53, media.fullscreen { exitPageFullscreen(); return }
-        if !composeKey(event) && !takeEditingKey(event) { key("keyDown", event) }
+        guard let commands = composeKey(event), !takeEditingKey(event) else { return }
+        key("keyDown", event, commands: commands)
     }
     override func keyUp(with event: NSEvent) {
         let composed = imeKeys.remove(event.keyCode) != nil
@@ -2377,8 +2399,8 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         input("flagsChanged", ChromiumKeyboardInput.fields(event))
     }
     func sendKey(_ kind: String, _ event: NSEvent) { key(kind, event) }
-    private func key(_ kind: String, _ event: NSEvent) {
-        input(kind, ChromiumKeyboardInput.fields(event))
+    private func key(_ kind: String, _ event: NSEvent, commands: [String] = []) {
+        input(kind, ChromiumKeyboardInput.fields(event, commands: commands))
     }
     /// AppKit text services can use NSResponder's entrypoint rather than
     /// the input-method protocol's replacement-range variant (AutoFill).
@@ -2441,7 +2463,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
     override func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
     override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect { nativeFirstRect(range) }
     override func characterIndex(for point: NSPoint) -> UInt { UInt(NSNotFound) }
-    override func doCommand(by selector: Selector) { keyInterpretation?.commands += 1 }
+    override func doCommand(by selector: Selector) { keyInterpretation?.commands.append(NSStringFromSelector(selector)) }
     private func agentInput(_ kind: String, _ fields: [String: JSONValue] = [:]) {
         var fields = fields; fields["kind"] = .string(kind)
         command("scripts.input", fields)

@@ -7,6 +7,7 @@ struct ExperimentalPage: View {
     @ObservedObject private var keys = APIKeys.shared
     @AppStorage(SwitcherStrip.key, store: Store.settings) private var switcherStrip = false
     @AppStorage(WindowTitles.key, store: Store.settings) private var windowTitles = false
+    @AppStorage(LinkWindow.firstKey, store: Store.settings) private var smallWindowFirst = false
 
     var body: some View {
         PageHero(page: .experimental)
@@ -40,6 +41,13 @@ struct ExperimentalPage: View {
                     .onChange(of: windowTitles) { WindowTitles.changed() }
             }
             .settingsAnchor("experimental-window-titles")
+            SettingsRow("Small Windows Before Their Pages", detail: "A link from another app shows its Small Window first and starts loading the page after.") {
+                Toggle("Small Windows Before Their Pages", isOn: $smallWindowFirst)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+            }
+            .settingsAnchor("experimental-small-window-first")
             SettingsRow("Actions in the Field", detail: "Suggest actions for requests typed in ⌘T, such as scheduling a meeting.") {
                 Toggle("Actions in the Field", isOn: $prefs.fieldRequests)
                     .labelsHidden()
