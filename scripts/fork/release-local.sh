@@ -48,6 +48,8 @@ if ! xcrun notarytool history --keychain-profile "$notary_profile" >/dev/null; t
   hint="notarytool profile '$notary_profile' doesn't work: xcrun notarytool store-credentials $notary_profile"
   [ "$dry_run" = 1 ] && echo "warning: $hint" >&2 || die "$hint"
 fi
+# notarytool can't read its profile once the screen locks, and an idle display locks it.
+caffeinate -di -w $$ &
 
 # A pending canary release.yml run may hold the version this one takes.
 settle_ci() {
