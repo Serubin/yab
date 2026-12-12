@@ -33,7 +33,11 @@ function build() {
   host = document.createElement('yab-measure');
   host.setAttribute('popover', 'manual');
   root = host.attachShadow({ mode: 'closed' });
-  root.innerHTML = '<style>' + CSS + '</style><canvas></canvas><div class="hit"></div>';
+  // Adopted, not a <style>: a page's style-src without 'unsafe-inline' refuses that one.
+  var sheet = new CSSStyleSheet();
+  sheet.replaceSync(CSS);
+  root.adoptedStyleSheets = [sheet];
+  root.innerHTML = '<canvas></canvas><div class="hit"></div>';
   cv = root.querySelector('canvas');
   ctx = cv.getContext('2d');
   hit = root.querySelector('.hit');

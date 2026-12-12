@@ -15,7 +15,11 @@ if (!H) {
   var host = document.createElement('yab-highlight');
   host.setAttribute('popover', 'manual');
   var root = host.attachShadow({ mode: 'closed' });
-  root.innerHTML = '<style>' + CSS + '</style><canvas></canvas><div class="tips"></div>';
+  // Adopted, not a <style>: a page's style-src without 'unsafe-inline' refuses that one.
+  var sheet = new CSSStyleSheet();
+  sheet.replaceSync(CSS);
+  root.adoptedStyleSheets = [sheet];
+  root.innerHTML = '<canvas></canvas><div class="tips"></div>';
   var cv = root.querySelector('canvas'), ctx = cv.getContext('2d'), tips = root.querySelector('.tips');
   var last = null, scroll = [0, 0], held = [], heard = new WeakSet();
   // Over everything, as Chrome's overlay is: a modal dialog or a popover
@@ -81,7 +85,10 @@ if (!H) {
     tips.textContent = '';
     // What was drawn, for the bench (read in Yab's world only).
     H.state = { drawn: !!d, fixed: !!(d && d.fixed), boxes: d ? d.boxes.length : 0, title: null };
-    if (!d) return;
+    if (!d) {
+      try { if (host.matches(':popover-open')) host.hidePopover(); } catch (e) {}
+      return;
+    }
     attach();
     // A node in a fixed box stays put as the page scrolls; any other goes
     // with it until it is measured again.
