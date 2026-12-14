@@ -26,7 +26,7 @@ FLAVORS = {"chromium": {"suffix": "", "feed_dir": "pane"},
 RELEASED = ("webkit",)
 TAG = re.compile(r"v(?P<upstream>\d+(?:\.\d+)*)-r(?P<r>\d+)(?P<suffix>-webkit)?")
 # Fork commits that touch only these don't warrant a signed build.
-EXCLUDES = [":(exclude)*.md", ":(exclude)docs", ":(exclude).github"]
+EXCLUDES = [":(exclude)*.md", ":(exclude)docs", ":(exclude).github", f":(exclude){upstream_version.MAP_PATH}"]
 # Job conclusions that mean the job ran to the end, or never had to.
 FINISHED = {"success", "skipped", "neutral"}
 
@@ -58,12 +58,11 @@ class Repo:
         return git("rev-parse", f"refs/tags/{tag}^{{commit}}")
 
     def version_at(self, tag):
-        """The VERSION file at the tag's commit, or None when it's missing or isn't a version there."""
+        """The upstream version the tag's commit computes, or None when that fails."""
         try:
-            version = git("show", f"{self.commit(tag)}:VERSION")
-        except subprocess.CalledProcessError:
+            return upstream_version.version_at(self.commit(tag))[0]
+        except (subprocess.CalledProcessError, upstream_version.VersionError):
             return None
-        return version if upstream_version.VERSION.fullmatch(version) else None
 
     def fork_changes(self, base, head):
         return int(git("rev-list", "--no-merges", "--count", f"{base}..{head}", f"^{self.upstream_ref}",
@@ -103,8 +102,10 @@ def decide_flavor(flavor, tag, runs, head, upstream, repo):
         reason = "no release yet"
     else:
         base = repo.commit(tag)
-        # The tag's code, not its label, is the baseline: older releases carry labels ahead of their code.
-        was = repo.version_at(tag) or parse_tag(tag)[0]
+        # Old labels run ahead of their code, and pre-map labels run behind it.
+        was = upstream_version.baseline(parse_tag(tag)[0], repo.version_at(tag))
+        if parse(upstream) < parse(was):
+            return False, f"upstream {upstream} is below {tag}'s {was}; not releasing"
         if parse(upstream) > parse(was):
             reason = f"upstream {was} -> {upstream} since {tag}"
         elif base == head:

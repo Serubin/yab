@@ -404,6 +404,16 @@ class CodeUpstream(unittest.TestCase):
         e = self.entry({}, upstream="0.52.0", tag="v0.52.0-r1-webkit")
         self.assertEqual(e["upstream"]["unchanged_since"], "v0.52.0-r1-webkit")
 
+    def test_a_label_behind_its_code_is_the_previous_upstream(self):
+        tag = "v0.59.0-r3-webkit"
+        source = RangeSource([tag], {tag: "a"}, {}, {}, versions={tag: "0.60.0"})
+        self.assertEqual(wn.tag_code_upstream(source, tag), "0.59.0")
+        feed = str(Path(__file__).with_name("fixtures") / "changelog" / "feed.xml")
+        with contextlib.redirect_stderr(io.StringIO()):
+            e = wn.build_entry(opts(version="0.60.0-r1", upstream="0.60.0", head="b", prev_tag=tag, feed=feed), source)
+        self.assertIsNone(e["upstream"]["unchanged_since"])
+        self.assertEqual([u["minor"] for u in e["upstream"]["entries"]], ["0.60"])
+
     def test_against_a_scratch_git_repo(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

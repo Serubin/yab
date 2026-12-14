@@ -109,10 +109,11 @@ class Source:
             "merge-base", "--is-ancestor", f"refs/tags/{tag}", f"refs/tags/{other}", check=False).returncode == 0)
 
     def version_at(self, tag):
-        """The VERSION file at the tag's commit, or None when it's missing or isn't a version there."""
-        shown = self.git("show", f"{self.commit(tag)}:VERSION", check=False)
-        version = shown.stdout.strip()
-        return version if shown.returncode == 0 and upstream_version.VERSION.fullmatch(version) else None
+        """The upstream version the tag's commit computes, or None when that fails."""
+        try:
+            return upstream_version.version_at(self.commit(tag), cwd=self.cwd)[0]
+        except upstream_version.VersionError:
+            return None
 
     def pulls_between(self, prev, head):
         """Merged pull requests of the commits on head's first-parent line after prev, oldest first."""
@@ -205,11 +206,8 @@ def tag_upstream(tag):
 
 
 def tag_code_upstream(source, tag):
-    """The upstream version the tag's code contains: VERSION at its commit, else the tag's label.
-
-    Older labels run ahead of their code.
-    """
-    return source.version_at(tag) or tag_upstream(tag)
+    """The upstream version the tag shipped: the lower of its label and what its code computes."""
+    return upstream_version.baseline(tag_upstream(tag), source.version_at(tag))
 
 
 # Fork pull requests.

@@ -307,6 +307,45 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(result["engines"], "none")
         self.assertIn("v0.57.0-r1-webkit is canary's head", reasons(result)["webkit"][1])
 
+    def mapped(self, version, sha):
+        """Canary records `sha` as upstream's `version`, as the sync does."""
+        return self.repo.commit(plan.upstream_version.MAP_PATH, f"{version} {sha}\n")
+
+    def test_a_label_behind_its_code_releases_the_codes_version(self):
+        upstream = self.repo.commit("Sources/Up.swift", "0.60", branch="upstream")
+        self.repo.set_version("0.59.0")
+        self.repo.tag("v0.59.0-r3-webkit")
+        self.mapped("0.60.0", upstream)
+        releases = [release("v0.59.0-r3-webkit", "2026-12-10T01")]
+        result = self.repo.sync(releases, upstream="0.60.0")
+        self.assertEqual(reasons(result)["webkit"], (True, "upstream 0.59.0 -> 0.60.0 since v0.59.0-r3-webkit"))
+        refs = {f"v0.59.0-r{r}-webkit": str(r) for r in (1, 2, 3)}
+        self.assertEqual(plan.plan_revision(refs, "0.60.0", "webkit", self.repo.head()), "0.60.0-r1")
+
+    def test_a_release_of_the_mapped_version_is_not_repeated(self):
+        upstream = self.repo.commit("Sources/Up.swift", "0.60", branch="upstream")
+        self.repo.set_version("0.59.0")
+        self.mapped("0.60.0", upstream)
+        self.repo.tag("v0.60.0-r1-webkit")
+        releases = [release("v0.60.0-r1-webkit", "2026-12-10T01")]
+        self.assertEqual(self.repo.sync(releases, upstream="0.60.0")["engines"], "none")
+
+    def test_a_version_below_the_baseline_is_not_released(self):
+        self.repo.set_version("0.60.0")
+        self.repo.tag("v0.60.0-r1-webkit")
+        self.repo.commit("Sources/Other.swift", "fork")
+        result = self.repo.sync(self.released("0.60.0"), upstream="0.59.0")
+        self.assertEqual(reasons(result)["webkit"],
+                         (False, "upstream 0.59.0 is below v0.60.0-r1-webkit's 0.60.0; not releasing"))
+
+    def test_a_map_only_commit_is_not_a_fork_change(self):
+        self.repo.set_version("0.59.0")
+        self.repo.tag("v0.59.0-r1-webkit")
+        self.mapped("0.60.0", "f" * 40)
+        result = self.repo.sync(self.released(), upstream="0.59.0")
+        self.assertEqual(result["engines"], "none")
+        self.assertIn("beyond upstream commits", reasons(result)["webkit"][1])
+
     def test_revisions_across_the_transition(self):
         refs = {"v0.58.0-r1-webkit": "a", "v0.58.0-r2-webkit": "b", "v0.59.0-r1-webkit": "b"}
         self.assertEqual(plan.plan_revision(refs, "0.57.0", "webkit", "c"), "0.57.0-r1")
