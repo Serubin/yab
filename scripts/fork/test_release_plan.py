@@ -314,8 +314,8 @@ class VersionTests(unittest.TestCase):
     def test_a_label_behind_its_code_releases_the_codes_version(self):
         upstream = self.repo.commit("Sources/Up.swift", "0.60", branch="upstream")
         self.repo.set_version("0.59.0")
-        self.repo.tag("v0.59.0-r3-webkit")
         self.mapped("0.60.0", upstream)
+        self.repo.tag("v0.59.0-r3-webkit")
         releases = [release("v0.59.0-r3-webkit", "2026-12-10T01")]
         result = self.repo.sync(releases, upstream="0.60.0")
         self.assertEqual(reasons(result)["webkit"], (True, "upstream 0.59.0 -> 0.60.0 since v0.59.0-r3-webkit"))
