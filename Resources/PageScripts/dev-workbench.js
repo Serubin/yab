@@ -177,7 +177,8 @@
     const S=window.__yabNativePicker={hover:null,picked:null,cross:null,pickedCross:null,down:false};
     const host=document.createElement('yab-picker');host.setAttribute('popover','manual');
     const root=host.attachShadow({mode:'closed'});
-    root.innerHTML='<style>:host{all:initial!important;position:fixed!important;inset:0!important;margin:0!important;padding:0!important;border:0!important;width:auto!important;height:auto!important;max-width:none!important;max-height:none!important;background:transparent!important;z-index:2147483646!important}div{position:absolute;inset:0;cursor:default}</style><div></div>';
+    const sheet=new CSSStyleSheet();sheet.replaceSync(':host{all:initial!important;position:fixed!important;inset:0!important;margin:0!important;padding:0!important;border:0!important;width:auto!important;height:auto!important;max-width:none!important;max-height:none!important;background:transparent!important;z-index:2147483646!important}div{position:absolute;inset:0;cursor:default}');root.adoptedStyleSheets=[sheet];
+    root.innerHTML='<div></div>';
     const layer=root.querySelector('div');
     ${UNDER}
     function scroller(e,dx,dy){
