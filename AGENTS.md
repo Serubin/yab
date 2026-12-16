@@ -34,17 +34,30 @@ instead of copying them; `scripts/fork/whats-new-seed.json` holds the earlier
 releases it adds when missing, made by `whats-new.py backfill`;
 `scripts/fork/whats-new-relabel.json` retires and replaces the entries of
 relabeled releases (`page --relabel`). A release
-is versioned as `VERSION` at the released commit plus a fork revision,
-`0.50.2-r3` (`scripts/fork/upstream-version.py` reads it). `VERSION` arrives
-with the upstream merge, so a release names the upstream code it contains.
-The revision restarts at r1 when that changes. Don't edit `VERSION` by hand.
+is versioned as the released commit's upstream version plus a fork revision,
+`0.50.2-r3`. That version is the higher of the commit's `VERSION` and the
+newest version in its `scripts/fork/upstream-versions.txt` whose upstream
+commit it contains (`scripts/fork/upstream-version.py` computes it, tested by
+`python3 -I scripts/fork/test_upstream_version.py`), so a release names the
+upstream code it contains. Each line of that file is `X.Y.Z <full sha>`: the
+commit that bumped `VERSION` to X.Y.Z, else upstream `main`'s tip three hours
+after the build stamp on upstream's changelog page. The revision restarts at
+r1 when the version changes. Don't edit `VERSION` or the map by hand, except
+to add a line the sync refused as too far above the last one.
 `sync-upstream.yml` syncs upstream on the hour and, at half past, starts a
-release of the WebKit flavor of `canary` when its `VERSION` is newer than the
-`VERSION` at its newest release, or it has fork commits since that release
+release of the WebKit flavor of `canary` when its upstream version is newer
+than its newest release's, or it has fork commits since that release
 that touch more than Markdown, `docs/` or `.github/`
 (`scripts/fork/release-plan.py`, tested by
 `python3 -I scripts/fork/test_release_plan.py`). It also reruns a release's
 failed feed deploy, up to three attempts.
+
+The hourly sync also appends new versions to `canary`'s map, from upstream's
+history and changelog, in the merge's push, or alone when `canary` is already
+current or a pull request takes the merge. A changelog that can't be fetched
+or parsed leaves the map unchanged and doesn't fail the sync.
+`python3 -I scripts/fork/sync-upstream.py versions --upstream-ref upstream/main`
+shows what it would record.
 
 When the sync can't push (the merge into `canary` conflicts, or upstream's new
 commits change `.github/workflows/` or `.github/actions/`), it opens a pull

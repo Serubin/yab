@@ -1,5 +1,5 @@
-# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and a pull request from upstream's own branch takes what the token can't push, with one call to the routine's fire URL per such pull request and head commit.
-# Half an hour later, a release of canary's released flavors (WebKit only today) whose newest release predates canary's VERSION or lacks the fork's changes since their last one.
+# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and a pull request from upstream's own branch takes what the token can't push, with one call to the routine's fire URL per such pull request and head commit. It also maps new upstream versions to upstream commits in canary's scripts/fork/upstream-versions.txt.
+# Half an hour later, a release of canary's released flavors (WebKit only today) whose newest release predates canary's upstream version (scripts/fork/upstream-version.py) or lacks the fork's changes since their last one.
 
 name: Sync upstream
 
@@ -158,7 +158,7 @@ jobs:
             fi
           fi
 
-          # Per flavor: a release when it has none, canary's VERSION is newer than its newest release's, or the fork changed since its tag.
+          # Per flavor: a release when it has none, canary's upstream version is newer than its newest release's, or the fork changed since its tag.
           # A flavor whose last build of this very commit failed isn't retried every hour; a new commit or a manual run is.
           releases="$RUNNER_TEMP/releases.json" runs="$RUNNER_TEMP/runs.json"
           gh release list -R "$REPO" --exclude-drafts --exclude-pre-releases --limit 100 \

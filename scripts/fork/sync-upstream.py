@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Sync upstream into the fork: fast-forward main, merge into canary, and open a pull request for what can't be pushed.
 
-usage: python3 -I scripts/fork/sync-upstream.py sync --repo OWNER/REPO --upstream-repo OWNER/REPO --upstream-url URL [--branch main] [--merge-into canary] [--review-path PATH ...]
+usage: python3 -I scripts/fork/sync-upstream.py sync --repo OWNER/REPO --upstream-repo OWNER/REPO --upstream-url URL [--branch main] [--merge-into canary] [--review-path PATH ...] [--changelog URL|DIR] [--now ISO-8601]
+       python3 -I scripts/fork/sync-upstream.py versions --upstream-ref REF [--canary REV] [--changelog URL|DIR] [--now ISO-8601]
        python3 -I scripts/fork/sync-upstream.py mark-fired --repo OWNER/REPO --fired JSON
 """
 import argparse
+import datetime
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -13,6 +16,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import urllib.error
+import urllib.request
+import zoneinfo
+
+# Loaded by path: under `python3 -I` the script's own directory isn't on sys.path.
+_spec = importlib.util.spec_from_file_location("upstream_version", Path(__file__).resolve().with_name("upstream-version.py"))
+upstream_version = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(upstream_version)
+parse = upstream_version.parse
+MAP_PATH = upstream_version.MAP_PATH
 
 # GitHub refuses the first; a local composite action runs inside workflows with their tokens, so it gets the same review.
 REVIEW_PATHS = [".github/workflows/", ".github/actions/"]
@@ -27,6 +41,21 @@ VERSION = re.compile(r"\d+(\.\d+)+")
 MAX_LISTED = 30
 BOT = "github-actions[bot]"
 PR_SETTING = "Allow GitHub Actions to create and approve pull requests"
+
+# Upstream's changelog is untrusted: only what these match is ever used or printed.
+CHANGELOG = "https://yetanotherbrowser.com/changelog"
+TIMEOUT = 10
+SITE_DEADLINE = 60
+MAX_BODY = 2 * 1024 * 1024
+MAX_PAGES = 6
+PART = r"(0|[1-9][0-9]{0,3})"
+FEED_LINK = re.compile(rf"<link>https://yetanotherbrowser\.com/changelog/{PART}\.{PART}</link>")
+BUILD_ENTRY = re.compile(rf'<a href="/changelog/nightly/([0-9]{{12}})">({PART}\.{PART}\.{PART})</a>')
+META = '<div class="cl-meta">'
+RELEASE_VERSION = re.compile(rf"{PART}\.{PART}\.{PART}")
+STAMP_ZONE = "America/Los_Angeles"
+# How long after a build's stamp upstream's main is taken to hold its code.
+SETTLE = datetime.timedelta(hours=3)
 
 
 class SyncError(Exception):
@@ -80,6 +109,211 @@ def label_names(pr):
     return {label["name"] for label in pr.get("labels", [])}
 
 
+class SiteError(Exception):
+    """Why the changelog couldn't be read, in words that hold nothing the server sent."""
+
+
+class OnSite(urllib.request.HTTPRedirectHandler):
+    def __init__(self, base):
+        self.base = base
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith(f"{self.base}/"):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def fetch_text(base, name):
+    """`name` under `base`, which is a URL or, for tests and offline runs, a directory."""
+    url = f"{base}/{name}"
+    try:
+        if "://" in base:
+            request = urllib.request.Request(url, headers={"User-Agent": "yab-fork-sync"})
+            with urllib.request.build_opener(OnSite(base)).open(request, timeout=TIMEOUT) as response:
+                if response.status != 200:
+                    raise SiteError(f"{url}: HTTP {int(response.status)}")
+                body = response.read(MAX_BODY + 1)
+                # A cut-off body would hide older versions behind newer ones.
+                if len(body) <= MAX_BODY and response.length:
+                    raise SiteError(f"{url}: truncated")
+        else:
+            with open(Path(base, name), "rb") as f:
+                body = f.read(MAX_BODY + 1)
+        if len(body) > MAX_BODY:
+            raise SiteError(f"{url}: over {MAX_BODY} bytes")
+        return body.decode("utf-8")
+    except SiteError:
+        raise
+    except urllib.error.HTTPError as error:
+        raise SiteError(f"{url}: HTTP {int(error.code)}") from None
+    except Exception as error:
+        raise SiteError(f"{url}: {type(error).__name__}") from None
+
+
+def feed_minors(feed):
+    """The (major, minor) of every Mac release the feed links."""
+    if not feed.rstrip().endswith("</rss>"):
+        raise SiteError("the feed is incomplete")
+    minors = {(int(major), int(minor)) for major, minor in FEED_LINK.findall(feed)}
+    if not minors:
+        raise SiteError("the feed links no release")
+    return sorted(minors)
+
+
+def stamp_time(stamp):
+    """A build stamp, a wall-clock time in upstream's zone, as UTC."""
+    zone = zoneinfo.ZoneInfo(STAMP_ZONE)
+    wall = datetime.datetime(int(stamp[:4]), *(int(stamp[i:i + 2]) for i in range(4, 12, 2)))
+    utc = wall.replace(tzinfo=zone).astimezone(datetime.timezone.utc)
+    if utc.astimezone(zone).replace(tzinfo=None) != wall:
+        raise ValueError("the clocks skipped that time")
+    utc + SETTLE  # A stamp too late to settle overflows here, where it's caught.
+    return utc
+
+
+def page_builds(page, minor):
+    """[(version, stamp time)] of the builds one release page lists."""
+    where = f"the {minor[0]}.{minor[1]} page"
+    if page.count(META) != 1:
+        raise SiteError(f"{where} has no single build list")
+    block, closed, _ = page.split(META)[1].partition("</div>")
+    entries = list(BUILD_ENTRY.finditer(block))
+    if not closed or "<div" in block or not entries or len(entries) != len(re.findall(r"<a\b", block)):
+        raise SiteError(f"{where}'s build list doesn't parse")
+    builds = []
+    for entry in entries:
+        stamp, version = entry[1], entry[2]
+        if parse(version)[:2] != minor:
+            raise SiteError(f"{where} lists another release's build")
+        try:
+            builds.append((version, stamp_time(stamp)))
+        except (ValueError, OverflowError, zoneinfo.ZoneInfoNotFoundError) as error:
+            raise SiteError(f"{where}'s build stamp: {type(error).__name__}") from None
+    return builds
+
+
+def read_changelog(base, since):
+    """{version: earliest build time} of the releases from `since`'s minor on."""
+    wanted = [m for m in feed_minors(fetch_text(base, "feed.xml")) if m >= parse(since)[:2]]
+    if len(wanted) > MAX_PAGES:
+        raise SiteError(f"the feed lists {len(wanted)} releases to read, over the limit of {MAX_PAGES}")
+    builds = {}
+    for major, minor in wanted:
+        name = f"{major}.{minor}.html" if "://" not in base else f"{major}.{minor}"
+        for version, at in page_builds(fetch_text(base, name), (major, minor)):
+            builds[version] = min(at, builds.get(version, at))
+    return builds
+
+
+def site_builds(base, since):
+    """read_changelog under one deadline: a socket timeout alone doesn't stop a server that trickles."""
+    done = []
+
+    def work():
+        try:
+            done.append((read_changelog(base, since), None))
+        except Exception as error:
+            done.append((None, error))
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(SITE_DEADLINE)
+    if not done:
+        raise SiteError(f"{base}: TimeoutError")
+    builds, error = done[0]
+    if isinstance(error, SiteError):
+        raise error
+    if error:
+        raise SiteError(f"{base}: {type(error).__name__}")
+    return builds
+
+
+def upstream_history(ref):
+    """[(sha, committer time)] of the ref's first-parent line, newest first."""
+    out = git("log", "--first-parent", "--format=%H %ct", ref, "--").stdout
+    return [(sha, int(at)) for sha, at in (line.split() for line in out.splitlines())]
+
+
+def upstream_bumps(ref, above):
+    """{version: oldest first-parent commit that changed VERSION to it}, for versions above `above`."""
+    def version(rev):
+        done = git("show", f"{rev}:VERSION", ok=(0, 128))
+        return done.stdout.strip() if done.returncode == 0 else None
+
+    bumps = {}
+    for sha in reversed(git("log", "--first-parent", "--format=%H", ref, "--", "VERSION").stdout.split()):
+        now = version(sha)
+        if (now and RELEASE_VERSION.fullmatch(now) and parse(now) > parse(above) and now not in bumps
+                and version(f"{sha}^") != now):
+            bumps[now] = sha
+    return bumps
+
+
+def decide(recorded, builds, bumps, history, now, is_ancestor):
+    """What to do with each version above the map's highest, ascending.
+
+    `recorded` is the map, `builds` {version: build time}, `bumps` {version: sha}, `history` upstream's
+    first-parent (sha, committer time) newest first. Returns (kind, version, detail) with kind "record"
+    (detail: sha), "wait" (detail: when) or "refuse" (detail: why).
+    """
+    previous = recorded[-1] if recorded else None
+    decisions = []
+    for version in sorted(set(builds) | set(bumps), key=parse):
+        if recorded and parse(version) <= parse(recorded[-1][0]):
+            continue
+        sha = bumps.get(version)
+        if sha is None:
+            moment = builds[version] + SETTLE
+            if moment > now:
+                # Nothing above a waiting version is recorded, or it could never be.
+                decisions.append(("wait", version, moment))
+                break
+            # The first of equals is the one nearer the tip.
+            sha = max((c for c in history if c[1] <= moment.timestamp()), key=lambda c: c[1], default=(None,))[0]
+            if sha is None:
+                decisions.append(("refuse", version, "upstream has no commit that old"))
+                continue
+            if previous:
+                (major, minor), (was_major, was_minor) = parse(version)[:2], parse(previous[0])[:2]
+                if major != was_major or minor > was_minor + 2:
+                    decisions.append(("refuse", version, f"too far above {previous[0]}; add it to the map by hand"))
+                    continue
+        if previous and (sha == previous[1] or not is_ancestor(previous[1], sha)):
+            decisions.append(("refuse", version, f"{sha[:12]} has nothing past {previous[0]}'s commit"))
+            continue
+        decisions.append(("record", version, sha))
+        previous = (version, sha)
+    return decisions
+
+
+def plan_versions(recorded, ref, changelog, now):
+    """decide() against upstream's `ref` and the changelog; SiteError when the changelog can't be read."""
+    since = recorded[-1][0]
+    builds = site_builds(changelog, since)
+
+    def is_ancestor(older, newer):
+        return git("merge-base", "--is-ancestor", older, newer, ok=(0, 1, 128)).returncode == 0
+
+    return decide(recorded, builds, upstream_bumps(ref, since), upstream_history(ref), now, is_ancestor)
+
+
+def decision_line(kind, version, detail):
+    if kind == "record":
+        return f"record {version} {detail}"
+    if kind == "wait":
+        return f"wait {version} until {detail.strftime('%Y-%m-%dT%H:%MZ')}"
+    return f"refuse {version}: {detail}"
+
+
+def recorded_at(rev):
+    """The map in `rev`'s tree; [] when there is none, ValueError when it's damaged."""
+    return upstream_version.parse_map(upstream_version.file_at(upstream_version.resolve(rev), MAP_PATH) or "")
+
+
+def current_time(now):
+    return now or datetime.datetime.now(datetime.timezone.utc)
+
+
 class Sync:
     def __init__(self, opts):
         self.repo = opts.repo
@@ -88,6 +322,8 @@ class Sync:
         self.paths = REVIEW_PATHS + [p for p in opts.review_path or [] if p not in REVIEW_PATHS]
         self.head = f"{opts.upstream_repo.split('/')[0]}:{opts.branch}"
         self.upstream_url = opts.upstream_url
+        self.changelog = opts.changelog
+        self.now = opts.now
         self.failed = []
         self.fire = []
         server, repo, run = (os.environ.get(k) for k in ("GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_RUN_ID"))
@@ -216,33 +452,96 @@ class Sync:
         text = done.stdout.strip()
         return text if done.returncode == 0 and VERSION.fullmatch(text) else self.short()
 
+    def new_versions(self, ref):
+        """[(version, sha)] to append to canary's map. Never stops the merge."""
+        base = self.merge_into
+        try:
+            recorded = recorded_at(ref)
+        except ValueError as error:
+            self.error(base, f"{base}: {MAP_PATH} is damaged, {error}; not recording upstream versions")
+            return []
+        if not recorded:
+            notice(f"{base}: no {MAP_PATH}; not recording upstream versions")
+            return []
+        try:
+            decisions = plan_versions(recorded, f"refs/remotes/upstream/{self.branch}", self.changelog,
+                                      current_time(self.now))
+        except SiteError as error:
+            notice(f"{base}: upstream versions unchanged; can't read the changelog: {error}")
+            return []
+        except (SyncError, upstream_version.VersionError, ValueError) as error:
+            self.error(base, f"{base}: not recording upstream versions: {error}")
+            return []
+        for decision in decisions:
+            say(decision_line(*decision))
+        return [(version, sha) for kind, version, sha in decisions if kind == "record"]
+
+    def commit_map(self, tree, entries):
+        path = tree / MAP_PATH
+        lines = path.read_text(encoding="utf-8").splitlines() + [f"{version} {sha}" for version, sha in entries]
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        git("add", "--", MAP_PATH, cwd=tree)
+        git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m",
+            f"chore(upstream): Record upstream {listed(entries)}", cwd=tree)
+        return git("rev-parse", "HEAD", cwd=tree).stdout.strip()
+
+    def push_map(self, commit, entries):
+        """The map alone, for when the merge can't go with it."""
+        base = self.merge_into
+        done = git("push", "origin", f"{commit}:refs/heads/{base}", ok=(0, 1))
+        if done.returncode == 0:
+            say(f"{base}: recorded upstream {listed(entries)}")
+        else:
+            self.error(base, f"push of the version map to {base} was rejected: {done.stderr.strip()}")
+
+    def merge(self, tree):
+        """Merge upstream onto `tree` and push it; False when a pull request takes it instead."""
+        base = self.merge_into
+        ref = f"origin/{base}"
+        start = git("rev-parse", "HEAD", cwd=tree).stdout.strip()
+        merged = git("-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "--no-edit", "-m",
+                     f"chore(upstream): Merge upstream {self.version()} into {base}", self.tip,
+                     cwd=tree, ok=(0, 1))
+        if merged.returncode != 0:
+            conflicts = names(git("diff", "-z", "--name-only", "--diff-filter=U", cwd=tree).stdout)
+            if not conflicts:
+                raise SyncError(f"merge into {base} failed: {(merged.stderr or merged.stdout).strip()}")
+            git("merge", "--abort", cwd=tree)
+            self.ensure_pr(base, "conflicts", conflicts)
+            return False
+        result = git("rev-parse", "HEAD", cwd=tree).stdout.strip()
+        files = sorted(set(self.review_files(f"{ref}..{self.tip}")) | set(names(
+            git("diff", "-z", "--name-only", start, result, "--", *self.paths).stdout)))
+        if files:
+            self.ensure_pr(base, "workflows", files)
+            return False
+        if not self.push(base, "HEAD", tree):
+            return False
+        say(f"{base}: merged {self.short()}")
+        return True
+
     def sync_merge(self):
         base = self.merge_into
         ref = f"origin/{base}"
-        if self.is_ancestor(self.tip, ref):
+        entries = self.new_versions(ref)
+        merged_already = self.is_ancestor(self.tip, ref)
+        if merged_already:
             say(f"{base}: up to date")
-            return
+            if not entries:
+                return
         scratch = Path(tempfile.mkdtemp(prefix="sync-upstream-"))
         tree = scratch / "tree"
         git("worktree", "add", "-q", "--detach", str(tree), ref)
         try:
-            merged = git("-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "--no-edit", "-m",
-                         f"chore(upstream): Merge upstream {self.version()} into {base}", self.tip,
-                         cwd=tree, ok=(0, 1))
-            if merged.returncode != 0:
-                conflicts = names(git("diff", "-z", "--name-only", "--diff-filter=U", cwd=tree).stdout)
-                if not conflicts:
-                    raise SyncError(f"merge into {base} failed: {(merged.stderr or merged.stdout).strip()}")
-                git("merge", "--abort", cwd=tree)
-                self.ensure_pr(base, "conflicts", conflicts)
-                return
-            result = git("rev-parse", "HEAD", cwd=tree).stdout.strip()
-            files = sorted(set(self.review_files(f"{ref}..{self.tip}")) | set(names(
-                git("diff", "-z", "--name-only", ref, result, "--", *self.paths).stdout)))
-            if files:
-                self.ensure_pr(base, "workflows", files)
-            elif self.push(base, "HEAD", tree):
-                say(f"{base}: merged {self.short()}")
+            commit = self.commit_map(tree, entries) if entries else None
+            pushed = False
+            try:
+                pushed = not merged_already and self.merge(tree)
+                if pushed and commit:
+                    say(f"{base}: recorded upstream {listed(entries)}")
+            finally:
+                if commit and not pushed:
+                    self.push_map(commit, entries)
         finally:
             git("worktree", "remove", "--force", str(tree), ok=(0, 128))
             shutil.rmtree(scratch, ignore_errors=True)
@@ -269,6 +568,47 @@ class Sync:
             report(f"Not synced: {' '.join(self.failed)}.")
             return 1
         return 0
+
+
+def versions(opts):
+    """Print what a sync would record and the version canary would then have; change nothing."""
+    try:
+        rev = upstream_version.resolve(opts.canary)
+        recorded = recorded_at(rev)
+        entries = list(recorded)
+        if not recorded:
+            notice(f"{opts.canary} has no {MAP_PATH}; a sync would record nothing")
+        else:
+            try:
+                decisions = plan_versions(recorded, upstream_version.resolve(opts.upstream_ref), opts.changelog,
+                                          current_time(opts.now))
+            except SiteError as error:
+                notice(f"upstream versions unchanged; can't read the changelog: {error}")
+            else:
+                for decision in decisions:
+                    print(decision_line(*decision))
+                entries += [(version, sha) for kind, version, sha in decisions if kind == "record"]
+        print(f"canary would adopt {upstream_version.version_at(rev, entries=entries)[0]}")
+    except (ValueError, upstream_version.VersionError) as error:
+        report(str(error))
+        return 1
+    return 0
+
+
+def listed(entries):
+    """"0.61.0", "0.61.0 and 0.62.0", "0.61.0, 0.62.0 and 0.63.0"."""
+    *rest, last = [version for version, _ in entries]
+    return f"{', '.join(rest)} and {last}" if rest else last
+
+
+def aware_time(text):
+    try:
+        value = datetime.datetime.fromisoformat(text)
+    except ValueError:
+        value = None
+    if value is None or value.tzinfo is None:
+        raise argparse.ArgumentTypeError("needs an ISO-8601 time with an offset")
+    return value
 
 
 def mark(repo, number, sha):
@@ -314,11 +654,19 @@ def main():
     sync.add_argument("--merge-into", default="canary")
     sync.add_argument("--review-path", action="append",
                       help=f"also review changes under PATH, besides {' and '.join(REVIEW_PATHS)}")
+    dry = commands.add_parser("versions")
+    dry.add_argument("--upstream-ref", required=True)
+    dry.add_argument("--canary", default="HEAD")
+    for command in (sync, dry):
+        command.add_argument("--changelog", default=CHANGELOG, help="URL, or a directory of feed.xml and X.Y.html")
+        command.add_argument("--now", type=aware_time)
     marker = commands.add_parser("mark-fired")
     marker.add_argument("--repo", required=True)
     marker.add_argument("--fired", required=True)
     opts = args.parse_args()
     try:
+        if opts.command == "versions":
+            return versions(opts)
         return Sync(opts).run() if opts.command == "sync" else mark_fired(opts.repo, opts.fired)
     except SyncError as error:
         report(str(error))

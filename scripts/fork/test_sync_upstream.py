@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""sync-upstream.py against scratch bare repos, a pre-receive hook that refuses workflow pushes, and a stub gh.
+"""sync-upstream.py against scratch bare repos, a pre-receive hook that refuses workflow pushes, a stub gh, and
+saved or generated changelog pages.
 
 usage: python3 -I scripts/fork/test_sync_upstream.py
 """
+import contextlib
+import datetime
+import http.server
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -11,10 +17,56 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).with_name("sync-upstream.py")
 REAL_GIT = shutil.which("git")
+spec = importlib.util.spec_from_file_location("sync_upstream", SCRIPT)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+MAP = module.MAP_PATH
+FIXTURES = Path(__file__).with_name("fixtures") / "changelog"
+VERSION_SCRIPT = Path(__file__).with_name("upstream-version.py")
+
+
+def utc(*parts):
+    return datetime.datetime(*parts, tzinfo=datetime.timezone.utc)
+
+
+def fixture_history():
+    """[(sha, committer time, VERSION)] of upstream's first-parent line, newest first."""
+    lines = (FIXTURES / "upstream-main.txt").read_text().splitlines()
+    return [(sha, int(at), version) for sha, at, version in (line.split() for line in lines)]
+
+
+def fixture_builds():
+    builds = {}
+    for minor in range(56, 61):
+        builds.update(module.page_builds((FIXTURES / f"0.{minor}.html").read_text(), (0, minor)))
+    return builds
+
+
+def feed_of(*minors):
+    links = "".join(f"<item><link>https://yetanotherbrowser.com/changelog/{m}</link></item>\n" for m in minors)
+    return f"<rss><channel>\n{links}</channel></rss>\n"
+
+
+def page_of(version, stamp):
+    return (f'<html><div class="cl-meta"><span>Build <span><a href="/changelog/nightly/{stamp}">{version}</a>'
+            '</span></span></div></html>')
+
+
+def write_site(directory, *releases):
+    """A changelog directory of (version, stamp) releases."""
+    directory.mkdir(exist_ok=True)
+    minors = [version.rsplit(".", 1)[0] for version, _ in releases]
+    (directory / "feed.xml").write_text(feed_of(*minors))
+    for minor, (version, stamp) in zip(minors, releases):
+        (directory / f"{minor}.html").write_text(page_of(version, stamp))
+    return str(directory)
 
 # GitHub's refusal, as a hook: a new commit that differs from its first parent under .github/workflows/ (or refuse-path).
 HOOK = r"""#!/bin/sh
@@ -478,6 +530,442 @@ class SyncUpstreamTest(unittest.TestCase):
             self.assertNotEqual(done.returncode, 0, extra)
             self.assertIn("HTTP 422", done.stderr)
         self.assertEqual(self.s.prs(), [])
+
+
+# Far enough ahead that the scratch repos' own commits, made now, are older than every build.
+RELEASES = [("0.60.0", "208912312300"), ("0.61.0", "209001020000"), ("0.62.0", "209001040000"),
+            ("0.63.0", "209001060000")]
+LATER = "2090-02-01T00:00:00Z"
+
+
+class VersionMapSyncTest(unittest.TestCase):
+    """Canary carries a map ending at 0.60.0; upstream then releases."""
+
+    def setUp(self):
+        self.s = Scratch(self)
+        self.base = self.s.upstream_tip()
+        self.s.on_origin("canary", MAP, f"0.60.0 {self.base}\n")
+        self.site = write_site(self.s.root / "site", *RELEASES)
+
+    def ok(self, done):
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def upstream_at(self, when, path, text):
+        with mock.patch.dict(self.s.env, {"GIT_COMMITTER_DATE": when}):
+            return self.s.upstream(path, text)
+
+    def three_releases(self):
+        """One upstream commit under each release's build."""
+        return [self.upstream_at(f"2090-01-0{day}T00:00:00Z", "Sources/a.txt", f"{day}\n") for day in (1, 3, 5)]
+
+    def sync(self, *extra):
+        return self.s.sync("--changelog", self.site, "--now", LATER, *extra)
+
+    def canary_map(self):
+        return self.s.git("show", f"refs/heads/canary:{MAP}", cwd=self.s.origin_git).splitlines()
+
+    def expected_map(self, shas):
+        return [f"0.60.0 {self.base}"] + [f"0.{61 + i}.0 {sha}" for i, sha in enumerate(shas)]
+
+    def version(self, rev):
+        done = subprocess.run([sys.executable, "-I", str(VERSION_SCRIPT), "--commit", rev], cwd=self.s.origin_git,
+                              env=self.s.env, capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.strip()
+
+    def parents(self, rev):
+        return self.s.git("rev-list", "--parents", "-n1", rev, cwd=self.s.origin_git).split()[1:]
+
+    def pushes(self):
+        return [line for line in self.s.git_log.read_text().splitlines() if line.startswith("push ")]
+
+    def test_three_releases_during_an_outage_then_one_merge(self):
+        self.s.on_origin("canary", "Sources/a.txt", "fork edit\n")
+        before = self.s.ref("canary")
+        shas = self.three_releases()
+        done = self.sync()
+        self.ok(done)
+        self.assertEqual([p["base"] for p in self.s.prs() if p["base"] == "canary"], ["canary"])
+        self.assertEqual(self.canary_map(), self.expected_map(shas))
+        self.assertEqual(self.parents("refs/heads/canary"), [before])
+        self.assertEqual(self.s.git("log", "-1", "--format=%s", "refs/heads/canary", cwd=self.s.origin_git),
+                         "chore(upstream): Record upstream 0.61.0, 0.62.0 and 0.63.0")
+        self.assertEqual(self.version("refs/heads/canary"), "0.60.0")
+
+        mapped = self.s.ref("canary")
+        self.upstream_at("2090-01-07T00:00:00Z", "Sources/a.txt", "fork edit\n")
+        self.s.git_log.unlink()
+        self.ok(self.sync())
+        self.assertEqual(len([p for p in self.pushes() if p.endswith("refs/heads/canary")]), 1)
+        self.assertEqual(self.parents("refs/heads/canary"), [mapped, self.s.upstream_tip()])
+        self.assertEqual(self.version("refs/heads/canary"), "0.63.0")
+
+        # A merge that stops at 0.61.0's commit has 0.61.0 and nothing newer.
+        self.s.git("fetch", "-q", "origin", cwd=self.s.fork)
+        self.s.git("checkout", "-q", "-B", "partial", mapped, cwd=self.s.fork)
+        self.s.git("fetch", "-q", str(self.s.upstream_git), "main", cwd=self.s.fork)
+        self.s.git("merge", "-q", "--no-edit", "-X", "ours", shas[0], cwd=self.s.fork)
+        out = subprocess.run([sys.executable, "-I", str(VERSION_SCRIPT)], cwd=self.s.fork, env=self.s.env,
+                             capture_output=True, text=True)
+        self.assertEqual(out.stdout, "0.61.0\n", out.stderr)
+
+    def test_a_clean_merge_pushes_map_and_merge_together(self):
+        before = self.s.ref("canary")
+        shas = self.three_releases()
+        done = self.sync()
+        self.ok(done)
+        self.assertEqual(len([p for p in self.pushes() if p.endswith("refs/heads/canary")]), 1)
+        record, upstream = self.parents("refs/heads/canary")
+        self.assertEqual((upstream, self.parents(record)), (shas[-1], [before]))
+        self.assertIn("canary: recorded upstream 0.61.0, 0.62.0 and 0.63.0", done.stdout)
+        self.assertEqual(self.s.git("worktree", "list", "--porcelain", cwd=self.s.checkout).count("worktree "), 1)
+
+    def test_a_version_bump_is_recorded_at_once(self):
+        bump = self.upstream_at("2090-01-01T00:00:00Z", "VERSION", "0.61.0\n")
+        self.upstream_at("2090-01-01T01:00:00Z", "Sources/a.txt", "1\n")
+        # 0.61.0's build isn't three hours old yet.
+        self.ok(self.s.sync("--changelog", self.site, "--now", "2090-01-02T09:00:00Z"))
+        self.assertEqual(self.canary_map(), self.expected_map([bump]))
+
+    def test_a_later_sync_commit_leaves_a_recorded_version_alone(self):
+        self.site = write_site(self.s.root / "one", RELEASES[1])
+        sha = self.upstream_at("2090-01-01T00:00:00Z", "Sources/a.txt", "1\n")
+        self.ok(self.sync())
+        self.upstream_at("2090-01-01T01:00:00Z", "VERSION", "0.61.0\n")
+        self.ok(self.sync())
+        self.assertEqual(self.canary_map(), self.expected_map([sha]))
+        self.assertEqual(self.version("refs/heads/canary"), "0.61.0")
+
+    def test_a_map_without_a_final_newline_is_appended_to_cleanly(self):
+        self.s.on_origin("canary", MAP, f"0.60.0 {self.base}")
+        sha = self.upstream_at("2090-01-01T00:00:00Z", "Sources/a.txt", "1\n")
+        self.ok(self.sync())
+        self.assertEqual(self.canary_map(), self.expected_map([sha]))
+
+    def test_an_unreadable_site_leaves_the_map_and_merges(self):
+        self.three_releases()
+        done = self.s.sync("--changelog", str(self.s.root / "nowhere"), "--now", LATER)
+        self.ok(done)
+        self.assertIn("::notice::canary: upstream versions unchanged", done.stdout)
+        self.assertEqual(self.canary_map(), self.expected_map([]))
+        self.assertIn("canary: merged", done.stdout)
+
+    def test_canary_up_to_date_gets_a_map_only_push(self):
+        self.upstream_at("2090-01-01T00:00:00Z", "Sources/a.txt", "1\n")
+        self.ok(self.s.sync("--changelog", self.site, "--now", "2090-01-01T00:00:00Z"))
+        self.assertEqual(self.canary_map(), self.expected_map([]))
+        merged = self.s.ref("canary")
+        done = self.sync()
+        self.ok(done)
+        self.assertIn("canary: up to date", done.stdout)
+        self.assertEqual(self.parents("refs/heads/canary"), [merged])
+        self.assertEqual(self.canary_map(), self.expected_map([self.s.upstream_tip()]))
+
+    def test_the_map_is_pushed_alone_when_a_pull_request_takes_the_merge(self):
+        for name, setup in (("workflow", lambda: self.s.upstream(".github/workflows/ci.yml", "name: ci2\n")),
+                            ("refused", lambda: (self.s.origin_git / "refuse-path").write_text("Sources/\n"))):
+            with self.subTest(name):
+                self.setUp()
+                before = self.s.ref("canary")
+                shas = self.three_releases()
+                setup()
+                self.ok(self.sync())
+                self.assertEqual(self.parents("refs/heads/canary"), [before])
+                self.assertEqual(self.canary_map(), self.expected_map(shas))
+                self.assertIn("canary", [p["base"] for p in self.s.prs()])
+
+    def test_the_map_is_pushed_even_when_the_pull_request_fails(self):
+        shas = self.three_releases()
+        self.s.upstream(".github/workflows/ci.yml", "name: ci2\n")
+        self.s.set_state({"prs": [], "fail_posts": True})
+        self.assertEqual(self.sync().returncode, 1)
+        self.assertEqual(self.canary_map(), self.expected_map(shas))
+
+    def test_a_rejected_map_only_push_is_an_error(self):
+        self.upstream_at("2090-01-01T00:00:00Z", "Sources/a.txt", "1\n")
+        self.ok(self.s.sync())
+        (self.s.origin_git / "reject-other").touch()
+        done = self.sync()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("push of the version map to canary was rejected", done.stdout)
+
+    def test_a_damaged_map_is_an_error_and_canary_still_merges(self):
+        self.s.on_origin("canary", MAP, "0.60.0 nonsense\n")
+        tip = self.upstream_at("2090-01-01T00:00:00Z", "Sources/a.txt", "1\n")
+        done = self.sync()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is damaged", done.stdout)
+        self.assertEqual(self.s.git("rev-parse", "refs/heads/canary^2", cwd=self.s.origin_git), tip)
+        self.assertEqual(self.canary_map(), ["0.60.0 nonsense"])
+
+
+class ParserTest(unittest.TestCase):
+    PAGE = (FIXTURES / "0.60.html").read_text()
+    ANCHOR = '<a href="/changelog/nightly/202612100317">0.60.0</a>'
+
+    def test_the_feed_gives_the_mac_releases_only(self):
+        feed = (FIXTURES / "feed.xml").read_text()
+        self.assertIn("/changelog/iphone-", feed)
+        self.assertEqual(module.feed_minors(feed), [(0, minor) for minor in range(55, 61)])
+
+    def test_each_page_gives_its_build(self):
+        # Stamps are Los Angeles time, eight hours behind UTC in December.
+        self.assertEqual(fixture_builds(), {
+            "0.56.1": utc(2026, 12, 2, 7, 43), "0.57.0": utc(2026, 12, 2, 21, 27),
+            "0.58.0": utc(2026, 12, 4, 0, 28), "0.59.0": utc(2026, 12, 5, 8, 44),
+            "0.60.0": utc(2026, 12, 10, 11, 17)})
+
+    def test_an_ambiguous_fall_back_time_takes_the_first(self):
+        self.assertEqual(module.stamp_time("202611010130"), utc(2026, 11, 1, 8, 30))
+
+    def site(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        directory = Path(tmp.name)
+        (directory / "feed.xml").write_text(feed_of("0.60"))
+        (directory / "0.60.html").write_text(self.PAGE)
+        return directory
+
+    def refused(self, directory):
+        with self.assertRaises(module.SiteError) as caught:
+            module.site_builds(str(directory), "0.60.0")
+        message = str(caught.exception)
+        for text in ("::error::", "\n", "$("):
+            self.assertNotIn(text, message)
+        return message
+
+    def test_refuses_pages_that_do_not_parse(self):
+        self.assertIn(self.ANCHOR, self.PAGE)
+        stamp, version = "202612100317", "0.60.0"
+        anchors = [self.ANCHOR.replace(version, bad) for bad in
+                   ("0.60", "0.60.0.1", "0.60.0-rc1", "0.61.0", "0.60.99999", "0.60.0 $(x)", "\n::error::x",
+                    "0.\u0666\u0660.0")]
+        anchors += [self.ANCHOR.replace(stamp, bad) for bad in
+                    ("2026121003170", "20261210031", "202613100317", "202603080230", "999912312359",
+                     "999912311400")]
+        anchors += ["", self.ANCHOR + '<a href="https://evil.example/">0.60.1</a>']
+        pages = [self.PAGE.replace(self.ANCHOR, anchor) for anchor in anchors]
+        pages += [self.PAGE.replace(self.ANCHOR, "").replace("</body>", self.ANCHOR + "</body>"),
+                  self.PAGE.replace('class="cl-meta"', 'class="other"')]
+        directory = self.site()
+        for number, page in enumerate(pages):
+            with self.subTest(number):
+                (directory / "0.60.html").write_text(page)
+                self.refused(directory)
+
+    def test_refuses_bad_bodies_and_feeds(self):
+        directory = self.site()
+        for name, body in (("0.60.html", b"\xff\xfe"), ("0.60.html", b" " * (module.MAX_BODY + 1)),
+                           ("feed.xml", b"<rss></rss>"), ("feed.xml", feed_of("0.60").encode()[:-10]),
+                           ("feed.xml", feed_of(*(f"0.{m}" for m in range(60, 67))).encode())):
+            with self.subTest(name=name, size=len(body)):
+                saved = (directory / name).read_bytes()
+                (directory / name).write_bytes(body)
+                self.refused(directory)
+                (directory / name).write_bytes(saved)
+
+
+class HistoryTest(unittest.TestCase):
+    """The rules against upstream's real history up to 92d965a and the saved pages."""
+
+    def setUp(self):
+        lines = fixture_history()
+        self.history = [(sha, at) for sha, at, _ in lines]
+        self.order = [sha for sha, _, _ in lines]
+        self.bumps = {version: sha for (sha, _, version), (_, _, before) in zip(lines, lines[1:])
+                      if version != before}
+
+    def is_ancestor(self, older, newer):
+        return self.order.index(older) >= self.order.index(newer)
+
+    def recorded(self, decisions):
+        return {version: sha[:7] for kind, version, sha in decisions if kind == "record"}
+
+    def test_records_each_release_and_refuses_the_one_without_code(self):
+        decisions = module.decide([], fixture_builds(), self.bumps, self.history, utc(2026, 12, 14), self.is_ancestor)
+        self.assertEqual(self.recorded(decisions), {
+            "0.56.0": "2511147", "0.56.1": "a5317a5", "0.57.0": "1b610fb", "0.59.0": "4453fc9", "0.60.0": "92d965a"})
+        self.assertEqual([version for kind, version, _ in decisions if kind == "refuse"], ["0.58.0"])
+
+    def test_the_stamp_rule_alone_agrees_with_the_bumps(self):
+        builds = fixture_builds()
+        del builds["0.58.0"]
+        decisions = module.decide([], builds, {}, self.history, utc(2026, 12, 14), self.is_ancestor)
+        self.assertEqual(self.recorded(decisions),
+                         {"0.56.1": "a5317a5", "0.57.0": "1b610fb", "0.59.0": "4453fc9", "0.60.0": "92d965a"})
+
+
+class DecideTest(unittest.TestCase):
+    # Commits c1 (oldest) to c5, one a day.
+    HISTORY = [(f"c{day}", int(utc(2026, 1, day).timestamp())) for day in range(5, 0, -1)]
+
+    def decide(self, builds, bumps=None, recorded=(("0.1.0", "c1"),), now=utc(2026, 2, 1), history=None):
+        line = [sha for sha, _ in self.HISTORY]
+        return module.decide(list(recorded), builds, bumps or {}, history or self.HISTORY, now,
+                             lambda a, b: a in line and line.index(a) >= line.index(b))
+
+    def test_a_bump_beats_the_stamp(self):
+        self.assertEqual(self.decide({"0.2.0": utc(2026, 1, 4)}, {"0.2.0": "c2"}), [("record", "0.2.0", "c2")])
+
+    def test_the_stamp_takes_the_tip_three_hours_later(self):
+        self.assertEqual(self.decide({"0.2.0": utc(2026, 1, 2, 21)}), [("record", "0.2.0", "c3")])
+        self.assertEqual(self.decide({"0.2.0": utc(2026, 1, 2, 20, 59)}), [("record", "0.2.0", "c2")])
+
+    def test_nothing_is_recorded_from_a_waiting_version_up(self):
+        builds = {"0.2.0": utc(2026, 1, 3), "0.3.0": utc(2026, 1, 4)}
+        self.assertEqual(self.decide(builds, {"0.3.0": "c5"}, now=utc(2026, 1, 3, 2)),
+                         [("wait", "0.2.0", utc(2026, 1, 3, 3))])
+        self.assertEqual([d[:2] for d in self.decide(builds, {"0.3.0": "c5"}, now=utc(2026, 1, 3, 3))],
+                         [("record", "0.2.0"), ("record", "0.3.0")])
+
+    def test_refuses_what_it_cannot_place(self):
+        for builds, recorded, why in (
+                ({"0.2.0": utc(2025, 1, 1)}, (("0.1.0", "c1"),), "no commit"),
+                ({"0.4.0": utc(2026, 1, 3)}, (("0.1.0", "c1"),), "too far"),
+                ({"1.1.0": utc(2026, 1, 3)}, (("0.1.0", "c1"),), "too far"),
+                ({"0.2.0": utc(2026, 1, 3)}, (("0.1.0", "c3"),), "nothing past"),
+                ({"0.2.0": utc(2026, 1, 3)}, (("0.1.0", "gone"),), "nothing past")):
+            with self.subTest(why=why, builds=builds):
+                (kind, _, reason), = self.decide(builds, recorded=recorded)
+                self.assertEqual(kind, "refuse")
+                self.assertIn(why, reason)
+
+    def test_a_bump_may_jump(self):
+        self.assertEqual(self.decide({}, {"1.0.0": "c3"}), [("record", "1.0.0", "c3")])
+
+    def test_a_refused_version_does_not_stop_the_next(self):
+        decisions = self.decide({"0.2.0": utc(2026, 1, 1), "0.3.0": utc(2026, 1, 3)})
+        self.assertEqual([d[:2] for d in decisions], [("refuse", "0.2.0"), ("record", "0.3.0")])
+
+    def test_versions_at_or_below_the_map_are_ignored(self):
+        recorded = (("0.1.0", "c1"), ("0.3.0", "c3"))
+        self.assertEqual(self.decide({"0.2.0": utc(2026, 1, 4)}, {"0.3.0": "c5"}, recorded=recorded), [])
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.endswith("/away"):
+            self.send_response(302)
+            self.send_header("Location", f"http://localhost:{self.server.server_port}/changelog/ok")
+        elif self.path.endswith("/near"):
+            self.send_response(302)
+            self.send_header("Location", "/changelog/ok")
+        elif self.path.endswith("/slow"):
+            time.sleep(1)
+            return
+        elif self.path.endswith("/short"):
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+        elif self.path.endswith("/ok"):
+            self.send_response(200)
+        else:
+            self.send_response(500, "::error::reason")
+        self.end_headers()
+        if self.path.endswith(("/ok", "/short")):
+            self.wfile.write(b"fine")
+
+    def log_message(self, *args):
+        pass
+
+
+class FetchTest(unittest.TestCase):
+    def setUp(self):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{server.server_port}/changelog"
+        patch = mock.patch.dict(os.environ, {"no_proxy": "*"})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def refused(self, name):
+        with self.assertRaises(module.SiteError) as caught:
+            module.fetch_text(self.base, name)
+        return str(caught.exception)
+
+    def test_reads_a_page_and_follows_a_redirect_on_site(self):
+        self.assertEqual(module.fetch_text(self.base, "ok"), "fine")
+        self.assertEqual(module.fetch_text(self.base, "near"), "fine")
+
+    def test_refuses_a_redirect_off_site(self):
+        self.assertEqual(self.refused("away"), f"{self.base}/away: HTTP 302")
+
+    def test_an_error_status_carries_no_server_text(self):
+        self.assertEqual(self.refused("boom"), f"{self.base}/boom: HTTP 500")
+
+    def test_refuses_a_cut_off_body(self):
+        self.assertIn(f"{self.base}/short: ", self.refused("short"))
+
+    def test_a_slow_response_times_out(self):
+        with mock.patch.object(module, "TIMEOUT", 0.2):
+            self.assertIn("Timeout", self.refused("slow"))
+
+    def test_the_whole_read_has_a_deadline(self):
+        with mock.patch.object(module, "SITE_DEADLINE", 0.2), \
+                mock.patch.object(module, "read_changelog", lambda *_: time.sleep(1)):
+            with self.assertRaises(module.SiteError) as caught:
+                module.site_builds(self.base, "0.60.0")
+        self.assertIn("TimeoutError", str(caught.exception))
+
+
+class DryRunTest(unittest.TestCase):
+    """`versions` over the saved pages and a replay of upstream's history: the same times and VERSIONs."""
+
+    def setUp(self):
+        self.s = Scratch(self)
+        repo = self.s.root / "replay"
+        self.s.git("init", "-q", "-b", "upstream", str(repo))
+        history = fixture_history()[::-1]
+        stream = []
+        for mark, (_, at, version) in enumerate(history, 1):
+            text = f"{version}\n"
+            stream += ["commit refs/heads/upstream", f"mark :{mark}", f"committer t <t@example.com> {at} +0000",
+                       "data 1", "c", "M 644 inline VERSION", f"data {len(text)}", text]
+        subprocess.run([REAL_GIT, "fast-import", "--quiet"], cwd=repo, env=self.s.env, check=True,
+                       input="\n".join(stream), capture_output=True, text=True)
+        shas = self.s.git("rev-list", "--reverse", "upstream", cwd=repo).split()
+        self.replayed = {real[:7]: sha for (real, _, _), sha in zip(history, shas)}
+        self.s.git("checkout", "-q", "-b", "canary", "upstream", cwd=repo)
+        self.s.write(repo, MAP, f"0.56.0 {self.replayed['2511147']}\n")
+        self.s.commit(repo, "map")
+        self.repo = repo
+
+    def versions(self, *extra):
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), "versions", "--upstream-ref", "upstream",
+                               "--canary", "canary", *extra], cwd=self.repo, env=self.s.env,
+                              capture_output=True, text=True)
+
+    def state(self):
+        return (self.s.git("for-each-ref", cwd=self.repo), self.s.git("status", "--porcelain", cwd=self.repo),
+                (self.repo / MAP).read_text())
+
+    def test_prints_the_decisions_and_changes_nothing(self):
+        before = self.state()
+        done = self.versions("--changelog", str(FIXTURES), "--now", "2026-12-14T00:00:00+00:00")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        sha = self.replayed
+        self.assertEqual(done.stdout.splitlines(), [
+            f"record 0.56.1 {sha['a5317a5']}", f"record 0.57.0 {sha['1b610fb']}",
+            f"refuse 0.58.0: {sha['1b610fb'][:12]} has nothing past 0.57.0's commit",
+            f"record 0.59.0 {sha['4453fc9']}", f"record 0.60.0 {sha['92d965a']}", "canary would adopt 0.60.0"])
+        self.assertEqual(self.state(), before)
+
+    def test_says_when_a_version_is_still_settling(self):
+        done = self.versions("--changelog", str(FIXTURES), "--now", "2026-12-10T12:00:00+00:00")
+        self.assertEqual(done.stdout.splitlines()[-2:],
+                         ["wait 0.60.0 until 2026-12-10T14:17Z", "canary would adopt 0.59.0"], done.stderr)
+
+    def test_an_unreadable_site_still_answers(self):
+        done = self.versions("--changelog", str(self.s.root / "nowhere"))
+        self.assertEqual(done.returncode, 0, done.stdout)
+        # VERSION at the tip is the floor.
+        self.assertEqual(done.stdout.splitlines()[-1], "canary would adopt 0.59.0")
+
+    def test_now_needs_an_offset(self):
+        done = self.versions("--now", "2090-01-01T00:00:00")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("offset", done.stderr)
 
 
 class FireTest(unittest.TestCase):

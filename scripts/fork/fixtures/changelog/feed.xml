@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+<title>What’s New in Yab</title>
+<link>https://yetanotherbrowser.com/changelog</link>
+<atom:link href="https://yetanotherbrowser.com/changelog/feed.xml" rel="self" type="application/rss+xml"/>
+<description>Every version of Yab, Yet Another Browser, newest first.</description>
+<language>en</language>
+<lastBuildDate>Thu, 10 Dec 2026 12:47:14 GMT</lastBuildDate>
+<item>
+<title>Yab 0.60: Pins kept across restarts, Chromium downloads that finish, and snippets in Chromium tabs</title>
+<link>https://yetanotherbrowser.com/changelog/0.60</link>
+<guid isPermaLink="true">https://yetanotherbrowser.com/changelog/0.60</guid>
+<pubDate>Thu, 10 Dec 2026 12:47:14 GMT</pubDate>
+<description><![CDATA[<p>Pins kept across restarts, Chromium downloads that finish, and snippets in Chromium tabs</p><h3>Improved</h3><ul><li><b>Air Traffic Control</b> Routes can be put in your own order by dragging them.</li><li><b>Spaces</b> One push of the side wheel turns one space, and a sideways swipe no longer scrolls the space you left.</li><li><b>Links</b> Opening a link drops the same tracking names Copy Link drops, in WebKit and Chromium tabs.</li></ul><h3>Fixed</h3><ul><li><b>Pinned tabs</b> A pin or kept tab showing an error page, a data page or no page at all comes back after a restart, an update or a crash, where it was lost and, with sync on, removed on your other Macs too.</li><li><b>Downloads</b> Closing the tab a Chromium download started in no longer stops the download, and Try Again resumes it in the same row instead of starting a second file.</li><li><b>Sync</b> Joining sync on another Mac no longer removes extensions you installed there; sync removes an extension only after you removed it yourself.</li><li><b>Text expanders</b> Raycast snippets, espanso and other text expanders paste into fields of Chromium tabs, where only the keyword was typed.</li><li><b>Battery</b> Quitting Yab ends the helpers extensions such as 1Password started, where one could stay running.</li><li><b>Developer tools</b> F12 in a Chromium tab opens Yab's developer tools again, where it crashed and reloaded every Chromium tab.</li><li><b>Shortcuts</b> A Command shortcut Yab doesn't use reaches a Chromium page once, and an extension's shortcut goes to the extension.</li><li><b>Editing keys</b> Control editing keys such as Control-A and Control-E work in fields of Chromium tabs.</li><li><b>Full screen</b> Tab and Shift-Tab leave a Chromium video's full screen first in a full-screen window.</li><li><b>Video sites</b> Tabs of a site with many videos no longer share one page process, so one busy tab doesn't slow the others.</li><li><b>Hang card</b> Going back to a page in a Chromium tab no longer shows a false &quot;page is not responding&quot; card while you scroll.</li><li><b>Extensions</b> With several extensions on a site, Yab's own features on its pages (forms, passkeys, the floating video) keep working, where extension scripts crowded them out.</li><li><b>Fonts</b> A site's own font set on the page wins over the default font you picked.</li><li><b>Look Up</b> Searching selected text from the text menu searches in Yab, where it opened Safari.</li><li><b>Windows</b> Tabs and notices an agent task opens stay in the window the task started in, and a closed window that showed a question frees its memory.</li><li><b>Sidebar</b> A tab can be dropped between two closed folders.</li><li><b>Sign-in</b> When a sign-in returns to a local address nothing answers yet, the tab shows that address, where it stayed on the provider's page.</li><li><b>Camera and microphone</b> Chromium tabs can use the camera and microphone with a remembered permission, which is checked against macOS's own setting first.</li><li><b>Mail</b> A mailto: link with several addresses writes to all of them, newsletter previews read as words, and a time typed in words for Send Later is kept.</li><li><b>Gemini</b> The model picker lists Gemini's models and efforts as Gemini reports them.</li></ul>]]></description>
+</item>
+<item>
+<title>Yab 0.59: Addresses, private tabs and interrupted downloads</title>
+<link>https://yetanotherbrowser.com/changelog/0.59</link>
+<guid isPermaLink="true">https://yetanotherbrowser.com/changelog/0.59</guid>
+<pubDate>Sat, 05 Dec 2026 09:53:52 GMT</pubDate>
+<description><![CDATA[<p>Addresses, private tabs and interrupted downloads</p><h3>Fixed</h3><ul><li><b>Address field</b> Typing the start of a site address favors its home page over an article reached by following links.</li><li><b>Private windows</b> Choosing a site that is open in a regular window keeps browsing in the private window.</li><li><b>Downloads</b> Try Again can resume an interrupted Chromium download after its tab closes.</li><li><b>Apple Passwords</b> On a username-only sign-in page, choosing an account can fill the original field after authentication takes focus.</li><li><b>Extensions</b> Spaces reuse the same executable launcher for 1Password. A native helper that closes its output is cleaned up even if it keeps running.</li></ul>]]></description>
+</item>
+<item>
+<title>Yab 0.58: Agent tasks keep fewer tabs open, and a lost ChatGPT sign-in hands tasks on</title>
+<link>https://yetanotherbrowser.com/changelog/0.58</link>
+<guid isPermaLink="true">https://yetanotherbrowser.com/changelog/0.58</guid>
+<pubDate>Fri, 04 Dec 2026 01:59:47 GMT</pubDate>
+<description><![CDATA[<p>Agent tasks keep fewer tabs open, and a lost ChatGPT sign-in hands tasks on</p><h3>Fixed</h3><ul><li><b>Agent tabs</b> Agents close pages once they have read them and reuse a tab, where a long task filled your tab list.</li><li><b>Plans</b> When ChatGPT's sign-in has expired, tasks and routines start on another plan, where they failed.</li><li><b>Gemini</b> Gemini moves a tab to the next page, where it opened a new tab after a refused step.</li></ul>]]></description>
+</item>
+<item>
+<title>Yab 0.57: Tasks move to another plan when Claude is signed out</title>
+<link>https://yetanotherbrowser.com/changelog/0.57</link>
+<guid isPermaLink="true">https://yetanotherbrowser.com/changelog/0.57</guid>
+<pubDate>Wed, 02 Dec 2026 22:19:00 GMT</pubDate>
+<description><![CDATA[<p>Tasks move to another plan when Claude is signed out</p><h3>Fixed</h3><ul><li><b>Plans</b> When Claude is signed out or out of room, tasks and routines start on ChatGPT or Gemini, where they failed.</li><li><b>Sign-in</b> Yab opens one Claude sign-in page, where every waiting task opened its own. Routines never open one.</li><li><b>Model picker</b> A plan that is signed out or out of room says so in the picker, where its models could be picked and failed after sending.</li></ul>]]></description>
+</item>
+<item>
+<title>Yab 0.56: Chromium 158, with address bar, downloads and Gemini fixes</title>
+<link>https://yetanotherbrowser.com/changelog/0.56</link>
+<guid isPermaLink="true">https://yetanotherbrowser.com/changelog/0.56</guid>
+<pubDate>Wed, 02 Dec 2026 09:48:06 GMT</pubDate>
+<description><![CDATA[<p>Chromium 158, with address bar, downloads and Gemini fixes</p><h3>Added</h3><ul><li><b>View Page Source</b> The page menu on Chromium tabs opens the page's source in a new tab.</li></ul><h3>Improved</h3><ul><li><b>Chromium 158</b> Chromium tabs run on Chromium 158, with its security fixes.</li><li><b>Chromium tabs</b> Chromium tabs tell sites one language, as WebKit tabs do, and no longer preload pages or send link pings.</li><li><b>Stall reports</b> On Intel Macs, stall logs name where the main thread was stuck.</li></ul><h3>Fixed</h3><ul><li><b>Address bar</b> Addresses that contain another URL now open directly, including Wayback Machine links.</li><li><b>Day answers</b> Questions about what happened so far today use the right search terms. Morning, afternoon, and evening follow the local clock on days when it changes.</li><li><b>Memory search</b> Each result points to the first line of the matching paragraph.</li><li><b>Promises</b> Follow-up titles from channels read naturally when there is no person's name.</li><li><b>Illustrator files</b> An Illustrator file downloads as logo.ai, not logo.ai.ps or logo.ai.pdf.</li><li><b>Promises</b> A promise for &quot;early next week&quot; is due next week, not the week after. &quot;This week&quot; said on a weekend is due the coming Friday.</li><li><b>Site buttons</b> A site button that started a task goes back to working when the task continues, where it kept showing Done.</li><li><b>Settings</b> Lists in Settings no longer show blank gaps between rows.</li><li><b>Gemini tools</b> A Gemini turn that recovers from a tool error finishes, where it failed.</li><li><b>Sign-ins</b> After 0.56.0, Chromium tabs showed you signed out everywhere. Yab brings back every sign-in it still has a copy of, and keeps the ones you made since.</li></ul>]]></description>
+</item>
+<item>
+<title>Yab 0.55: Updates to pinned tabs, split views, and agent payments</title>
+<link>https://yetanotherbrowser.com/changelog/0.55</link>
+<guid isPermaLink="true">https://yetanotherbrowser.com/changelog/0.55</guid>
+<pubDate>Sat, 28 Nov 2026 19:11:17 GMT</pubDate>
+<description><![CDATA[<p>Updates to pinned tabs, split views, and agent payments</p><h3>Improved</h3><ul><li><b>Agent payments</b> Yab reads the full checkout total and its currency before applying your spending limit. If the amount is ambiguous, it asks you.</li><li><b>Task chat</b> Your conversation stays visible when you close the last tab in its window.</li></ul><h3>Fixed</h3><ul><li><b>Synced pins</b> Joining spaces keeps pins saved at different addresses even when both pages have redirected to the same sign-in screen.</li><li><b>Split View</b> The Mac keeps a split together when its tabs move to another space and sync arrives in stages.</li><li><b>Tab icons</b> A tab keeps its site icon while it reloads or wakes up.</li><li><b>Full-screen video</b> Selecting a tab with a full-screen video shows that tab.</li><li><b>Page reloads</b> Pages can reload immediately after updating their address.</li><li><b>Saved pages</b> Saving one tab as Markdown uses the same single-file behavior as saving it as text.</li></ul>]]></description>
+</item>
+<item>
+<title>Yab for iPhone 0.1.55: App Store redirects open the App Store.</title>
+<link>https://yetanotherbrowser.com/changelog/iphone-0.1.55</link>
+<guid isPermaLink="true">https://yetanotherbrowser.com/changelog/iphone-0.1.55</guid>
+<pubDate>Sun, 15 Nov 2026 20:41:57 GMT</pubDate>
+<description><![CDATA[<p>App Store redirects open the App Store.</p><h3>Fixed</h3><ul><li><b>Browsing</b> Tracked links and redirects to the App Store now open the App Store, as they do in Safari.</li></ul>]]></description>
+</item>
+<item>
+<title>Yab for iPhone 0.1.54: The first launch leans with your iPhone without stuttering.</title>
+<link>https://yetanotherbrowser.com/changelog/iphone-0.1.54</link>
+<guid isPermaLink="true">https://yetanotherbrowser.com/changelog/iphone-0.1.54</guid>
+<pubDate>Wed, 11 Nov 2026 21:19:30 GMT</pubDate>
+<description><![CDATA[<p>The first launch leans with your iPhone without stuttering.</p><h3>Fixed</h3><ul><li><b>First Launch</b> The steps no longer hitch while the drawings follow the phone: the lean is read three times a frame instead of two dozen, and only when it changed.</li><li><b>First Launch</b> The motion sensor stops when the first launch is over, instead of running for the rest of the session.</li></ul>]]></description>
+</item>
+</channel>
+</rss>
