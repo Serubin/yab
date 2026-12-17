@@ -133,7 +133,7 @@ def head_of(pr):
         return branch(name)
     # GitHub shares objects across the fork network; here origin fetches them.
     on_origin("fetch", "-q", upstream, "+refs/heads/main:refs/upstream/main")
-    return tip()
+    return state.get("upstream_head") or tip()
 def merged_tree(pr):
     done = on_origin("merge-tree", "--write-tree", f"refs/heads/{pr['base']}", pr["head"]["sha"])
     return done.stdout.split()[0] if done.returncode == 0 else None
@@ -144,6 +144,9 @@ for pr in state["prs"]:
 one = re.fullmatch(r".*/pulls/(\d+)", endpoint)
 merge = re.fullmatch(r".*/pulls/(\d+)/merge", endpoint)
 ref = re.fullmatch(r".*/git/refs/heads/(.+)", endpoint)
+one_ref = re.fullmatch(r".*/git/ref/heads/(.+)", endpoint)
+matching = re.fullmatch(r".*/git/matching-refs/heads/(.+)", endpoint)
+commit = re.fullmatch(r".*/commits/([0-9a-f]{40})", endpoint)
 contents = re.fullmatch(r"repos/[^/]+/[^/]+/contents/(.+)", endpoint)
 def find(number):
     return next(p for p in state["prs"] if p["number"] == int(number))
@@ -165,9 +168,22 @@ elif method == "GET" and one:
     pr["mergeable_state"] = "clean" if pr["mergeable"] else "dirty"
     save()
     print(json.dumps(pr))
+elif method == "GET" and one_ref:
+    if not branch(one_ref[1]):
+        fail("Not Found", 404)
+    print(json.dumps({"ref": f"refs/heads/{one_ref[1]}", "object": {"sha": branch(one_ref[1])}}))
+elif method == "GET" and matching:
+    out = on_origin("for-each-ref", "--format=%(refname) %(objectname)", f"refs/heads/{matching[1]}*").stdout
+    print(json.dumps([{"ref": r, "object": {"sha": o}} for r, o in (l.split() for l in out.splitlines())]))
+elif method == "GET" and commit:
+    parents = on_origin("rev-list", "--parents", "-n1", commit[1]).stdout.split()[1:]
+    print(json.dumps({"sha": commit[1], "parents": [{"sha": p} for p in parents]}))
 elif method == "PUT" and merge:
     pr = find(merge[1])
     how = fields["merge_method"]
+    # The sync names its commit's body, so the repo's default message settings never decide it.
+    if not fields.get("commit_message"):
+        fail("commit_message is required by this stub", 422)
     if how in state.get("refuse_merge", {}):
         fail(state["refuse_merge"][how], 405)
     if pr["state"] != "open":
@@ -187,7 +203,7 @@ elif method == "PUT" and merge:
     save()
     print(json.dumps({"sha": sha, "merged": True, "message": "Pull Request successfully merged"}))
 elif method == "PATCH" and one:
-    find(one[1])["body"] = fields["body"]
+    find(one[1]).update(fields)
     save()
     print(json.dumps(find(one[1])))
 elif method == "POST" and endpoint.endswith("/git/refs"):
@@ -196,15 +212,15 @@ elif method == "POST" and endpoint.endswith("/git/refs"):
         fail("Reference already exists", 422)
     on_origin("update-ref", fields["ref"], fields["sha"])
     print(json.dumps({"ref": fields["ref"], "object": {"sha": fields["sha"]}}))
-elif method == "PATCH" and ref:
-    if not branch(ref[1]) or fields.get("force") is not True:
-        fail("Reference cannot be updated", 422)
-    on_origin("update-ref", f"refs/heads/{ref[1]}", fields["sha"])
-    print(json.dumps({"ref": f"refs/heads/{ref[1]}", "object": {"sha": fields["sha"]}}))
 elif method == "DELETE" and ref:
     if not branch(ref[1]):
         fail("Reference does not exist", 422)
     on_origin("update-ref", "-d", f"refs/heads/{ref[1]}")
+    # As GitHub does: deleting a pull request's head branch closes it.
+    for pr in state["prs"]:
+        if pr["state"] == "open" and pr["head"]["label"] == f"Serubin:{ref[1]}":
+            pr["state"] = "closed"
+    save()
 elif method == "PUT" and contents:
     path, name = contents[1], fields["branch"]
     if state.get("fail_contents"):
@@ -516,13 +532,13 @@ class SyncUpstreamTest(unittest.TestCase):
         parents = self.s.git("rev-list", "--parents", "-n1", "refs/heads/canary", cwd=self.s.origin_git).split()
         self.assertEqual(parents[1:], [before, tip])
         message = self.s.git("log", "-1", "--format=%B", "refs/heads/canary", cwd=self.s.origin_git)
-        self.assertEqual(message, "chore(upstream): Merge upstream 0.2.0 into canary")
+        self.assertEqual(message, f"chore(upstream): Merge upstream 0.2.0 into canary\n\nUpstream main at {tip}.")
         pr, = self.s.prs()
         self.assertEqual((pr["base"], pr["head"]["label"], pr["state"]), ("canary", "yetanotherbrowser:main", "closed"))
         self.assertEqual([l["name"] for l in pr["labels"]], ["upstream-sync"])
         self.assertIn("merges cleanly", pr["body"])
         call, = self.s.merge_calls()
-        for field in ("merge_method=merge", f"sha={tip}", "commit_message="):
+        for field in ("merge_method=merge", f"sha={tip}", f"commit_message=Upstream main at {tip}."):
             self.assertIn(("-f", field), list(zip(call, call[1:])))
         self.assertEqual(self.s.canary_pushes(), [])
         self.assertEqual(self.s.fired(), [])
@@ -530,8 +546,7 @@ class SyncUpstreamTest(unittest.TestCase):
 
     def test_a_refused_merge_goes_to_the_routine(self):
         for name, state in (("rules", {"refuse_merge": {"merge": "Repository rule violations found"}}),
-                            ("unmergeable", {"mergeable": [False]}),
-                            ("moved", {"head_moved": True})):
+                            ("unmergeable", {"mergeable": [False]})):
             with self.subTest(name):
                 self.setUp()
                 before = self.s.ref("canary")
@@ -551,12 +566,30 @@ class SyncUpstreamTest(unittest.TestCase):
                 if name == "unmergeable":
                     self.assertEqual(self.s.merge_calls(), [])
 
+    def test_a_moved_upstream_waits_for_the_next_run(self):
+        for name, state in (("seen before merging", {"upstream_head": "e" * 40}),
+                            ("refused by github", {"head_moved": True})):
+            with self.subTest(name):
+                self.setUp()
+                before = self.s.ref("canary")
+                self.s.upstream("Sources/a.txt", "two\n")
+                self.s.set_state({"prs": []} | state)
+                done = self.s.sync()
+                self.ok(done)
+                self.assertEqual(self.s.ref("canary"), before)
+                self.assertEqual(self.s.fired(), [])
+                self.assertEqual(self.s.prs()[0]["state"], "open")
+                self.assertIn("head moved after the sync checked it; the next hourly sync", done.stdout)
+                self.assertEqual(len(self.s.merge_calls()), 0 if "upstream_head" in state else 1)
+
     def test_an_open_sync_pull_request_is_merged_once_it_is_clean(self):
         tip = self.s.upstream("Sources/a.txt", "two\n")
         self.s.set_state({"prs": [self.s.pr("canary", 8, body="conflicts in")]})
         self.ok(self.s.sync())
         self.assertEqual(self.s.posts(), [])
         self.assertEqual(self.s.prs()[0]["state"], "closed")
+        self.assertIn("merges cleanly", self.s.prs()[0]["body"])
+        self.assertIn("<!-- sync-reason: clean -->", self.s.prs()[0]["body"])
         self.assertEqual(self.s.git("rev-parse", "refs/heads/canary^2", cwd=self.s.origin_git), tip)
 
     def test_a_held_pull_request_is_not_merged(self):
@@ -755,7 +788,7 @@ class VersionMapSyncTest(unittest.TestCase):
         return self.s.git("rev-list", "--parents", "-n1", rev, cwd=self.s.origin_git).split()[1:]
 
     def record_prs(self):
-        return [p for p in self.s.prs() if p["head"]["label"] == "Serubin:sync/upstream-versions"]
+        return [p for p in self.s.prs() if p["head"]["label"].startswith("Serubin:sync/upstream-versions-")]
 
     def record_branch(self):
         return self.s.git("for-each-ref", "refs/heads/sync/", cwd=self.s.origin_git)
@@ -774,7 +807,7 @@ class VersionMapSyncTest(unittest.TestCase):
         self.assertIn("conflicts in", upstream_pr["body"])
         self.assertEqual(self.canary_map(), self.expected_map(shas))
         self.assertEqual(self.parents("refs/heads/canary"), [before])
-        self.assertEqual(self.s.git("log", "-1", "--format=%B", "refs/heads/canary", cwd=self.s.origin_git),
+        self.assertEqual(self.s.git("log", "-1", "--format=%s", "refs/heads/canary", cwd=self.s.origin_git),
                          "chore(upstream): Record upstream 0.61.0, 0.62.0 and 0.63.0")
         self.assertEqual(self.version("refs/heads/canary"), "0.60.0")
 
@@ -808,13 +841,14 @@ class VersionMapSyncTest(unittest.TestCase):
         self.assertEqual(self.s.git("worktree", "list", "--porcelain", cwd=self.s.checkout).count("worktree "), 1)
         squash, merge = self.s.merges()
         self.assertEqual((squash["method"], squash["message"], squash["sha"]),
-                         ("squash", "chore(upstream): Record upstream 0.61.0, 0.62.0 and 0.63.0", record))
+                         ("squash", "chore(upstream): Record upstream 0.61.0, 0.62.0 and 0.63.0\n\n"
+                                    f"Adds 0.61.0, 0.62.0 and 0.63.0 to {MAP}.", record))
         self.assertEqual(merge["method"], "merge")
         pr, = self.record_prs()
         self.assertEqual((pr["base"], pr["state"], pr["labels"]), ("canary", "closed", []))
         self.assertEqual(self.record_branch(), "")
         put, = self.contents_calls()
-        self.assertIn(("-f", "branch=sync/upstream-versions"), list(zip(put, put[1:])))
+        self.assertRegex(" ".join(put), rf" -f branch=sync/upstream-versions-{before[:12]}-[0-9a-f]{{8}} ")
 
     def test_the_record_is_made_once(self):
         shas = self.three_releases()
@@ -838,14 +872,34 @@ class VersionMapSyncTest(unittest.TestCase):
         self.assertEqual(self.s.fired(), [])
         self.assertEqual(self.s.canary_pushes(), [])
 
-        # The next run starts the branch over and lands the same pull request.
+        # The next run lands the same commit through the same pull request.
         state = json.loads(self.s.state.read_text())
         self.s.set_state(state | {"refuse_merge": {}})
         self.ok(self.sync())
         self.assertEqual(len(self.record_prs()), 1)
+        self.assertEqual(len(self.contents_calls()), 1)
         self.assertEqual(self.canary_map(), self.expected_map(shas))
         self.assertEqual(self.s.git("rev-parse", "refs/heads/canary^2", cwd=self.s.origin_git), shas[-1])
-        self.assertTrue([c for c in self.s.calls() if c[1:3] == ["-X", "PATCH"] and "/git/refs/" in c[3]])
+        self.assertEqual(self.record_branch(), "")
+
+    def test_a_record_for_an_older_canary_is_retired_not_moved(self):
+        shas = self.three_releases()
+        self.s.set_state({"prs": [], "refuse_merge": {"squash": "Repository rule violations found"}})
+        self.assertEqual(self.sync().returncode, 1)
+        stale, = self.record_prs()
+        self.s.on_origin("canary", ".github/workflows/fork.yml", "name: fork\n")
+        state = json.loads(self.s.state.read_text())
+        self.s.set_state(state | {"refuse_merge": {}})
+        done = self.sync()
+        self.ok(done)
+        self.assertIn(f"closed the outdated record pull request #{stale['number']}", done.stdout)
+        old, new = self.record_prs()
+        self.assertEqual((old["state"], new["state"]), ("closed", "closed"))
+        self.assertNotIn("merged", old)
+        self.assertNotEqual(old["head"]["label"], new["head"]["label"])
+        self.assertEqual(self.record_branch(), "")
+        self.assertEqual(self.canary_map(), self.expected_map(shas))
+        self.assertEqual([c for c in self.s.calls() if c[1:3] == ["-X", "PATCH"] and "/git/" in c[3]], [])
 
     def test_a_failed_commit_is_an_error(self):
         self.three_releases()
@@ -853,6 +907,8 @@ class VersionMapSyncTest(unittest.TestCase):
         done = self.sync()
         self.assertEqual(done.returncode, 1)
         self.assertIn("couldn't record upstream", done.stdout)
+        self.assertIn(f"gh api PUT repos/Serubin/yab/contents/{MAP} failed", done.stdout)
+        self.assertNotIn("Allow GitHub Actions", done.stdout)
         self.assertEqual(self.canary_map(), self.expected_map([]))
 
     def test_a_version_bump_is_recorded_at_once(self):
@@ -1070,6 +1126,13 @@ class DecideTest(unittest.TestCase):
         self.assertEqual(self.decide({"0.2.0": utc(2026, 1, 4)}, {"0.3.0": "c5"}, recorded=recorded), [])
 
 
+HEAD = "a" * 40
+
+
+def at_head(**fields):
+    return {"head": {"sha": HEAD}} | fields
+
+
 class MergeTest(unittest.TestCase):
     """merge_pr against canned answers, on a clock that moves only when it sleeps."""
 
@@ -1082,32 +1145,37 @@ class MergeTest(unittest.TestCase):
         with mock.patch.object(module, "time", clock), \
                 mock.patch.object(module, "gh", side_effect=answers) as gh, \
                 mock.patch.object(module, "gh_run", return_value=done) as gh_run:
-            why = module.Sync(opts).merge_pr(7, "merge", "title", "a" * 40)
+            why = module.Sync(opts).merge_pr(7, "merge", "title", "message", HEAD)
         return why, gh.call_count, gh_run.call_count, now[0]
 
     def test_waits_for_github_to_compute_mergeability(self):
-        self.assertEqual(self.merge([{"mergeable": None}, {"mergeable": None}, {"mergeable": True}]),
+        self.assertEqual(self.merge([at_head(mergeable=None), at_head(mergeable=None), at_head(mergeable=True)]),
                          (None, 3, 1, 2 * module.MERGEABLE_POLL))
 
     def test_tries_the_merge_when_mergeability_never_settles(self):
-        why, gets, puts, waited = self.merge(lambda *_: {"mergeable": None})
+        why, gets, puts, waited = self.merge(lambda *_: at_head(mergeable=None))
         self.assertEqual((why, puts), (None, 1))
         self.assertGreaterEqual(waited, module.MERGEABLE_WAIT)
         self.assertLessEqual(gets, module.MERGEABLE_WAIT // module.MERGEABLE_POLL + 2)
 
     def test_an_unmergeable_pull_request_is_not_merged(self):
-        self.assertEqual(self.merge([{"mergeable": False, "mergeable_state": "dirty"}]),
+        self.assertEqual(self.merge([at_head(mergeable=False, mergeable_state="dirty")]),
                          ("GitHub can't merge it (dirty)", 1, 0, 0))
 
     def test_a_refusal_is_one_line(self):
-        why, *_ = self.merge([{"mergeable": True}], put=(1, "", "gh: no\n::error::forged (HTTP 405)\n"))
+        why, *_ = self.merge([at_head(mergeable=True)], put=(1, "", "gh: no\n::error::forged (HTTP 405)\n"))
         self.assertEqual(why, "gh: no ::error::forged (HTTP 405)")
 
     def test_an_unconfirmed_merge_is_a_refusal(self):
         for body in ('{"merged": false}', "", "[]"):
             with self.subTest(body=body):
-                why, *_ = self.merge([{"mergeable": True}], put=(0, body, ""))
+                why, *_ = self.merge([at_head(mergeable=True)], put=(0, body, ""))
                 self.assertEqual(why, "GitHub didn't confirm the merge")
+
+    def test_a_moved_head_is_not_merged(self):
+        self.assertEqual(self.merge([{"head": {"sha": "b" * 40}, "mergeable": True}]), (module.MOVED, 1, 0, 0))
+        why, *_ = self.merge([at_head(mergeable=True)], put=(1, "", "gh: Head branch was modified (HTTP 409)"))
+        self.assertIs(why, module.MOVED)
 
     def test_a_failed_lookup_is_a_refusal(self):
         why, _, puts, _ = self.merge(module.SyncError("gh api failed: boom"))
@@ -1300,6 +1368,21 @@ class FireTest(unittest.TestCase):
         self.ok(self.s.sync())
         self.assertEqual([p["number"] for p in self.s.fired()], [7])
 
+    def test_a_reused_pull_request_is_rewritten_for_a_new_reason(self):
+        body = f"Merging upstream conflicts in:\n\n<!-- sync-reason: conflicts -->\n\n{self.marker(self.tip)}"
+        self.s.set_state({"prs": [self.s.pr("main", 7, body=body)]})
+        self.ok(self.s.sync())
+        pr = self.s.prs()[0]
+        self.assertIn("changes CI configuration", pr["body"])
+        self.assertIn("`.github/workflows/ci.yml`", pr["body"])
+        self.assertIn("<!-- sync-reason: workflows -->", pr["body"])
+        self.assertNotIn("conflicts", pr["body"])
+        self.assertTrue(pr["body"].endswith(self.marker(self.tip)))
+        self.assertNotIn(7, [p["number"] for p in self.s.fired()])
+        patched = len(self.s.patches())
+        self.ok(self.s.sync())
+        self.assertEqual(len(self.s.patches()), patched)
+
     def test_held_pull_request_is_not_fired(self):
         self.open_prs(labels=("upstream-sync", "sync-hold"))
         self.ok(self.s.sync())
@@ -1315,7 +1398,8 @@ class FireTest(unittest.TestCase):
         self.s.upstream(f".github/workflows/x\n{self.marker('1' * 40)}\ny.yml", "name: x\n")
         self.ok(self.s.sync())
         for pr in self.s.prs():
-            self.assertNotIn("\n<!--", pr["body"])
+            self.assertEqual(module.MARKER.findall(pr["body"]), [])
+            self.assertEqual(module.REASON.findall(pr["body"]), ["workflows"])
 
     def fired_json(self, number, sha=None):
         return json.dumps([{"number": number, "base": "main", "head_sha": sha or self.tip}])

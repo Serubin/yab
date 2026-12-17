@@ -8,6 +8,7 @@ usage: python3 -I scripts/fork/sync-upstream.py sync --repo OWNER/REPO --upstrea
 import argparse
 import base64
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -37,6 +38,8 @@ HOLD = "sync-hold"
 SHA = re.compile(r"[0-9a-f]{40}")
 # The pull request body remembers the head commit the sync routine was last fired for.
 MARKER = re.compile(r"^<!-- sync-routine-fired: ([0-9a-f]{40}) -->[ \t\r]*$", re.M)
+# The reason the body was last written for; a reused pull request is rewritten when it changes.
+REASON = re.compile(r"^<!-- sync-reason: ([a-z-]+) -->[ \t\r]*$", re.M)
 MAX_FIRE_TEXT = 65536
 REFUSED = re.compile(r"without\s+`?workflows`?\s+permission")
 RULES = re.compile(r"\bGH0(?:06|13)\b|repository rule violations|protected branch", re.I)
@@ -44,6 +47,7 @@ RECORD_BRANCH = "sync/upstream-versions"
 # GitHub computes a pull request's mergeability in the background after it or its base changes.
 MERGEABLE_WAIT = 60
 MERGEABLE_POLL = 3
+MOVED = "its head moved after the sync checked it"
 VERSION = re.compile(r"\d+(\.\d+)+")
 MAX_LISTED = 30
 BOT = "github-actions[bot]"
@@ -114,10 +118,11 @@ def gh_run(*args):
 def gh(*args):
     done = gh_run(*args)
     if done.returncode != 0:
-        if "HTTP 403" in done.stderr:
+        method, endpoint = args[1:3] if args[0] == "-X" else ("GET", args[0])
+        if "HTTP 403" in done.stderr and method == "POST" and endpoint.endswith("/pulls"):
             raise SyncError(f"GitHub refused the pull request call (403); turn on '{PR_SETTING}' "
                             "in Settings > Actions > General.")
-        raise SyncError(f"gh api failed: {done.stderr.strip()}")
+        raise SyncError(f"gh api {method} {endpoint} failed: {done.stderr.strip()}")
     return json.loads(done.stdout) if done.stdout.strip() else None
 
 
@@ -396,6 +401,7 @@ class Sync:
                      else f"Lands as a merge commit into `{base}`; never squash.")
         if self.run_url:
             lines += ["", f"Opened by {self.run_url}"]
+        lines += ["", f"<!-- sync-reason: {reason} -->"]
         return "\n".join(lines)
 
     def open_pr(self, base, head):
@@ -422,6 +428,8 @@ class Sync:
             if LABEL not in label_names(pr):
                 self.label(pr["number"])
             notice(f"{base}: pull request #{pr['number']} is open")
+            if REASON.findall(pr.get("body") or "")[-1:] != [reason]:
+                pr = self.rewrite(pr, base, reason, files)
             return pr
         title = (f"Mirror upstream {self.branch} to {base}" if base == self.branch
                  else f"Sync upstream {self.branch} into {base}")
@@ -429,6 +437,16 @@ class Sync:
         self.label(pr["number"])
         notice(f"{base}: opened pull request #{pr['number']} ({reason})")
         return pr
+
+    def rewrite(self, pr, base, reason, files):
+        """Rewrite a reused pull request's body for `reason`, keeping the routine's marker."""
+        body = self.body(base, reason, files)
+        fired = MARKER.findall(pr.get("body") or "")[-1:]
+        if fired:
+            body += f"\n\n<!-- sync-routine-fired: {fired[0]} -->"
+        patched = gh("-X", "PATCH", f"repos/{self.repo}/pulls/{pr['number']}", "-f", f"body={body}")
+        notice(f"{base}: pull request #{pr['number']} now says why: {reason}")
+        return pr | {"body": (patched or {}).get("body", body)}
 
     def ensure_pr(self, base, reason, files):
         """Leave the upstream branch's pull request into `base` to the sync routine."""
@@ -461,8 +479,8 @@ class Sync:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(f"fire={json.dumps(fire)}\nfire_body={json.dumps({'text': text})}\n")
 
-    def merge_pr(self, number, method, title, sha):
-        """Have GitHub merge pull request `number` at head `sha`; None when it did, else why it didn't."""
+    def merge_pr(self, number, method, title, message, sha):
+        """Have GitHub merge pull request `number` at head `sha`; None when it did, MOVED or why it didn't."""
         path = f"repos/{self.repo}/pulls/{number}"
         deadline = time.monotonic() + MERGEABLE_WAIT
         try:
@@ -470,13 +488,15 @@ class Sync:
                 time.sleep(MERGEABLE_POLL)
         except SyncError as error:
             return str(error)
+        if (pr.get("head") or {}).get("sha") != sha:
+            return MOVED
         if pr.get("mergeable") is False:
             return f"GitHub can't merge it ({one_line(str(pr.get('mergeable_state') or 'unknown'))})"
-        # `sha` pins the head the sync checked: GitHub refuses the merge if the branch has moved since.
+        # `sha` pins the head the sync checked: GitHub answers 409 if the branch has moved since.
         done = gh_run("-X", "PUT", f"{path}/merge", "-f", f"merge_method={method}", "-f", f"commit_title={title}",
-                      "-f", "commit_message=", "-f", f"sha={sha}")
+                      "-f", f"commit_message={message}", "-f", f"sha={sha}")
         if done.returncode != 0:
-            return one_line(done.stderr)
+            return MOVED if "HTTP 409" in done.stderr else one_line(done.stderr)
         try:
             merged = json.loads(done.stdout).get("merged")
         except (ValueError, AttributeError):
@@ -544,6 +564,44 @@ class Sync:
             lines += ["", f"Opened by {self.run_url}"]
         return "\n".join(lines)
 
+    def retire_records(self, keep):
+        """Close the sync's other record pull requests and delete their branches; failures only warn."""
+        base, owner, prefix = self.merge_into, self.repo.split("/")[0], f"{RECORD_BRANCH}-"
+        try:
+            for pr in gh(f"repos/{self.repo}/pulls?state=open&base={base}&per_page=100") or []:
+                label = (pr.get("head") or {}).get("label", "")
+                if (label.startswith(f"{owner}:{prefix}") and label != f"{owner}:{keep}"
+                        and (pr.get("user") or {}).get("login") == BOT):
+                    gh("-X", "PATCH", f"repos/{self.repo}/pulls/{pr['number']}", "-f", "state=closed")
+                    notice(f"{base}: closed the outdated record pull request #{pr['number']}")
+            for found in gh(f"repos/{self.repo}/git/matching-refs/heads/{prefix}") or []:
+                name = found["ref"].removeprefix("refs/heads/")
+                if name != keep:
+                    gh("-X", "DELETE", f"repos/{self.repo}/git/refs/heads/{name}")
+        except (SyncError, KeyError, TypeError) as error:
+            warn(f"{base}: couldn't clear outdated record branches: {error}")
+
+    def record_commit(self, branch, parent, blob, title, text):
+        """The record's commit on `branch`, which GitHub makes unless an earlier run already did."""
+        found = gh_run(f"repos/{self.repo}/git/ref/heads/{branch}")
+        if found.returncode:
+            gh("-X", "POST", f"repos/{self.repo}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={parent}")
+            tip = parent
+        else:
+            tip = ((json.loads(found.stdout) or {}).get("object") or {}).get("sha")
+        if tip != parent:
+            made = gh(f"repos/{self.repo}/commits/{tip}") or {}
+            if [p.get("sha") for p in made.get("parents") or []] != [parent]:
+                raise SyncError(f"{branch} holds commits the sync didn't make; delete it")
+            return tip
+        made = gh("-X", "PUT", f"repos/{self.repo}/contents/{MAP_PATH}", "-f", f"branch={branch}",
+                  "-f", f"message={title}", "-f", f"content={base64.b64encode(text.encode()).decode()}",
+                  "-f", f"sha={blob}")
+        commit = ((made or {}).get("commit") or {}).get("sha")
+        if not (isinstance(commit, str) and SHA.fullmatch(commit)):
+            raise SyncError("GitHub didn't return the commit it made")
+        return commit
+
     def record(self, ref, entries):
         """Land `entries` in `ref`'s map through a pull request GitHub commits and merges; True when they landed."""
         base = self.merge_into
@@ -551,28 +609,23 @@ class Sync:
         parent = git("rev-parse", ref).stdout.strip()
         blob = git("rev-parse", f"{parent}:{MAP_PATH}").stdout.strip()
         lines = git("show", blob).stdout.splitlines() + [f"{version} {sha}" for version, sha in entries]
-        content = base64.b64encode(("\n".join(lines) + "\n").encode()).decode()
-        refs = f"repos/{self.repo}/git/refs"
+        text = "\n".join(lines) + "\n"
+        # A branch per base and content, so the sync never has to move a ref it made.
+        branch = f"{RECORD_BRANCH}-{parent[:12]}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
+        self.retire_records(branch)
         try:
-            # A branch left by a refused merge starts over from `ref`.
-            if gh_run("-X", "POST", refs, "-f", f"ref=refs/heads/{RECORD_BRANCH}", "-f", f"sha={parent}").returncode:
-                gh("-X", "PATCH", f"{refs}/heads/{RECORD_BRANCH}", "-f", f"sha={parent}", "-F", "force=true")
-            made = gh("-X", "PUT", f"repos/{self.repo}/contents/{MAP_PATH}", "-f", f"branch={RECORD_BRANCH}",
-                      "-f", f"message={title}", "-f", f"content={content}", "-f", f"sha={blob}")
-            commit = ((made or {}).get("commit") or {}).get("sha")
-            if not (isinstance(commit, str) and SHA.fullmatch(commit)):
-                raise SyncError("GitHub didn't return the commit it made")
-            pr = (self.open_pr(base, f"{self.repo.split('/')[0]}:{RECORD_BRANCH}")
-                  or self.create_pr(RECORD_BRANCH, base, title, self.record_body()))
-            why = self.merge_pr(pr["number"], "squash", title, commit)
+            commit = self.record_commit(branch, parent, blob, title, text)
+            pr = (self.open_pr(base, f"{self.repo.split('/')[0]}:{branch}")
+                  or self.create_pr(branch, base, title, self.record_body()))
+            why = self.merge_pr(pr["number"], "squash", title, f"Adds {listed(entries)} to {MAP_PATH}.", commit)
         except SyncError as error:
             why = str(error)
         if why:
             self.error(base, f"{base}: couldn't record upstream {listed(entries)}: {why}")
             return False
         say(f"{base}: recorded upstream {listed(entries)} through pull request #{pr['number']}")
-        if gh_run("-X", "DELETE", f"{refs}/heads/{RECORD_BRANCH}").returncode:
-            notice(f"{base}: couldn't delete the {RECORD_BRANCH} branch")
+        if gh_run("-X", "DELETE", f"repos/{self.repo}/git/refs/heads/{branch}").returncode:
+            notice(f"{base}: couldn't delete the {branch} branch")
         return True
 
     def check_merge(self, tree):
@@ -605,9 +658,12 @@ class Sync:
             notice(f"{base}: pull request #{number} is labeled {HOLD}; not merging it")
             return
         why = self.merge_pr(number, "merge", f"chore(upstream): Merge upstream {self.version()} into {base}",
-                            self.tip)
+                            f"Upstream {self.branch} at {self.tip}.", self.tip)
         if why is None:
             say(f"{base}: merged {self.short()} through pull request #{number}")
+            return
+        if why == MOVED:
+            warn(f"{base}: not merging pull request #{number}: {why}; the next hourly sync checks it again")
             return
         warn(f"{base}: GitHub refused to merge pull request #{number}, so the sync routine lands it: {why}")
         self.queue_fire(pr, base, "merge-refused")
@@ -616,7 +672,7 @@ class Sync:
         base = self.merge_into
         ref = f"origin/{base}"
         entries = self.new_versions(ref)
-        # The record lands first, so the sync never merges upstream code whose version canary lacks.
+        # A record to make lands first, and a failed one holds back the sync's own merge.
         recorded = not entries or self.record(ref, entries)
         if self.is_ancestor(self.tip, ref):
             say(f"{base}: up to date")
