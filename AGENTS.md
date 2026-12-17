@@ -84,9 +84,8 @@ resolves the pull request, checks the CI changes, and lands it: `main` by
 fast-forward, `canary` through a pull request with a merge commit, never by a
 push. It signs its conflict merges with an SSH signing key on Serubin's
 account, pushes them to a `sync/canary-<sha>` branch and lands that branch's
-pull request. It must not push a `sync/**` branch whose diff touches
-`.github/` until Serubin approves it. Never squash or merge such a pull
-request by hand; the label `sync-hold` pauses it. CI runs on `main` are
+pull request. Never squash or merge such a pull request by hand; the label
+`sync-hold` pauses it. CI runs on `main` are
 cancelled as soon as they're requested
 (`.github/workflows/cancel-main-ci.yml`). The logic is
 `scripts/fork/sync-upstream.py`, tested by
