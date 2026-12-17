@@ -102,7 +102,7 @@ final class ManagerExtensions: ObservableObject {
         if let tab, tab.engineKind == .chromium {
             ChromiumColumn.shared.press(id, tab: tab)
         } else {
-            Extensions.here.press(id)
+            Extensions.here.press(id, in: tab?.builtPage?.window)
         }
     }
 }
