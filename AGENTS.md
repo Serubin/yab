@@ -19,7 +19,8 @@ against upstream. The build, test, proof, design-system, command-field and
 settings rules still apply. `canary` is the fork; `main` is an exact mirror
 of upstream's `main` that the sync fast-forwards. Never commit to `main` or
 open a pull request into it yourself; the only pull requests into `main` are
-the sync's own `upstream-sync` ones, described below.
+the sync's own `upstream-sync` ones, described below. `canary` takes changes
+only through pull requests, with signed commits: never push to it.
 
 The fork ships as Pane. Releases (`.github/workflows/release.yml`) build
 WebKit only (`RELEASED` in `scripts/fork/release-plan.py`); Chromium's
@@ -53,25 +54,37 @@ that touch more than Markdown, `docs/` or `.github/`
 failed feed deploy, up to three attempts.
 
 The hourly sync also appends new versions to `canary`'s map, from upstream's
-history and changelog, in the merge's push, or alone when `canary` is already
-current or a pull request takes the merge. A changelog that can't be fetched
-or parsed leaves the map unchanged and doesn't fail the sync.
+history and changelog. GitHub makes that commit through its API on the
+`sync/upstream-versions` branch, and the sync squashes the branch's pull
+request into `canary` before it merges upstream, so its own merge never brings
+in a version the map lacks; while the record fails, it holds that merge back.
+A changelog that can't be fetched or parsed leaves the map unchanged and
+doesn't fail the sync.
 `python3 -I scripts/fork/sync-upstream.py versions --upstream-ref upstream/main`
 shows what it would record.
 
-When the sync can't push (the merge into `canary` conflicts, or upstream's new
-commits change `.github/workflows/` or `.github/actions/`), it opens a pull
-request from `yetanotherbrowser:main` into that branch, labeled
-`upstream-sync`; it does the same for `main` when GitHub refuses the
-fast-forward. The sync starts the sync routine by calling the routine's fire
-URL, once for each sync pull request and head commit: a hidden marker in the
-pull request's body records the commit it fired for, written only after the
-call succeeds. A failed call fails the run, and the next hourly run tries
+Upstream reaches `canary` only through a pull request from
+`yetanotherbrowser:main`, labeled `upstream-sync`. When the merge is clean and
+upstream's new commits change nothing under `.github/workflows/` or
+`.github/actions/`, the sync has GitHub merge that pull request with a merge
+commit titled `chore(upstream): Merge upstream X.Y.Z into canary`. It leaves
+the pull request to the sync routine when the merge conflicts, when those
+paths change, or when GitHub refuses the merge, and it doesn't merge one
+labeled `sync-hold`. `main` stays a fast-forward push; when GitHub refuses it,
+for workflow changes or the branch's rules, the sync opens the same kind of
+pull request into `main`. The sync starts the sync routine by calling the
+routine's fire URL, once for each sync pull request and head commit: a hidden
+marker in the pull request's body records the commit it fired for, written
+only after the call succeeds. A failed call fails the run, and the next hourly run tries
 again. The call runs in its own job, with no repository code, under the `sync`
 environment, which holds the `ROUTINE_FIRE_TOKEN` secret and the `ROUTINE_ID`
 variable. The sync routine resolves the pull request, checks the CI changes,
-and lands it: `canary` by merge commit, `main` by fast-forward. Never squash
-or merge such a pull request by hand; the label `sync-hold` pauses it. CI
+and lands it: `main` by fast-forward, `canary` through a pull request with a
+merge commit, never by a push. It signs its conflict merges with an SSH
+signing key on Serubin's account, pushes them to a `sync/canary-<sha>` branch
+and lands that branch's pull request. It must not push a `sync/**` branch
+whose diff touches `.github/` until Serubin approves it. Never squash or merge
+such a pull request by hand; the label `sync-hold` pauses it. CI
 runs on `main` are cancelled as soon as they're requested
 (`.github/workflows/cancel-main-ci.yml`). The logic is
 `scripts/fork/sync-upstream.py`, tested by
