@@ -54,7 +54,7 @@ struct ClientCertificateTests {
         }
     }
 
-    @Test
+    @Test(.enabled("no test screen; the built-in one is off-limits") { await TestScreen.available })
     func aChoiceOnlyReachesRequestsThatAcceptIt() throws {
         let (x, y) = try (Fixture.x(), Fixture.y())
         let stage = try Stage(offering: [[x, y], [y]])
@@ -71,7 +71,7 @@ struct ClientCertificateTests {
         #expect(stage.certificate(1) == Fixture.certificate(y))
     }
 
-    @Test
+    @Test(.enabled("no test screen; the built-in one is off-limits") { await TestScreen.available })
     func aChoiceMadeDuringAnotherLookupIsShared() throws {
         let x = try Fixture.x()
         let stage = try Stage(offering: [[x], [x]], holding: [1])
@@ -85,7 +85,7 @@ struct ClientCertificateTests {
         #expect(stage.presented.count == 1)
     }
 
-    @Test
+    @Test(.enabled("no test screen; the built-in one is off-limits") { await TestScreen.available })
     func aChoiceMadeDuringAnotherLookupSkipsARequestThatCannotUseIt() throws {
         let (x, y) = try (Fixture.x(), Fixture.y())
         let stage = try Stage(offering: [[x], [y]], holding: [1])
@@ -99,7 +99,7 @@ struct ClientCertificateTests {
         #expect(stage.certificate(1) == Fixture.certificate(y))
     }
 
-    @Test
+    @Test(.enabled("no test screen; the built-in one is off-limits") { await TestScreen.available })
     func aDismissedPickerAnswersEveryWaitingRequest() throws {
         let (x, y) = try (Fixture.x(), Fixture.y())
         let stage = try Stage(offering: [[x, y], [y], [y]], holding: [2])
@@ -136,7 +136,7 @@ private final class Stage {
     private var asked = 0
 
     init(offering: [[SecIdentity]], holding: Set<Int> = []) throws {
-        guard let screen = TestScreen.screen else { try Test.cancel("Needs the farm test screen") }
+        let screen = try #require(TestScreen.screen)
         window = NSWindow(contentRect: NSRect(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40,
                                               width: 400, height: 300),
                           styleMask: [.titled], backing: .buffered, defer: false)
