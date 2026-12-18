@@ -1,4 +1,4 @@
-# CI for every pull request, from this repository or from a fork.
+# CI for every pull request, from this repository or from a fork, and for pushes to main, canary and sync/**.
 #
 # Safety, read before changing this file:
 #
@@ -6,11 +6,15 @@
 #   runs this with a read-only GITHUB_TOKEN and no repository secrets, so the
 #   pull request's own code (build.sh, tests, Package.swift) can run here
 #   without reaching anything of ours.
-# - Every job runs on GitHub-hosted runners (`macos-26`, `ubuntu-latest`).
-#   Never `self-hosted` or a farm label: a fork's code would then run on the
-#   maintainers' Macs, next to their keychains and signed-in profiles. The
-#   maintainers' farm stays outside GitHub entirely; nothing in .github may
-#   ssh to it, call it, or name its hosts.
+# - Pull requests run on GitHub-hosted runners (`macos-26`, `ubuntu-latest`).
+#   Never route one to `self-hosted`, `local-ci` or a farm label: a fork's
+#   code would then run on the maintainers' Macs, next to their keychains
+#   and signed-in profiles. The maintainers' farm stays outside GitHub
+#   entirely; nothing in .github may ssh to it, call it, or name its hosts.
+# - Build and test runs on `local-ci`, this fork's own Mac runner (a fresh
+#   VM per job, cut off from the LAN), only for a push by Serubin to a branch
+#   other than main; anything else stays hosted. The runner cancels every
+#   other job that names `local-ci`: change its policy before this condition.
 # - No `secrets.*` in this file. Signing, notarization and release keys are
 #   never needed to build or test: build.sh signs ad hoc (YAB_SIGN_IDENTITY=-).
 # - The repository setting "Require approval for all outside collaborators"
@@ -68,7 +72,7 @@ jobs:
   # One macOS job for everything: hosted macOS capacity runs out, and each extra job is another wait.
   build-test:
     name: Build and test
-    runs-on: macos-26
+    runs-on: ${{ (github.event_name == 'push' && github.ref != 'refs/heads/main' && github.actor == 'Serubin' && github.triggering_actor == 'Serubin') && 'local-ci' || 'macos-26' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6

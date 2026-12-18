@@ -26,7 +26,11 @@
 #   even when LATEST_FLAVOR's build fails. Installs follow their feed, not that mark.
 #   Any other ref yields a prerelease versioned 0.47.19-dev.<build> that no
 #   installed copy updates to.
-# - GitHub-hosted runners only, no cache: a signed build starts from a clean tree.
+# - The build job runs on `local-release`, this fork's own Mac runner: a fresh
+#   VM per job, deleted after it, no cache, so a signed build starts from a
+#   clean tree. The runner takes only this file's dispatches on canary (by
+#   Serubin or github-actions[bot]) or prerelease/<name> (by Serubin) and
+#   cancels the rest. Every other job runs on GitHub-hosted runners.
 # - Everything fetched from outside (CEF, YabCore's tools, dmgbuild by hash)
 #   is in place before the signing key is; the key is imported non-exportable.
 # - First-party actions only, pinned to a major tag as ci.yml does.
@@ -158,8 +162,8 @@ jobs:
   build:
     name: Build ${{ matrix.flavor }}
     needs: meta
-    # macOS 27 and Xcode 27 (a preview image): Yab's macOS 27 fixes compile only with Xcode 27.
-    runs-on: xcode-27
+    # The runner's image has macOS 27 and Xcode 27: Yab's macOS 27 fixes compile only with Xcode 27.
+    runs-on: local-release
     timeout-minutes: 355
     environment: release
     permissions:
