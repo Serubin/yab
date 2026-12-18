@@ -2,10 +2,9 @@ import AppKit
 import YabCoreClient
 
 /// What Chrome's extensions see as a window: a Yab window's Chromium pages,
-/// per profile, in the column's order, the one on screen active (a peek while
-/// one is up). Without it each page is a window of its own, since each has a
-/// concealed native one. Pages not built yet are not listed: Chrome has
-/// nothing for them.
+/// per profile, in the column's order, the one on screen active. Without it
+/// each page is a window of its own, since each has a concealed native one.
+/// Pages not built yet are not listed: Chrome has nothing for them.
 @MainActor
 final class ChromiumTabGroups {
     static let shared = ChromiumTabGroups()
@@ -59,24 +58,6 @@ final class ChromiumTabGroups {
         try await task.value
     }
 
-    /// A window's tabs for Chrome, a peek in front last, and the one in front.
-    static func members(of browser: Browser) -> (tabs: [Tab], front: Tab?) {
-        let peek = browser.peeking.flatMap { peek in !peek.shy && browser.outside.contains { $0 === peek } ? peek : nil }
-        let row = (browser.tabs + browser.parkedTabs).filter { !$0.shy }
-        return (row + (peek.map { [$0] } ?? []), peek ?? browser.active)
-    }
-
-    /// The page Chrome sees active in each profile: the peek where it is listed, else the window's active tab.
-    static func actives(of browser: Browser, page: (Tab) -> (profile: String, remote: String)?) -> [String: String] {
-        let (tabs, front) = members(of: browser)
-        var active: [String: String] = [:]
-        for tab in [browser.active, front] {
-            guard let tab, tabs.contains(where: { $0 === tab }), let found = page(tab) else { continue }
-            active[found.profile] = found.remote
-        }
-        return active
-    }
-
     private func publish() async throws {
         scans += 1
         guard let core = ChromiumProcess.shared.connectedClient else {
@@ -86,17 +67,16 @@ final class ChromiumTabGroups {
         var live = Set<String>()
         for browser in BrowserWindows.shared.browsers {
             var byProfile: [String: [String]] = [:]
+            var active: [String: String] = [:]
             var groups: [String: Int] = [:], pinned: [String: JSONValue] = [:], openers: [String: JSONValue] = [:]
             let all = browser.tabs + browser.parkedTabs + browser.outside
-            let active = Self.actives(of: browser) { tab in
-                (tab.builtPage as? ChromiumPage).flatMap { page in page.remoteID.map { (page.profile, $0) } }
-            }
-            for tab in Self.members(of: browser).tabs {
+            for tab in browser.tabs + browser.parkedTabs where !tab.shy {
                 guard let page = tab.builtPage as? ChromiumPage, let remote = page.remoteID else { continue }
                 byProfile[page.profile, default: []].append(remote)
                 pinned[remote] = .bool(tab.pin != nil)
                 if let opener = tab.opener, let source = all.first(where: { $0.id == opener }), let native = (source.builtPage as? ChromiumPage)?.remoteID { openers[remote] = .string(native) }
                 groups[remote] = tab.nest.map { ExtensionGroups.id(of: $0.id) } ?? -1
+                if tab.id == browser.activeID { active[page.profile] = remote }
             }
             for (profile, tabs) in byProfile {
                 let key = "\(ObjectIdentifier(browser))/\(profile)"

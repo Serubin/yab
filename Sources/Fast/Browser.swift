@@ -61,7 +61,6 @@ final class Browser: NSObject, ObservableObject, Relaying {
     @ObservationIgnored var peeking: Tab? {
         didSet {
             peekFront.set(peeking)
-            ChromiumTabGroups.shared.changed()
             DispatchQueue.main.async { AgentFeed.shared.lookAround() }
         }
     }

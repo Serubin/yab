@@ -19,63 +19,6 @@ struct ChromiumTabGroupsTests {
         await turn()
     }
 
-    /// A window with two tabs, the first in front, and a peek up over it.
-    private func peeking() -> (browser: Browser, row: [Tab], peek: Tab) {
-        let browser = Browser(windowID: UUID())
-        let row = [Tab(configuration: Web.configuration(), factory: .webKitOnly), Tab(configuration: Web.configuration(), factory: .webKitOnly)]
-        browser.lay(row)
-        browser.activeID = row[0].id
-        let peek = Tab(configuration: Web.configuration(), factory: .webKitOnly)
-        browser.outside.append(peek)
-        browser.peeking = peek
-        browser.peekFrom = row[0].id
-        return (browser, row, peek)
-    }
-
-    private func close(_ browser: Browser) {
-        browser.peeking = nil
-        browser.outside = []
-        browser.letGo()
-        try? FileManager.default.removeItem(at: Store.file("session-window-\(browser.windowID!.uuidString).json"))
-    }
-
-    @Test func aPeekInFrontIsTheActivePageOfItsWindow() throws {
-        try #require(Store.testing)
-        let (browser, row, peek) = peeking()
-        defer { close(browser) }
-        let members = ChromiumTabGroups.members(of: browser)
-        #expect(members.tabs.map(\.id) == row.map(\.id) + [peek.id])
-        #expect(members.front === peek)
-    }
-
-    @Test func aPeekPutAwayLeavesTheWindow() throws {
-        try #require(Store.testing)
-        let (browser, row, _) = peeking()
-        defer { close(browser) }
-        browser.peeking = nil
-        browser.peekFrom = nil
-        let members = ChromiumTabGroups.members(of: browser)
-        #expect(members.tabs.map(\.id) == row.map(\.id))
-        #expect(members.front === row[0])
-    }
-
-    @Test func aPeekInAnotherProfileLeavesTheRowsActivePageActive() throws {
-        try #require(Store.testing)
-        let (browser, row, peek) = peeking()
-        defer { close(browser) }
-        let pages = [row[0].id: ("a", "row"), peek.id: ("b", "peek")]
-        let active = ChromiumTabGroups.actives(of: browser) { pages[$0.id].map { (profile: $0.0, remote: $0.1) } }
-        #expect(active == ["a": "row", "b": "peek"])
-    }
-
-    @Test func aPeekWithNoChromiumPageLeavesTheRowsActivePageActive() throws {
-        try #require(Store.testing)
-        let (browser, row, _) = peeking()
-        defer { close(browser) }
-        let active = ChromiumTabGroups.actives(of: browser) { $0.id == row[0].id ? (profile: "a", remote: "row") : nil }
-        #expect(active == ["a": "row"])
-    }
-
     @Test func changesWaitForConnectionAndCoalesceAfterSetters() async throws {
         let groups = ChromiumTabGroups()
         groups.changed()
