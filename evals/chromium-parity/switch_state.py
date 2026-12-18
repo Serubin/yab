@@ -16,6 +16,8 @@ import sys
 import threading
 import time
 import uuid
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))  # farm_host
+import farm_host  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'evals'), str(ROOT / 'evals/chromium-scripts')]
@@ -108,8 +110,7 @@ def run(app, out):
     from probe_capture import picture
     import yab_socket
 
-    if os.environ.get('YAB_FARM_WORKER') != '1' or os.environ.get('WHERE') not in ('adhd', 'm4', 'renderer-2'):
-        raise RuntimeError('Use a signed display farm job off main')
+    farm_host.require('Use a signed display farm job off main')
     engine = os.environ.get('YAB_SWITCH_START', 'webKit')
     other = 'chromium' if engine == 'webKit' else 'webKit'
     world = 'parity-switch-' + uuid.uuid4().hex[:12]

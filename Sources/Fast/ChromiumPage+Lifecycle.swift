@@ -17,6 +17,8 @@ final class ChromiumCloseBatch {
         var committing = false
         var closedConfirmed = false
         weak var batch: ChromiumCloseBatch?
+        /// Its batch's answer, which a later close or quit of this page waits on.
+        var answer: Answer?
         init(tab: Tab, page: ChromiumPage, remote: String) {
             self.tab = tab; self.page = page; self.remote = remote
         }
@@ -31,6 +33,50 @@ final class ChromiumCloseBatch {
         }
     }
     static var active: [ObjectIdentifier: Entry] = [:]
+
+    /// A batch's one answer for every page it holds: Leave once all agreed
+    /// (and, closing, closed), Stay otherwise. A later close or quit of the
+    /// same page hears it instead of asking again, as a WebKit page's
+    /// second asker joins its wait (Leaving.ask).
+    @MainActor final class Answer {
+        private(set) var leave: Bool?
+        private var heard: [(Bool) -> Void] = []
+        func settle(_ leave: Bool) {
+            guard self.leave == nil else { return }
+            self.leave = leave
+            let heard = self.heard
+            self.heard = []
+            for hear in heard { hear(leave) }
+        }
+        func wait() async -> Bool {
+            if let leave { return leave }
+            return await withCheckedContinuation { done in heard.append { done.resume(returning: $0) } }
+        }
+    }
+    let answer = Answer()
+
+    /// The tabs left to ask once every other batch holding one of them has
+    /// answered: nil at the first Stay. Without this a quit while a window's
+    /// close was asking found the page reserved and took that as Stay, so Yab
+    /// stayed open after both questions were answered Leave.
+    static func afterOthers(_ tabs: [Tab]) async -> [Tab]? {
+        func page(_ tab: Tab) -> ObjectIdentifier? {
+            guard !tab.gone, let page = tab.builtPage as? ChromiumPage else { return nil }
+            return ObjectIdentifier(page)
+        }
+        func holder(_ tabs: [Tab]) -> Answer? {
+            for tab in tabs { if let id = page(tab), let answer = active[id]?.answer { return answer } }
+            return nil
+        }
+        var rest = tabs
+        while let answer = holder(rest) {
+            let held = Set(active.filter { $0.value.answer === answer }.keys)
+            guard await answer.wait() else { return nil }
+            // Answered Leave already: asked once, never twice.
+            rest.removeAll { tab in page(tab).map { held.contains($0) } == true }
+        }
+        return rest
+    }
     /// lifecycle.inc's words when the SDK has no patch 0039.
     nonisolated static let noPreflight = "Non-destructive native close is unavailable in this SDK/API mode"
     let core: YabCoreClient
@@ -62,6 +108,7 @@ final class ChromiumCloseBatch {
             if leave { Leaving.finish(entry.page, true) }
             else { Leaving.withdrawChromium(entry.page) }
         }
+        answer.settle(leave)
     }
     static func retireClosedRows(_ entries: [Entry], outcome: ChromiumCloseOutcome?) {
         for entry in entries where entry.closedConfirmed || outcome?.closed.contains(entry.remote) == true {
@@ -80,7 +127,7 @@ final class ChromiumCloseBatch {
                 finish(false); return false
             }
             let entry = Entry(tab: tab, page: page, remote: remote)
-            entry.batch = self; entries.append(entry)
+            entry.batch = self; entry.answer = answer; entries.append(entry)
             Self.active[ObjectIdentifier(page)] = entry
             Leaving.waits[ObjectIdentifier(page)] = Leaving.Wait { _ in }
         }
@@ -167,7 +214,7 @@ final class ChromiumCloseBatch {
     func approve(_ tab: Tab, _ page: ChromiumPage, remote: String) async -> EngineSwitchApproval.Page {
         guard Self.active[ObjectIdentifier(page)] == nil else { return .unavailable }
         let entry = Entry(tab: tab, page: page, remote: remote)
-        entry.batch = self; entries.append(entry)
+        entry.batch = self; entry.answer = answer; entries.append(entry)
         Self.active[ObjectIdentifier(page)] = entry
         Leaving.waits[ObjectIdentifier(page)] = Leaving.Wait { _ in }
         let verdict: EngineSwitchApproval.Page
@@ -269,10 +316,14 @@ extension ChromiumPage {
 
 extension Leaving {
     static func eachChromium(_ tabs: [Tab], closing: Bool, done: @escaping (Bool) -> Void) {
-        guard let core = ChromiumProcess.shared.connectedClient else { return done(false) }
+        guard ChromiumProcess.shared.connectedClient != nil else { return done(false) }
         Task { @MainActor in
+            // One owner per page: a page another batch is asking about (a
+            // window closing, then Quit) waits for that batch's answer.
+            guard let rest = await ChromiumCloseBatch.afterOthers(tabs) else { return done(false) }
+            guard let core = ChromiumProcess.shared.connectedClient else { return done(false) }
             let batch = ChromiumCloseBatch(core: core)
-            done(await (closing ? batch.run(tabs) : batch.ask(tabs)))
+            done(await (closing ? batch.run(rest) : batch.ask(rest)))
         }
     }
 

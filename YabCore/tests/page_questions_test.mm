@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "include/cef_jsdialog_handler.h"
 #include "include/cef_task.h"
 static std::vector<std::unique_ptr<CefTask>> tasks;
 static bool acceptsTasks = true;
@@ -30,6 +31,8 @@ static void Reply(NSString*, id = nil, NSString* error = nil) { if (error) ++err
 #define QUESTION_REGISTRY "../src/page_questions.inc"
 #endif
 #include QUESTION_REGISTRY
+// core.mm sends this to the client; no dialog opens in these cases.
+static void DialogClosedEvent(const std::string&, const std::string&, NSString*) {}
 static void drain() {
   while (!tasks.empty()) {
     auto task = std::move(tasks.front()); tasks.erase(tasks.begin()); task->Execute();

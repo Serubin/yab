@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 
@@ -95,6 +96,8 @@ class ConfigurationTests(unittest.TestCase):
             with patch('sys.argv', argv), redirect_stdout(output), patch.dict(scope, {
                 'argparse': argparse, 'Path': Path, 'os': os, 'json': json,
                 'AX': native, 'screen_frames': lambda: screens, 'run': run,
+                # The host rule itself is evals/test_farm_host.py's.
+                'farm_host': SimpleNamespace(require=lambda *_, **__: None),
             }), patch.dict(os.environ, {
                 'YAB_FARM_WORKER': '1', 'WHERE': 'm4', 'YAB_FARM_HOST': 'm4',
             }):

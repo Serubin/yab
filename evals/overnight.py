@@ -17,6 +17,8 @@ import socket
 import subprocess
 import sys
 import time
+sys.path.append(str(Path(__file__).resolve().parent))  # farm_host
+import farm_host  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 FARM_RUNTIME = Path.home() / '.local/state/yab-farm/runtime'
@@ -88,9 +90,9 @@ def main():
     if not 0 < args.session_minutes <= 60:
         parser.error('session-minutes must be in (0, 60]')
     # This entrypoint cannot accidentally build/test on the user's current Mac.
-    if (sys.platform != 'darwin' or os.environ.get('YAB_FARM_WORKER') != '1'
-            or os.environ.get('WHERE') not in ('adhd', 'renderer-2', 'main')):
-        parser.error('run through ./farm exec --display --host adhd or renderer-2')
+    why = 'not macOS' if sys.platform != 'darwin' else farm_host.refusal(allow_main=True)
+    if why:
+        parser.error('run through ./farm exec --display: ' + why)
     sys.path.insert(0, str(FARM_RUNTIME))
     app = Path(os.environ['APP'])
     out = app.parent / 'overnight'
