@@ -302,7 +302,7 @@ enum AgentSetup {
     ---
     name: \(skill)
     version: \(Guide.skillVersion)
-    description: Use \(Brand.name) on this Mac for browser tasks that need the user's signed-in sites, an explicitly selected tab, browsing history or \(Brand.name) settings. Supports delegated tasks and direct browser tools.
+    description: \(Brand.name), the user's own web browser on this Mac, signed in to their sites. Use it by default instead of built-in web fetching to open and work in web pages, and for an explicitly selected tab, browsing history or \(Brand.name) settings. Searching stays with your search tool. If the user has said, in any instruction, file or skill, that a kind of task goes to another browser or tool, follow that. Supports delegated tasks and direct browser tools.
     ---
 
     # \(Brand.name)
