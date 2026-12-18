@@ -546,10 +546,7 @@ final class Extensions: NSObject, ObservableObject {
             tabsWait(for: item.id)
             if holdingFirstPages.isEmpty { releaseFirstPages() }
             actionsChanged += 1
-            if pressWhenLoaded == item.id {
-                pressWhenLoaded = nil
-                if contexts[item.id] != nil { press(item.id, in: pressedIn ?? Extensions.targetWindow(for: nil)) }
-            }
+            pressIfWaiting(item.id)
             if contexts[item.id]?.webExtension.hasBackgroundContent == true {
                 try? await Task.sleep(for: .milliseconds(400))
             }
@@ -602,12 +599,33 @@ final class Extensions: NSObject, ObservableObject {
             await load(item)
             starting.remove(id)
             actionsChanged += 1
-            if pressWhenLoaded == id {
-                pressWhenLoaded = nil
-                if contexts[id] != nil { press(id, in: pressedIn ?? Extensions.targetWindow(for: nil)) }
-            }
+            pressIfWaiting(id)
             then?()
         }
+    }
+
+    /// The press that waited for this extension to load, now it has.
+    private func pressIfWaiting(_ id: String) {
+        guard pressWhenLoaded == id else { return }
+        pressWhenLoaded = nil
+        if contexts[id] != nil { press(id, in: pressedIn ?? Extensions.targetWindow(for: nil)) }
+    }
+
+    /// An unloaded extension pressed in `home`, then loaded after `meanwhile`.
+    func pressAsleepForTests(_ context: WKWebExtensionContext, in home: NSWindow, meanwhile: () async -> Void) async {
+        guard Store.testing else { return }
+        let id = context.uniqueIdentifier
+        starting.insert(id)
+        press(id, in: home)
+        await meanwhile()
+        contexts[id] = context
+        starting.remove(id)
+        pressIfWaiting(id)
+    }
+
+    func forgetLoadedForTests(_ context: WKWebExtensionContext) {
+        guard Store.testing else { return }
+        contexts[context.uniqueIdentifier] = nil
     }
 
     /// What its worker said it listens for, at the version kept.
@@ -1062,6 +1080,15 @@ final class Extensions: NSObject, ObservableObject {
     var window: ExtensionWindow? {
         if let link = LinkWindow.inFront, let own = windows[link.extensionKey] { return own }
         return front.flatMap { windows[Self.key(of: $0)] }
+    }
+
+    /// The window WebKit knows `home` as, nil when this sign-in has none
+    /// for it: never the one in front.
+    func extensionWindow(for home: NSWindow?) -> ExtensionWindow? {
+        if let link = LinkWindow.owning(home) { return windows[link.extensionKey] }
+        guard let browser = BrowserWindows.shared.browser(for: home),
+              let known = windows[Self.key(of: browser)], known.browser === browser else { return nil }
+        return known
     }
 
     /// The tab in front in the window in front: what a button acts on.
@@ -3729,11 +3756,15 @@ final class Extensions: NSObject, ObservableObject {
         }
         // Its own button again, with its popup up: closed, as in Chrome.
         if panel == nil, ExtensionPopup.shared.closes(id, in: home) { return }
-        if let tab = activeAdapter { context.userGesturePerformed(in: tab) }
+        // The window pressed in, not the one in front by now: a press that
+        // waited for the extension to load may be answered after a focus change.
+        let target = extensionWindow(for: home)
+        let tab = target?.activeAdapter
+        if let tab { context.userGesturePerformed(in: tab) }
         // The shim records the extension's current setPopup path for this
         // tab. WebKit's presentsPopup can still describe the manifest's
         // default, so it must not gate that authoritative dynamic choice.
-        let currentPopup = popupURL(for: context)
+        let currentPopup = popupURL(for: context, in: target?.link?.tab ?? target?.browser?.active)
         // An extension that asked for its button to open its side panel.
         if ExtensionShims.panelOnClick.contains(id), currentPopup == nil {
             panel?.performClose(nil)
@@ -3761,7 +3792,7 @@ final class Extensions: NSObject, ObservableObject {
             return
         }
         panel?.performClose(nil)
-        context.performAction(for: activeAdapter)
+        context.performAction(for: tab)
     }
 
     /// The popup kept back (ExtensionDetail.iCloudWaiting): Yab's own
@@ -3776,17 +3807,17 @@ final class Extensions: NSObject, ObservableObject {
     /// after a relaunch): its popup opens, as the press would have opened
     /// it had the popup been set already. Nothing else is pressed again.
     func pressHeld(_ id: String) {
-        guard let context = contexts[id], popupURL(for: context) != nil,
+        guard let context = contexts[id], popupURL(for: context, in: window?.link?.tab ?? browser?.active) != nil,
               ExtensionPopup.shared.extensionID != id else { return }
         // No click of its own: the last event may be another window's.
         press(id, in: Extensions.targetWindow(for: nil))
     }
 
-    /// The page the button's popup is now: one the extension set for this
-    /// tab or for all of them, else its manifest's.
-    private func popupURL(for context: WKWebExtensionContext) -> URL? {
+    /// The page the button's popup is now: one the extension set for `tab`
+    /// or for all of them, else its manifest's.
+    private func popupURL(for context: WKWebExtensionContext, in tab: Tab?) -> URL? {
         let set = popupPaths[context.uniqueIdentifier] ?? [:]
-        let path = (window?.link?.tab ?? browser?.active).flatMap { set[$0.id.uuidString] } ?? set["*"]
+        let path = tab.flatMap { set[$0.id.uuidString] } ?? set["*"]
         guard let path else { return Extensions.popupURL(for: context) }
         guard !path.isEmpty else { return nil }
         return URL(string: path, relativeTo: context.baseURL)?.absoluteURL

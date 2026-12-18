@@ -63,6 +63,10 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
     var view: WKWebView? { web }
     /// What it hangs from and in which window, to open it there again.
     var place: (anchor: NSView?, home: NSWindow?) { (anchor, home) }
+    /// The popup is on screen, not only waiting for its page to measure.
+    var isRevealed: Bool { shown }
+    /// What WebKit is told the popup's window is, for the bench and tests.
+    func pageWindow(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { page?.window(for: context) }
     /// A popup is up: the column it hangs from stays out (Lights.hanging).
     var isShown: Bool { staging != nil || popover?.isShown == true }
     /// A popup is up from the sliders: they stay on screen under it, as a
@@ -149,7 +153,7 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
         let owner = Extensions.owner(of: context)
         self.owner = owner
         hang(from: anchor)
-        let page = PopupPage(web: web, owner: owner)
+        let page = PopupPage(web: web, owner: owner, home: home)
         self.page = page
         controller.didOpenTab(page)
 
@@ -689,13 +693,16 @@ final class ExtensionPopup: NSObject, WKUIDelegate, WKNavigationDelegate, NSPopo
 final class PopupPage: NSObject, WKWebExtensionTab {
     weak var web: WKWebView?
     unowned let owner: Extensions
+    /// The window it opened in: what it reports, whatever is in front later.
+    private weak var home: NSWindow?
 
-    init(web: WKWebView, owner: Extensions) {
+    init(web: WKWebView, owner: Extensions, home: NSWindow?) {
         self.web = web
         self.owner = owner
+        self.home = home
     }
 
-    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { owner.window }
+    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { owner.extensionWindow(for: home) }
     func indexInWindow(for context: WKWebExtensionContext) -> Int { NSNotFound }
     func webView(for context: WKWebExtensionContext) -> WKWebView? { web }
     func title(for context: WKWebExtensionContext) -> String? { web?.title }

@@ -31,12 +31,12 @@ struct ExtensionPopupWindowTests {
         }
 
         /// Puts up two browser windows with the extension's button in each,
-        /// the second's the newer, then has the extension call
-        /// action.openPopup() and expects the popup in the first.
-        func expectPopupInTheFirstWindow(_ arrange: (_ first: NSWindow, _ second: NSWindow) -> Void) async throws {
-            let action = try #require(context.action(for: nil))
+        /// the second's the newer, and runs `body` with them once they are
+        /// arranged. The popup and the windows are gone after.
+        func withTwoWindows(_ arrange: (_ first: NSWindow, _ second: NSWindow) -> Void,
+                            _ body: (_ first: NSWindow, _ second: NSWindow) async throws -> Void) async throws {
             try #require(try await Loaded.until(30) { !ExtensionPopup.shared.isShown })
-            // Nothing below suspends: the popup and the list of windows are every suite's.
+            // Nothing below suspends but the body: the popup and the list of windows are every suite's.
             var browsers: [Browser] = []
             var windows: [NSWindow] = []
             defer {
@@ -65,10 +65,34 @@ struct ExtensionPopupWindowTests {
             }
             let (first, second) = (windows[0], windows[1])
             arrange(first, second)
+            try await body(first, second)
+        }
 
-            try await owner.webExtensionController(owner.controller, presentActionPopup: action, for: context)
-            let opened = ExtensionPopup.shared.view?.window
-            #expect(opened === first, "popup in window \(opened?.windowNumber ?? 0), expected \(first.windowNumber), the other \(second.windowNumber)")
+        /// The popup, once it is on screen: its web view has left the hidden
+        /// stage in the window's content for the popover's own window.
+        func revealed(from first: NSWindow) async throws -> NSWindow {
+            let up = try await Loaded.until(15) { ExtensionPopup.shared.isRevealed && ExtensionPopup.shared.view?.window !== first }
+            try #require(up, "the popup never appeared")
+            return try #require(ExtensionPopup.shared.view?.window)
+        }
+
+        /// Has the extension call action.openPopup() and expects the popup
+        /// in the first window.
+        func expectPopupInTheFirstWindow(_ arrange: (_ first: NSWindow, _ second: NSWindow) -> Void) async throws {
+            let action = try #require(context.action(for: nil))
+            try await withTwoWindows(arrange) { first, second in
+                try await owner.webExtensionController(owner.controller, presentActionPopup: action, for: context)
+                let staged = ExtensionPopup.shared.view?.window.flatMap(Extensions.home)
+                #expect(staged === first, "staged in window \(staged?.windowNumber ?? 0), expected \(first.windowNumber), the other \(second.windowNumber)")
+            }
+        }
+
+        /// Puts `window` in front as the browser knows it. The test process
+        /// is not the active app, so no window can become key: the notification
+        /// is what a window becoming key says.
+        static func bringToFront(_ window: NSWindow) {
+            window.orderFrontRegardless()
+            NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         }
 
         static func window(offset: CGFloat) throws -> NSWindow {
@@ -82,6 +106,42 @@ struct ExtensionPopupWindowTests {
         func tearDown() {
             try? owner.controller.unload(context)
             try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
+    /// A popup keeps reporting the window it opened in when another comes to
+    /// the front, so "the current window" from it, and its tab, stay the
+    /// one that was clicked.
+    @Test func aPopupKeepsReportingItsOwnWindow() async throws {
+        let world = try await World()
+        defer { world.tearDown() }
+        let action = try #require(world.context.action(for: nil))
+        try await world.withTwoWindows({ first, _ in World.bringToFront(first) }) { first, second in
+            try await world.owner.webExtensionController(world.owner.controller, presentActionPopup: action, for: world.context)
+            _ = try await world.revealed(from: first)
+            let expected = try #require(world.owner.extensionWindow(for: first))
+            #expect(ExtensionPopup.shared.pageWindow(for: world.context) === expected)
+            World.bringToFront(second)
+            try #require(world.owner.window === world.owner.extensionWindow(for: second), "the other window is in front now")
+            #expect(ExtensionPopup.shared.pageWindow(for: world.context) === expected, "the popup follows the window in front")
+        }
+    }
+
+    /// A sleeping extension pressed in one window and loaded after another
+    /// took the focus opens in the window pressed, and reports it.
+    @Test func aDelayedPressActsOnTheWindowPressed() async throws {
+        let world = try await World()
+        defer { world.tearDown() }
+        try await world.withTwoWindows({ first, _ in World.bringToFront(first) }) { first, second in
+            defer { world.owner.forgetLoadedForTests(world.context) }
+            await world.owner.pressAsleepForTests(world.context, in: first) {
+                World.bringToFront(second)
+            }
+            try #require(world.owner.window === world.owner.extensionWindow(for: second), "the other window is in front now")
+            let shown = try await world.revealed(from: first)
+            #expect(Extensions.home(of: shown) === first)
+            #expect(ExtensionPopup.shared.place.home === first)
+            #expect(ExtensionPopup.shared.pageWindow(for: world.context) === world.owner.extensionWindow(for: first))
         }
     }
 
@@ -104,6 +164,6 @@ struct ExtensionPopupWindowTests {
     @Test func aPopupOpensInTheWindowInFront() async throws {
         let world = try await World()
         defer { world.tearDown() }
-        try await world.expectPopupInTheFirstWindow { first, _ in first.makeKeyAndOrderFront(nil) }
+        try await world.expectPopupInTheFirstWindow { first, _ in World.bringToFront(first) }
     }
 }
