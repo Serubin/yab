@@ -4226,9 +4226,9 @@ final class Bench {
                 }
                 shoot(tab, to: URL(fileURLWithPath: path), width: width, answer)
             }
-            // An agent's picture of a Chromium page is read like its text:
-            // not of a page holding protected material.
-            guard request["session"] != nil, tab.engineKind == .chromium else { capture(); return }
+            // An agent's picture of a page is read like its text, on either
+            // engine: not of a page holding protected material.
+            guard request["session"] != nil else { capture(); return }
             house(tab)
             Task { @MainActor in
                 do {

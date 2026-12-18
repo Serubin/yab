@@ -4,6 +4,7 @@ import WebKit
 import Combine
 import CryptoKit
 import os
+import UniformTypeIdentifiers
 
 // Chrome extensions, on WebKit.
 //
@@ -979,13 +980,22 @@ final class Extensions: NSObject, ObservableObject {
         return seenOnce(browser.tabs + otherSpaces(of: browser), in: browser)
     }
 
-    /// What a window lists: `visibleTabs`, and last a peek on screen, so that no row tab's
+    /// A peek up over the window's tab (LinkPeek), when extensions know its
+    /// page: the tab in front of the window until it is put away. A password
+    /// manager asks for the active tab to know the site, and was told the
+    /// page under the peek. A row tab peeked live is in the row already.
+    func peekInFront(of browser: Browser) -> Tab? {
+        guard let peek = browser.peekShown(over: browser.activeID), browser.outside.contains(where: { $0 === peek }),
+              offered(peek, in: browser) else { return nil }
+        return peek
+    }
+
+    /// What a window lists: `visibleTabs`, and last a peek in front, so that no row tab's
     /// place moves. WebKit drops a window's tabs when the one in front isn't among them.
     var listedTabs: [Tab] { listedTabs(in: browser) }
     func listedTabs(in browser: Browser?) -> [Tab] {
         let row = visibleTabs(in: browser)
-        guard let browser, let peek = browser.peekShown(over: browser.activeID),
-              browser.outside.contains(where: { $0 === peek }), offered(peek, in: browser) else { return row }
+        guard let browser, let peek = peekInFront(of: browser) else { return row }
         return row + [peek]
     }
 
@@ -1785,16 +1795,22 @@ final class Extensions: NSObject, ObservableObject {
     func installFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.applicationBundle, .applicationExtension]
         panel.prompt = "Load Extension"
-        panel.message = "Choose the folder that holds the extension's manifest.json."
+        panel.message = "Choose the folder that holds the extension's manifest.json, or an app with a Safari extension."
         guard panel.runModal() == .OK, let source = panel.url else { return }
         installFolder(at: source)
     }
 
     func installFolder(at source: URL, confirm: Bool = true, giving: Set<String> = []) {
         guard FileManager.default.fileExists(atPath: source.appendingPathComponent("manifest.json").path) else {
-            browser?.announce("That folder has no manifest.json", mark: "exclamationmark.triangle")
+            let found = Self.safariWebExtensions(in: source)
+            guard !found.isEmpty else {
+                browser?.announce("That has no manifest.json or Safari extension \(Brand.name) can run", mark: "exclamationmark.triangle")
+                return
+            }
+            for resources in found { installFolder(at: resources, confirm: confirm, giving: giving) }
             return
         }
         let id: String
@@ -1816,6 +1832,26 @@ final class Extensions: NSObject, ObservableObject {
             return
         }
         Task { try? await admit(staged, as: id, fromStore: false, finalFolder: Extensions.folder(for: id), confirm: confirm || !Store.testing, source: source, giving: giving) }
+    }
+
+    /// The Safari web extensions an app or an .appex carries, as the
+    /// folders holding their manifest.json. Content blockers, and web
+    /// extensions that depend on companion content blockers (wBlock's), are
+    /// left out: only Safari can ask a content blocker for its rules.
+    nonisolated static func safariWebExtensions(in bundle: URL) -> [URL] {
+        let appexes = bundle.pathExtension == "appex" ? [bundle]
+            : ((try? FileManager.default.contentsOfDirectory(at: bundle.appendingPathComponent("Contents/PlugIns"),
+                                                              includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.pathExtension == "appex" }.sorted { $0.path < $1.path }
+        return appexes.compactMap { appex in
+            let contents = appex.appendingPathComponent("Contents")
+            guard let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")),
+                  let point = info["NSExtension"] as? [String: Any],
+                  point["NSExtensionPointIdentifier"] as? String == "com.apple.Safari.web-extension",
+                  (point["SFSafariAssociatedContentBlockers"] as? [Any])?.isEmpty ?? true else { return nil }
+            let resources = contents.appendingPathComponent("Resources", isDirectory: true)
+            return FileManager.default.fileExists(atPath: resources.appendingPathComponent("manifest.json").path) ? resources : nil
+        }
     }
 
     /// Takes the extension up again, the way Chrome's reload button does
@@ -2950,7 +2986,7 @@ final class Extensions: NSObject, ObservableObject {
         var errorDescription: String? {
             switch self {
             case .already(let name): return "\(name) is in \(Brand.name) already."
-            case .noManifest: return "That folder has no manifest.json."
+            case .noManifest: return "That has no manifest.json or Safari extension \(Brand.name) can run."
             }
         }
     }
@@ -3025,10 +3061,15 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     /// A folder with a manifest.json, copied in so moving it breaks nothing.
-    func prepare(folder source: URL, chromium: ChromiumExtensions? = nil) async throws -> Candidate {
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+    /// An app or .appex stands for the Safari web extension it carries.
+    func prepare(folder chosen: URL, chromium: ChromiumExtensions? = nil) async throws -> Candidate {
+        let scoped = chosen.startAccessingSecurityScopedResource()
+        defer { if scoped { chosen.stopAccessingSecurityScopedResource() } }
         let files = FileManager.default
+        // ponytail: an app with several Safari web extensions offers its first here; the
+        // review takes one candidate. installFolder(at:) adds them all.
+        let source = files.fileExists(atPath: chosen.appendingPathComponent("manifest.json").path)
+            ? chosen : Self.safariWebExtensions(in: chosen).first ?? chosen
         guard files.fileExists(atPath: source.appendingPathComponent("manifest.json").path) else { throw NotAdded.noManifest }
         if let here = installed.first(where: { $0.source == source.path }) { throw NotAdded.already(here.name) }
         let id = try ChromiumExtensionPackages.unpackedID(source)
@@ -3083,7 +3124,12 @@ final class Extensions: NSObject, ObservableObject {
         try? FileManager.default.removeItem(at: candidate.staged)
     }
 
-    func remove(_ id: String) {
+    /// Takes it out. `byHand`: the person's removal (Settings, the
+    /// puzzle's list, Chromium's own control), the only kind sync sends to
+    /// the other Macs (SyncAddons.removedByHand, register 3498); sync's own
+    /// and Undo Joining's are not.
+    func remove(_ id: String, byHand: Bool = true) {
+        if byHand, signIn == nil, installed.contains(where: { $0.id == id }) { SyncAddons.noteRemovedByHand(id) }
         let context = contexts[id]
         starting.remove(id)
         asleep.remove(id)
@@ -4871,7 +4917,8 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
         }
         let here = tab.webKitOnly("Legacy WebKit extension tab", build: false)?.url ?? tab.address
         if url.scheme == Extensions.scheme, here?.scheme != Extensions.scheme || here?.host != url.host, let browser {
-            browser.replaceBlank(tab, with: url)
+            // The peek in front (`peekInFront`) too: `cross` keeps it first.
+            browser.cross(tab, to: url)
             return
         }
         tab.go(to: url)
@@ -4886,6 +4933,10 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
         if let source = browser.peekOwner(of: tab) { return browser.showPeek(over: source) }
         // Any other page outside the row has no place in it to be picked.
         guard !browser.outside.contains(where: { $0 === tab }) else { return }
+        // The tab under the peek in front, asked for: the peek is put away,
+        // as its Close does, or the tab stays under it (`select` sees it
+        // in front already).
+        if tab.id == browser.activeID, let peek = owner.peekInFront(of: browser), peek !== tab { browser.closePeek() }
         // A tab of a space not on screen: that space first, as a click on
         // it in the tray would (Rabby bringing its welcome tab forward).
         if !browser.tabs.contains(where: { $0.id == tab.id }), let space = browser.spaceHolding(tab.id) {
@@ -4900,8 +4951,10 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func close(for context: WKWebExtensionContext) async throws {
         if let link { return link.close() }
         guard let tab, let browser else { return }
+        // A peek, in front or waiting over its tab: put away, as a page's
+        // window.close() puts it away.
+        if browser.closePeekTab(tab) { return }
         if browser.tabs.contains(where: { $0.id == tab.id }) { return browser.close(tab) }
-        if let source = browser.peekOwner(of: tab) { return browser.dropPeek(of: source) }
         guard browser.parked.values.contains(where: { $0.tabs.contains { $0.id == tab.id } }) else { return }
         if tab.pin != nil || tab.kept {
             tab.rest()
