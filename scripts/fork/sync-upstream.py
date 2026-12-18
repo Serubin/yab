@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Sync upstream into the fork: fast-forward main, merge into canary, and open a pull request for what can't be pushed.
+"""Sync upstream into the fork: fast-forward main, land upstream in canary through pull requests, and leave the rest to the sync routine.
 
 usage: python3 -I scripts/fork/sync-upstream.py sync --repo OWNER/REPO --upstream-repo OWNER/REPO --upstream-url URL [--branch main] [--merge-into canary] [--review-path PATH ...] [--changelog URL|DIR] [--now ISO-8601]
        python3 -I scripts/fork/sync-upstream.py versions --upstream-ref REF [--canary REV] [--changelog URL|DIR] [--now ISO-8601]
        python3 -I scripts/fork/sync-upstream.py mark-fired --repo OWNER/REPO --fired JSON
 """
 import argparse
+import base64
 import datetime
+import hashlib
 import importlib.util
 import json
 import os
@@ -17,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.request
 import zoneinfo
@@ -35,8 +38,16 @@ HOLD = "sync-hold"
 SHA = re.compile(r"[0-9a-f]{40}")
 # The pull request body remembers the head commit the sync routine was last fired for.
 MARKER = re.compile(r"^<!-- sync-routine-fired: ([0-9a-f]{40}) -->[ \t\r]*$", re.M)
+# The reason the body was last written for; a reused pull request is rewritten when it changes.
+REASON = re.compile(r"^<!-- sync-reason: ([a-z-]+) -->[ \t\r]*$", re.M)
 MAX_FIRE_TEXT = 65536
 REFUSED = re.compile(r"without\s+`?workflows`?\s+permission")
+RULES = re.compile(r"\bGH0(?:06|13)\b|repository rule violations|protected branch", re.I)
+RECORD_BRANCH = "sync/upstream-versions"
+# GitHub computes a pull request's mergeability in the background after it or its base changes.
+MERGEABLE_WAIT = 60
+MERGEABLE_POLL = 3
+MOVED = "its head moved after the sync checked it"
 VERSION = re.compile(r"\d+(\.\d+)+")
 MAX_LISTED = 30
 BOT = "github-actions[bot]"
@@ -90,19 +101,34 @@ def notice(line):
     summarize(line)
 
 
+def warn(line):
+    print(f"::warning::{line}")
+    summarize(line)
+
+
 def report(message):
     print(f"::error::{message}")
     summarize(message)
 
 
+def gh_run(*args):
+    return subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+
+
 def gh(*args):
-    done = subprocess.run(["gh", "api", *args], capture_output=True, text=True)
+    done = gh_run(*args)
     if done.returncode != 0:
-        if "HTTP 403" in done.stderr:
+        method, endpoint = args[1:3] if args[0] == "-X" else ("GET", args[0])
+        if "HTTP 403" in done.stderr and method == "POST" and endpoint.endswith("/pulls"):
             raise SyncError(f"GitHub refused the pull request call (403); turn on '{PR_SETTING}' "
                             "in Settings > Actions > General.")
-        raise SyncError(f"gh api failed: {done.stderr.strip()}")
+        raise SyncError(f"gh api {method} {endpoint} failed: {done.stderr.strip()}")
     return json.loads(done.stdout) if done.stdout.strip() else None
+
+
+def one_line(text, limit=300):
+    """GitHub's answer, flattened so it can't start a workflow command of its own."""
+    return " ".join(text.split())[:limit] or "no reason given"
 
 
 def label_names(pr):
@@ -359,6 +385,10 @@ class Sync:
             "workflows": f"Upstream `{self.branch}` ({short}) changes CI configuration, which the sync can't push:",
             "refused": f"GitHub refused the sync's push of upstream `{self.branch}` ({short}) to `{base}`; "
                        "it changes workflow files.",
+            "rules": f"The rules on `{base}` refused the sync's push of upstream `{self.branch}` ({short}).",
+            "clean": f"Upstream `{self.branch}` ({short}) merges cleanly into `{base}`, so the sync merges this "
+                     "pull request itself. If it is still open, GitHub refused that merge and the sync routine "
+                     "lands it.",
         }[reason]
         lines = [lead, ""]
         # A newline in an upstream file name could otherwise forge a marker line.
@@ -371,31 +401,56 @@ class Sync:
                      else f"Lands as a merge commit into `{base}`; never squash.")
         if self.run_url:
             lines += ["", f"Opened by {self.run_url}"]
+        lines += ["", f"<!-- sync-reason: {reason} -->"]
         return "\n".join(lines)
 
-    def ensure_pr(self, base, reason, files):
-        """One open pull request per base from the upstream branch; GitHub allows no second one."""
-        open_prs = gh(f"repos/{self.repo}/pulls?state=open&base={base}&head={self.head}")
-        if open_prs:
-            number = open_prs[0]["number"]
-            author = (open_prs[0].get("user") or {}).get("login")
-            if author != BOT:
-                raise SyncError(f"{base}: pull request #{number} from {self.head} was opened by {author}, "
-                                f"not {BOT}; close it so the sync can open its own.")
-            if LABEL not in label_names(open_prs[0]):
-                self.label(number)
-            notice(f"{base}: pull request #{number} is open")
-            self.queue_fire(open_prs[0], base, reason)
-            return
+    def open_pr(self, base, head):
+        """The sync's open pull request from `head` into `base`; GitHub allows no second one."""
+        open_prs = gh(f"repos/{self.repo}/pulls?state=open&base={base}&head={head}")
+        if not open_prs:
+            return None
+        number = open_prs[0]["number"]
+        author = (open_prs[0].get("user") or {}).get("login")
+        if author != BOT:
+            raise SyncError(f"{base}: pull request #{number} from {head} was opened by {author}, "
+                            f"not {BOT}; close it so the sync can open its own.")
+        return open_prs[0]
+
+    def create_pr(self, head, base, title, body):
+        # GitHub answers 422 for a head in another organization's fork unless this is a boolean false (-F).
+        return gh("-X", "POST", f"repos/{self.repo}/pulls", "-f", f"head={head}", "-f", f"base={base}",
+                  "-f", f"title={title}", "-f", f"body={body}", "-F", "maintainer_can_modify=false")
+
+    def upstream_pr(self, base, reason, files):
+        """The labeled pull request from the upstream branch into `base`, opened for `reason` if there is none."""
+        pr = self.open_pr(base, self.head)
+        if pr:
+            if LABEL not in label_names(pr):
+                self.label(pr["number"])
+            notice(f"{base}: pull request #{pr['number']} is open")
+            if REASON.findall(pr.get("body") or "")[-1:] != [reason]:
+                pr = self.rewrite(pr, base, reason, files)
+            return pr
         title = (f"Mirror upstream {self.branch} to {base}" if base == self.branch
                  else f"Sync upstream {self.branch} into {base}")
-        # GitHub answers 422 for a head in another organization's fork unless this is a boolean false (-F).
-        made = gh("-X", "POST", f"repos/{self.repo}/pulls", "-f", f"head={self.head}", "-f", f"base={base}",
-                  "-f", f"title={title}", "-f", f"body={self.body(base, reason, files)}",
-                  "-F", "maintainer_can_modify=false")
-        self.label(made["number"])
-        notice(f"{base}: opened pull request #{made['number']} ({reason})")
-        self.queue_fire(made, base, reason)
+        pr = self.create_pr(self.head, base, title, self.body(base, reason, files))
+        self.label(pr["number"])
+        notice(f"{base}: opened pull request #{pr['number']} ({reason})")
+        return pr
+
+    def rewrite(self, pr, base, reason, files):
+        """Rewrite a reused pull request's body for `reason`, keeping the routine's marker."""
+        body = self.body(base, reason, files)
+        fired = MARKER.findall(pr.get("body") or "")[-1:]
+        if fired:
+            body += f"\n\n<!-- sync-routine-fired: {fired[0]} -->"
+        patched = gh("-X", "PATCH", f"repos/{self.repo}/pulls/{pr['number']}", "-f", f"body={body}")
+        notice(f"{base}: pull request #{pr['number']} now says why: {reason}")
+        return pr | {"body": (patched or {}).get("body", body)}
+
+    def ensure_pr(self, base, reason, files):
+        """Leave the upstream branch's pull request into `base` to the sync routine."""
+        self.queue_fire(self.upstream_pr(base, reason, files), base, reason)
 
     def label(self, number):
         gh("-X", "POST", f"repos/{self.repo}/issues/{number}/labels", "-f", f"labels[]={LABEL}")
@@ -424,14 +479,39 @@ class Sync:
             with open(path, "a", encoding="utf-8") as f:
                 f.write(f"fire={json.dumps(fire)}\nfire_body={json.dumps({'text': text})}\n")
 
-    def push(self, base, source, cwd=None):
-        """Push source to base, or open its pull request when GitHub refuses workflow changes."""
-        done = git("push", "origin", f"{source}:refs/heads/{base}", cwd=cwd, ok=(0, 1))
+    def merge_pr(self, number, method, title, message, sha):
+        """Have GitHub merge pull request `number` at head `sha`; None when it did, MOVED or why it didn't."""
+        path = f"repos/{self.repo}/pulls/{number}"
+        deadline = time.monotonic() + MERGEABLE_WAIT
+        try:
+            while (pr := gh(path)).get("mergeable") is None and time.monotonic() < deadline:
+                time.sleep(MERGEABLE_POLL)
+        except SyncError as error:
+            return str(error)
+        if (pr.get("head") or {}).get("sha") != sha:
+            return MOVED
+        if pr.get("mergeable") is False:
+            return f"GitHub can't merge it ({one_line(str(pr.get('mergeable_state') or 'unknown'))})"
+        # `sha` pins the head the sync checked: GitHub answers 409 if the branch has moved since.
+        done = gh_run("-X", "PUT", f"{path}/merge", "-f", f"merge_method={method}", "-f", f"commit_title={title}",
+                      "-f", f"commit_message={message}", "-f", f"sha={sha}")
+        if done.returncode != 0:
+            return MOVED if "HTTP 409" in done.stderr else one_line(done.stderr)
+        try:
+            merged = json.loads(done.stdout).get("merged")
+        except (ValueError, AttributeError):
+            merged = None
+        return None if merged is True else "GitHub didn't confirm the merge"
+
+    def push(self, base, source):
+        """Push source to base, or open its pull request when GitHub refuses it."""
+        done = git("push", "origin", f"{source}:refs/heads/{base}", ok=(0, 1))
         if done.returncode == 0:
             return True
-        if REFUSED.search(done.stderr):
-            self.ensure_pr(base, "refused", [])
-            return False
+        for reason, refusal in (("refused", REFUSED), ("rules", RULES)):
+            if refusal.search(done.stderr):
+                self.ensure_pr(base, reason, [])
+                return False
         raise SyncError(f"push to {base} was rejected: {done.stderr.strip()}")
 
     def sync_mirror(self):
@@ -476,32 +556,85 @@ class Sync:
             say(decision_line(*decision))
         return [(version, sha) for kind, version, sha in decisions if kind == "record"]
 
-    def commit_map(self, tree, entries):
-        path = tree / MAP_PATH
-        lines = path.read_text(encoding="utf-8").splitlines() + [f"{version} {sha}" for version, sha in entries]
-        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        git("add", "--", MAP_PATH, cwd=tree)
-        git("-c", "core.hooksPath=/dev/null", "commit", "-q", "-m",
-            f"chore(upstream): Record upstream {listed(entries)}", cwd=tree)
-        return git("rev-parse", "HEAD", cwd=tree).stdout.strip()
+    def record_body(self):
+        lines = [f"Records upstream versions in `{MAP_PATH}`. The sync squashes this pull request into "
+                 f"`{self.merge_into}` itself; if it is still open, GitHub refused that merge and the next "
+                 "hourly sync tries again."]
+        if self.run_url:
+            lines += ["", f"Opened by {self.run_url}"]
+        return "\n".join(lines)
 
-    def push_map(self, commit, entries):
-        """The map alone, for when the merge can't go with it."""
-        base = self.merge_into
-        done = git("push", "origin", f"{commit}:refs/heads/{base}", ok=(0, 1))
-        if done.returncode == 0:
-            say(f"{base}: recorded upstream {listed(entries)}")
+    def retire_records(self, keep):
+        """Close the sync's other record pull requests and delete their branches; failures only warn."""
+        base, owner, prefix = self.merge_into, self.repo.split("/")[0], f"{RECORD_BRANCH}-"
+        try:
+            for pr in gh(f"repos/{self.repo}/pulls?state=open&base={base}&per_page=100") or []:
+                label = (pr.get("head") or {}).get("label", "")
+                if (label.startswith(f"{owner}:{prefix}") and label != f"{owner}:{keep}"
+                        and (pr.get("user") or {}).get("login") == BOT):
+                    gh("-X", "PATCH", f"repos/{self.repo}/pulls/{pr['number']}", "-f", "state=closed")
+                    notice(f"{base}: closed the outdated record pull request #{pr['number']}")
+            for found in gh(f"repos/{self.repo}/git/matching-refs/heads/{prefix}") or []:
+                name = found["ref"].removeprefix("refs/heads/")
+                if name != keep:
+                    gh("-X", "DELETE", f"repos/{self.repo}/git/refs/heads/{name}")
+        except (SyncError, KeyError, TypeError) as error:
+            warn(f"{base}: couldn't clear outdated record branches: {error}")
+
+    def record_commit(self, branch, parent, blob, title, text):
+        """The record's commit on `branch`, which GitHub makes unless an earlier run already did."""
+        found = gh_run(f"repos/{self.repo}/git/ref/heads/{branch}")
+        if found.returncode:
+            gh("-X", "POST", f"repos/{self.repo}/git/refs", "-f", f"ref=refs/heads/{branch}", "-f", f"sha={parent}")
+            tip = parent
         else:
-            self.error(base, f"push of the version map to {base} was rejected: {done.stderr.strip()}")
+            tip = ((json.loads(found.stdout) or {}).get("object") or {}).get("sha")
+        if tip != parent:
+            made = gh(f"repos/{self.repo}/commits/{tip}") or {}
+            if [p.get("sha") for p in made.get("parents") or []] != [parent]:
+                raise SyncError(f"{branch} holds commits the sync didn't make; delete it")
+            return tip
+        made = gh("-X", "PUT", f"repos/{self.repo}/contents/{MAP_PATH}", "-f", f"branch={branch}",
+                  "-f", f"message={title}", "-f", f"content={base64.b64encode(text.encode()).decode()}",
+                  "-f", f"sha={blob}")
+        commit = ((made or {}).get("commit") or {}).get("sha")
+        if not (isinstance(commit, str) and SHA.fullmatch(commit)):
+            raise SyncError("GitHub didn't return the commit it made")
+        return commit
 
-    def merge(self, tree):
-        """Merge upstream onto `tree` and push it; False when a pull request takes it instead."""
+    def record(self, ref, entries):
+        """Land `entries` in `ref`'s map through a pull request GitHub commits and merges; True when they landed."""
+        base = self.merge_into
+        title = f"chore(upstream): Record upstream {listed(entries)}"
+        parent = git("rev-parse", ref).stdout.strip()
+        blob = git("rev-parse", f"{parent}:{MAP_PATH}").stdout.strip()
+        lines = git("show", blob).stdout.splitlines() + [f"{version} {sha}" for version, sha in entries]
+        text = "\n".join(lines) + "\n"
+        # A branch per base and content, so the sync never has to move a ref it made.
+        branch = f"{RECORD_BRANCH}-{parent[:12]}-{hashlib.sha256(text.encode()).hexdigest()[:8]}"
+        self.retire_records(branch)
+        try:
+            commit = self.record_commit(branch, parent, blob, title, text)
+            pr = (self.open_pr(base, f"{self.repo.split('/')[0]}:{branch}")
+                  or self.create_pr(branch, base, title, self.record_body()))
+            why = self.merge_pr(pr["number"], "squash", title, f"Adds {listed(entries)} to {MAP_PATH}.", commit)
+        except SyncError as error:
+            why = str(error)
+        if why:
+            self.error(base, f"{base}: couldn't record upstream {listed(entries)}: {why}")
+            return False
+        say(f"{base}: recorded upstream {listed(entries)} through pull request #{pr['number']}")
+        if gh_run("-X", "DELETE", f"repos/{self.repo}/git/refs/heads/{branch}").returncode:
+            notice(f"{base}: couldn't delete the {branch} branch")
+        return True
+
+    def check_merge(self, tree):
+        """Merge upstream onto `tree` locally; True when it's clean, else its pull request goes to the routine."""
         base = self.merge_into
         ref = f"origin/{base}"
         start = git("rev-parse", "HEAD", cwd=tree).stdout.strip()
-        merged = git("-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "--no-edit", "-m",
-                     f"chore(upstream): Merge upstream {self.version()} into {base}", self.tip,
-                     cwd=tree, ok=(0, 1))
+        merged = git("-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "--no-edit", "-m", "Trial merge",
+                     self.tip, cwd=tree, ok=(0, 1))
         if merged.returncode != 0:
             conflicts = names(git("diff", "-z", "--name-only", "--diff-filter=U", cwd=tree).stdout)
             if not conflicts:
@@ -515,33 +648,44 @@ class Sync:
         if files:
             self.ensure_pr(base, "workflows", files)
             return False
-        if not self.push(base, "HEAD", tree):
-            return False
-        say(f"{base}: merged {self.short()}")
         return True
+
+    def land(self, base):
+        """Have GitHub merge the upstream branch's pull request into `base`, else leave it to the routine."""
+        pr = self.upstream_pr(base, "clean", [])
+        number = pr["number"]
+        if HOLD in label_names(pr):
+            notice(f"{base}: pull request #{number} is labeled {HOLD}; not merging it")
+            return
+        why = self.merge_pr(number, "merge", f"chore(upstream): Merge upstream {self.version()} into {base}",
+                            f"Upstream {self.branch} at {self.tip}.", self.tip)
+        if why is None:
+            say(f"{base}: merged {self.short()} through pull request #{number}")
+            return
+        if why == MOVED:
+            warn(f"{base}: not merging pull request #{number}: {why}; the next hourly sync checks it again")
+            return
+        warn(f"{base}: GitHub refused to merge pull request #{number}, so the sync routine lands it: {why}")
+        self.queue_fire(pr, base, "merge-refused")
 
     def sync_merge(self):
         base = self.merge_into
         ref = f"origin/{base}"
         entries = self.new_versions(ref)
-        merged_already = self.is_ancestor(self.tip, ref)
-        if merged_already:
+        # A record to make lands first, and a failed one holds back the sync's own merge.
+        recorded = not entries or self.record(ref, entries)
+        if self.is_ancestor(self.tip, ref):
             say(f"{base}: up to date")
-            if not entries:
-                return
+            return
         scratch = Path(tempfile.mkdtemp(prefix="sync-upstream-"))
         tree = scratch / "tree"
         git("worktree", "add", "-q", "--detach", str(tree), ref)
         try:
-            commit = self.commit_map(tree, entries) if entries else None
-            pushed = False
-            try:
-                pushed = not merged_already and self.merge(tree)
-                if pushed and commit:
-                    say(f"{base}: recorded upstream {listed(entries)}")
-            finally:
-                if commit and not pushed:
-                    self.push_map(commit, entries)
+            if self.check_merge(tree):
+                if recorded:
+                    self.land(base)
+                else:
+                    notice(f"{base}: not merging upstream until its versions are recorded")
         finally:
             git("worktree", "remove", "--force", str(tree), ok=(0, 128))
             shutil.rmtree(scratch, ignore_errors=True)
