@@ -191,6 +191,8 @@ final class ExtensionDebugger: ObservableObject {
         let index = (spec["index"] as? NSNumber)?.intValue ?? -1
         let url = spec["url"] as? String ?? ""
         let visible = owner.visibleTabs
+        // Past the row is the peek: no Stop dock shows there, and putting it away detaches nothing.
+        if index == visible.count, let browser = owner.browser, owner.peekInFront(of: browser) != nil { return nil }
         func same(_ tab: Tab) -> Bool {
             let address = tab.address?.absoluteString ?? ""
             return url.isEmpty || address == url || address.isEmpty || url == "about:blank"

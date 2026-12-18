@@ -1881,8 +1881,9 @@ enum ExtensionShims {
         case "action.popup":
             let path = first as? String ?? ""
             let index = args.dropFirst().first as? Int ?? -1
-            if index >= 0, owner.visibleTabs.indices.contains(index) {
-                owner.popupPaths[id, default: [:]][owner.visibleTabs[index].id.uuidString] = path
+            let placed = owner.placedTabs
+            if index >= 0, placed.indices.contains(index) {
+                owner.popupPaths[id, default: [:]][placed[index].id.uuidString] = path
             } else {
                 owner.popupPaths[id, default: [:]]["*"] = path
                 owner.popupPaths[id] = owner.popupPaths[id]?.filter { $0.key == "*" }
@@ -2009,13 +2010,14 @@ enum ExtensionShims {
 
         // MARK: tabs, by where they are in the window
         case "tabs.describe":
-            let visible = owner.visibleTabs
+            let placed = owner.placedTabs
             return ((first as? [Int]) ?? []).map { index -> Any in
-                guard visible.indices.contains(index) else { return NSNull() }
-                return ["url": visible[index].address?.absoluteString ?? "", "title": visible[index].title]
+                guard placed.indices.contains(index) else { return NSNull() }
+                return ["url": placed[index].address?.absoluteString ?? "", "title": placed[index].title]
             }
         case "tabs.move", "tabs.discard", "tabs.activate":
-            let visible = owner.visibleTabs
+            // A peek has no place in the row and can't sleep: only activate finds it.
+            let visible = api == "tabs.activate" ? owner.placedTabs : owner.visibleTabs
             guard let from = first as? Int, visible.indices.contains(from) else { throw Unsupported(what: "No tab there") }
             let tab = visible[from]
             switch api {
@@ -2026,11 +2028,7 @@ enum ExtensionShims {
             case "tabs.discard":
                 if tab.id != browser.activeID { browser.sleep(tab) }
             default:
-                // A tab of another space: that space first (ExtensionTab.activate).
-                if !browser.tabs.contains(where: { $0.id == tab.id }), let space = browser.spaceHolding(tab.id) {
-                    browser.switchSpace(to: space)
-                }
-                browser.select(tab)
+                try await owner.adapter(for: tab).activate(for: context)
             }
             return nil
 
