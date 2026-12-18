@@ -77,13 +77,16 @@ struct ExtensionPopupWindowTests {
         }
 
         /// Has the extension call action.openPopup() and expects the popup
-        /// in the first window.
+        /// in the first window, on the stage and then on screen.
         func expectPopupInTheFirstWindow(_ arrange: (_ first: NSWindow, _ second: NSWindow) -> Void) async throws {
             let action = try #require(context.action(for: nil))
             try await withTwoWindows(arrange) { first, second in
                 try await owner.webExtensionController(owner.controller, presentActionPopup: action, for: context)
                 let staged = ExtensionPopup.shared.view?.window.flatMap(Extensions.home)
                 #expect(staged === first, "staged in window \(staged?.windowNumber ?? 0), expected \(first.windowNumber), the other \(second.windowNumber)")
+                let shown = try await revealed(from: first)
+                let home = Extensions.home(of: shown)
+                #expect(home === first, "shown in window \(home?.windowNumber ?? 0), expected \(first.windowNumber), the other \(second.windowNumber)")
             }
         }
 
