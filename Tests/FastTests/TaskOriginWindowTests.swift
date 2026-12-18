@@ -111,6 +111,46 @@ struct TaskOriginWindowTests {
         #expect(Agents.shared.window(of: id) == nil)
     }
 
+    @Test func doneWithoutAnOriginOnlyClosesTaskTabsInTheInvokingWindow() throws {
+        let w = World(); defer { w.dispose() }
+        let id = "origin-external-" + UUID().uuidString
+        Agents.shared.benchTask(id, state: .done)
+        let firstWork = Tab(bench: true), secondWork = Tab(bench: true), manual = Tab(bench: true)
+        firstWork.agent = id
+        secondWork.agent = id
+        w.first.lay([firstWork])
+        w.second.lay([manual, secondWork])
+
+        #expect(Agents.shared.browsingWindow(of: id) == nil)
+        #expect(Agents.shared.tabBrowser(of: id, from: w.second) === w.second)
+        Agents.shared.finish(id, in: w.second, keepingTabs: false)
+        #expect(w.first.tabs.map(\.id) == [firstWork.id])
+        #expect(w.second.tabs.map(\.id) == [manual.id])
+
+        // With no work left here, Done must not reach into the other window.
+        Agents.shared.finish(id, in: w.second, keepingTabs: false)
+        #expect(w.first.tabs.map(\.id) == [firstWork.id])
+        #expect(w.second.tabs.map(\.id) == [manual.id])
+    }
+
+    @Test func doneStillUsesTheRecordedNormalWindowWhenTheChatIsShownElsewhere() throws {
+        let w = World(); defer { w.dispose() }
+        let id = "origin-explicit-" + UUID().uuidString
+        Agents.shared.benchTask(id, state: .done)
+        let session = try #require(Agents.shared.session(id))
+        session.nativeWindowID = w.second.windowID
+        let firstWork = Tab(bench: true), secondWork = Tab(bench: true)
+        firstWork.agent = id
+        secondWork.agent = id
+        w.first.lay([firstWork])
+        w.second.lay([secondWork])
+
+        #expect(Agents.shared.tabBrowser(of: id, from: w.first) === w.second)
+        Agents.shared.finish(id, in: w.first, keepingTabs: false)
+        #expect(w.first.tabs.map(\.id) == [firstWork.id])
+        #expect(w.second.tabs.isEmpty)
+    }
+
     @Test func secondWindowTaskTabsAreSeenByTabsChatPickAndLeftovers() throws {
         let w = World(); defer { w.dispose() }
         let id = "origin-tabs-" + UUID().uuidString
