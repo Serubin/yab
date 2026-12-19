@@ -10,7 +10,7 @@ import Testing
 /// inside NSHostingView.layout, set the popover's content size there, and
 /// NSPopover ran the resize in a run loop of its own inside that pass.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .extensionPopupAlone)
 struct SiteControlsLayoutTests {
     /// A view that tells the panel a new height from inside its own layout
     /// pass, as the list's geometry action does, and notes what the popover
