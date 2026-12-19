@@ -72,7 +72,7 @@ enum ExtensionCapture {
         if sources.contains("window") { kinds.insert(.windows) }
         if sources.contains("screen") { kinds.insert(.screens) }
         let listed = owner.listedTabs
-        let anchor = tabIndex.flatMap { listed.indices.contains($0) ? listed[$0] : nil } ?? browser.extensionFront
+        let anchor = tabIndex.flatMap { listed.indices.contains($0) ? listed[$0] : nil } ?? owner.frontTab(in: browser)
         guard !kinds.isEmpty, let anchor else { return ["id": ""] }
         let name = context.webExtension.displayName ?? "An extension"
         return await withCheckedContinuation { continuation in

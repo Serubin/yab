@@ -71,8 +71,8 @@ final class ChromiumTabGroups {
             var groups: [String: Int] = [:], pinned: [String: JSONValue] = [:], openers: [String: JSONValue] = [:]
             let all = browser.tabs + browser.parkedTabs + browser.outside
             // A peek on screen goes last, as the active tab: never the page under it.
-            let front = browser.extensionFront
-            let peek = browser.peekShown(over: browser.activeID).flatMap { page in browser.outside.first { $0 === page } }
+            let peek = browser.peekFront.page.flatMap { page in browser.outside.first { $0 === page } }
+            let front = peek ?? browser.active
             for tab in browser.tabs + browser.parkedTabs + [peek].compactMap({ $0 }) where !tab.shy {
                 guard let page = tab.builtPage as? ChromiumPage, let remote = page.remoteID else { continue }
                 byProfile[page.profile, default: []].append(remote)
