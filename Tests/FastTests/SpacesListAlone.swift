@@ -18,7 +18,7 @@ struct SpacesListAlone: SuiteTrait, TestScoping {
         try await Turns.shared.take(function)
     }
 
-    private actor Turns {
+    actor Turns {
         static let shared = Turns()
         private var held = false
         private var waiting: [CheckedContinuation<Void, Never>] = []

@@ -7,7 +7,7 @@ import WebKit
 /// With two windows up, an extension's popup opens in the one in front, not
 /// in whichever got the extension's button last.
 @MainActor
-@Suite(.serialized, .enabled("no test screen; the built-in one is off-limits") { await TestScreen.available })
+@Suite(.serialized, .extensionPopupAlone, .enabled("no test screen; the built-in one is off-limits") { await TestScreen.available })
 struct ExtensionPopupWindowTests {
     /// An extension with a popup.
     @MainActor
@@ -36,7 +36,7 @@ struct ExtensionPopupWindowTests {
         func withTwoWindows(_ arrange: (_ first: NSWindow, _ second: NSWindow) -> Void,
                             _ body: (_ first: NSWindow, _ second: NSWindow) async throws -> Void) async throws {
             try #require(try await Loaded.until(30) { !ExtensionPopup.shared.isShown })
-            // Nothing below suspends but the body: the popup and the list of windows are every suite's.
+            // The popup is this suite's while it runs; the list of windows is still every suite's.
             var browsers: [Browser] = []
             var windows: [NSWindow] = []
             defer {

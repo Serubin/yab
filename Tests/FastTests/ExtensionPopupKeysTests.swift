@@ -8,7 +8,7 @@ import WebKit
 /// responder chain unused, where it beeped, as it did in a tab before
 /// PageView kept those quiet.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .extensionPopupAlone)
 struct ExtensionPopupKeysTests {
     private static func until(_ seconds: Double = 15, _ check: () async throws -> Bool) async throws -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
