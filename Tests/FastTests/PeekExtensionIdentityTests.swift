@@ -3,8 +3,8 @@ import Testing
 import WebKit
 @testable import Fast
 
-/// While a peek is over a page, extensions must be told the peek is the tab
-/// in front: a password manager matches logins against that tab's address.
+/// What ExtensionPeekFrontTabTests leaves out: a peek's life through LinkPeek
+/// (hidden, followed, kept, replaced) as extensions see it.
 @MainActor
 @Suite(.serialized)
 struct PeekExtensionIdentityTests {
@@ -166,26 +166,15 @@ struct PeekExtensionIdentityTests {
         #expect(try await scene.queriedActive() == [Scene.page("opener").absoluteString])
     }
 
-    @Test func aPeekOnScreenIsTheTabInFront() async throws {
+    @Test func aPeekHiddenFollowedAndClosedMovesTheTabInFront() async throws {
         let scene = try await Scene()
         defer { scene.end() }
         let openerID = try await scene.nativeID("opener")
         let page = try await scene.loadedPeek()
         let adapter = scene.owner.adapter(for: page)
-
-        #expect(scene.front === adapter)
-        #expect(scene.front?.url(for: scene.context) == Scene.page("peeked"))
-        #expect(scene.owner.activeAdapter(in: scene.browser)?.tab !== scene.opener)
-        #expect(scene.selected(page))
-        #expect(!scene.selected(scene.opener))
         #expect(scene.listed.map(\.id) == [scene.opener.id, page.id])
         #expect(adapter.indexInWindow(for: scene.context) == 1)
-
-        #expect(try await scene.queriedActive() == [Scene.page("peeked").absoluteString])
         let peekID = try await scene.nativeID("peeked")
-        #expect(peekID != openerID)
-        #expect(try await scene.isActive(peekID))
-        #expect(!(try await scene.isActive(openerID)))
         #expect(try await scene.activated(peekID))
 
         // Switched away from: put by, out of the list, the opener in front.
@@ -240,7 +229,7 @@ struct PeekExtensionIdentityTests {
         #expect(try await scene.queriedActive() == [Scene.page("second").absoluteString])
     }
 
-    @Test func anExtensionCanBringForwardAndCloseAPeek() async throws {
+    @Test func anExtensionCanBringForwardAndCloseAWaitingPeek() async throws {
         let scene = try await Scene()
         defer { scene.end() }
         let page = try await scene.loadedPeek()
@@ -252,42 +241,10 @@ struct PeekExtensionIdentityTests {
         #expect(try await Loaded.until(5) { scene.browser.peeking === page })
         #expect(scene.front?.tab === page)
 
+        scene.browser.hidePeek()
         _ = try await scene.call("await chrome.tabs.remove(id)", ["id": peekID])
         #expect(try await scene.gone(page))
         #expect(scene.opener.peek == nil)
         try await expectOpenerInFront(scene)
-    }
-
-    @Test func aPeekExtensionsMayNotSeeLeavesNoTabInFront() async throws {
-        let scene = try await Scene()
-        defer { scene.end() }
-        // Private, with no controller: another sign-in to this owner.
-        let hidden = Fast.Tab(shy: true, configuration: Web.configuration(shy: true, store: .nonPersistent()), factory: .webKitOnly)
-        scene.browser.prepare(hidden)
-        try #require(!scene.owner.seen(hidden))
-        try await scene.peek(hidden)
-        #expect(scene.front == nil)
-        #expect(scene.owner.activeAdapter(in: scene.browser) == nil)
-        #expect(!scene.selected(scene.opener))
-        #expect(try await scene.queriedActive().isEmpty)
-        scene.browser.closePeek()
-        try await expectOpenerInFront(scene)
-    }
-
-    @Test func aRowTabPeekedLiveIsInFrontAndListedOnce() async throws {
-        let scene = try await Scene()
-        defer { scene.end() }
-        let other = scene.tab("live")
-        scene.browser.lay([scene.opener, other])
-        try await scene.settle(other, "live")
-        scene.browser.peekLive(other)
-        try #require(scene.browser.peeking === other)
-        #expect(scene.front?.tab === other)
-        #expect(!scene.selected(scene.opener))
-        #expect(scene.listed.map(\.id) == [scene.opener.id, other.id])
-        #expect(try await scene.queriedActive() == [Scene.page("live").absoluteString])
-        scene.browser.closePeek()
-        try await expectOpenerInFront(scene)
-        #expect(scene.listed.map(\.id) == [scene.opener.id, other.id])
     }
 }
