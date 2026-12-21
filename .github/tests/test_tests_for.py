@@ -345,7 +345,67 @@ class PublicSuiteSelectionTests(unittest.TestCase):
     def test_source_names_use_actual_current_declarations(self):
         inventory = selector.suites_at(ROOT)
         self.assertIn('MailSlotsTests', inventory['suites'])
-        self.assertIn('MailSlotsTests', selector.select(['Sources/MailCore/MailSlots.swift'], inventory))
+        self.assertEqual(selector.select(['Sources/MailCore/MailSlots.swift'], inventory), {'MailSlotsTests'})
+
+    def test_exact_matches_keep_package_and_permission_coverage(self):
+        inventory = selector.suites_at(ROOT)
+        packages = selector.select(['Sources/Fast/ChromiumExtensionPackages.swift'], inventory)
+        self.assertTrue({'ChromiumExtensionPackagesTests', 'ChromiumStoreInstallsTests',
+                         'ExtensionOneListTests', 'UnpackedIdentityTests'} <= packages)
+        self.assertNotIn('ExtensionPrivateTabsTests', packages)
+
+        page = selector.select(['Sources/Fast/ChromiumPage.swift'], inventory)
+        self.assertTrue({'ChromiumPageTests', 'ChromiumQuestionRequestTests'} <= page)
+        self.assertNotIn('ChromiumExtensionPackagesTests', page)
+
+    def test_acronyms_split_as_single_words(self):
+        self.assertEqual(selector.words('BoostAI'), ['Boost', 'AI'])
+        self.assertEqual(selector.words('ChromiumDRMExtensionTests'), ['Chromium', 'DRM', 'Extension', 'Tests'])
+        self.assertEqual(selector.words('PDFDesk'), ['PDF', 'Desk'])
+        self.assertEqual(selector.words('MailIMAPSyncTests'), ['Mail', 'IMAP', 'Sync', 'Tests'])
+        self.assertEqual(selector.words('CRX3Parser'), ['CRX3', 'Parser'])
+
+    def test_multiword_sources_stay_focused_and_handle_extensions_and_fallbacks(self):
+        inventory = selector.suites_at(ROOT)
+        self.assertEqual(
+            selector.select(['Sources/Fast/SitePermissions.swift'], inventory),
+            {'SitePermissionsTests', 'SitePermissionsChromiumTests', 'ChromiumQuestionsTests'},
+        )
+        self.assertEqual(
+            selector.select(['Sources/Fast/ChromiumPrivateProfiles.swift'], inventory),
+            {'ChromiumPrivateProfilesTests'},
+        )
+        self.assertEqual(
+            selector.select(['Sources/Fast/MailAgent.swift'], inventory),
+            {'MailAgentToolsTests'},
+        )
+        self.assertEqual(
+            selector.select(['Sources/Fast/MailLabels.swift'], inventory),
+            {'MailLabelTests'},
+        )
+        popup = selector.select(['Sources/Fast/ChromiumPage+Popup.swift'], inventory)
+        self.assertIn('ChromiumPopupPacketTests', popup)
+        self.assertIn('PagePopupEventsTests', popup)
+        self.assertNotIn('ChromiumExtensionPackagesTests', popup)
+        self.assertNotIn('PageHandoffTests', popup)
+
+        # Tier 2 (>=2 shared words) narrows 3-word names without sweeping every Chromium* suite.
+        ext_sync = selector.select(['Sources/Fast/ChromiumExtensionSync.swift'], inventory)
+        self.assertIn('ChromiumExtensionsTests', ext_sync)
+        self.assertNotIn('ChromiumPageTests', ext_sync)
+
+        # Tier 3 fallback still applies when no multi-word match exists, and repeated stems
+        # remain anchored to the first word of the suite name.
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            self.write(tree, 'Sources/Fast/ChromiumQuirk.swift', 'struct ChromiumQuirk {}')
+            self.write(tree, 'Sources/Fast/FooFoo.swift', 'struct FooFoo {}')
+            self.write(tree, 'Tests/FastTests/ChromiumOtherTests.swift', 'struct ChromiumOtherTests { @Test func ok() {} }')
+            self.write(tree, 'Tests/FastTests/FooStartTests.swift', 'struct FooStartTests { @Test func ok() {} }')
+            self.write(tree, 'Tests/FastTests/BarFooTests.swift', 'struct BarFooTests { @Test func ok() {} }')
+            mini = selector.suites_at(tree)
+            self.assertEqual(selector.select(['Sources/Fast/ChromiumQuirk.swift'], mini), {'ChromiumOtherTests'})
+            self.assertEqual(selector.select(['Sources/Fast/FooFoo.swift'], mini), {'FooStartTests'})
 
     def test_docs_helpers_and_unmapped_swift_are_distinct(self):
         with tempfile.TemporaryDirectory() as directory:

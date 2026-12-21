@@ -10,11 +10,16 @@ struct AgentSecretsTests {
         for value in ["chrome-extension://vault/page.html", "webkit-extension://vault/page.html",
                       "moz-extension://vault/page.html", "safari-web-extension://vault/page.html",
                       "blob:chrome-extension://vault/id", "filesystem:chrome-extension://vault/temporary/a",
-                      "blob:blob:blob:blob:blob:https://example.test/id"] {
+                      "blob:blob:blob:blob:blob:https://example.test/id",
+                      // Not an opaque origin's blob: still an unknown wrapper.
+                      "blob:nullx/id", "blob:null", "blob:%6Eull/id"] {
             #expect(AgentSecrets.protected(URL(string: value)), "\(value) must be protected")
         }
         for value in ["https://example.test/chrome-extension://text", "http://127.0.0.1/page",
-                      "about:blank", "blob:https://example.test/id"] {
+                      "about:blank", "about:srcdoc", "blob:https://example.test/id",
+                      // A sandboxed srcdoc frame's own documents (2labs V3 Canvas
+                      // boards): an opaque origin, never an extension's.
+                      "blob:null/0b6c1d6e-1b44-4f3c-9d0b-8f8d4c1f2a11#board", "blob:blob:null/id"] {
             #expect(!AgentSecrets.protected(URL(string: value)), "\(value) is an ordinary origin")
         }
         #expect(!AgentSecrets.protected(nil))
@@ -45,12 +50,17 @@ struct AgentSecretsTests {
 
     static let hex = String(repeating: "a", count: 64)
 
+    nonisolated private static let shippedGuardFixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../evals/golden/fixtures/agent_guard_0.47.18.js").standardizedFileURL
+    nonisolated private static var hasShippedGuardFixture: Bool {
+        FileManager.default.fileExists(atPath: shippedGuardFixture.path)
+    }
+
     /// Pages the shipped 0.47.18 guard refused, read with its own probe
     /// (evals/golden/fixtures/agent_guard_0.47.18.js) and with this one.
-    @Test func ordinaryPagesThe04718GuardRefusedAreReadable() async throws {
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../evals/golden/fixtures/agent_guard_0.47.18.js").standardizedFileURL
-        let shipped = try String(contentsOf: fixture, encoding: .utf8)
+    @Test(.enabled(if: Self.hasShippedGuardFixture, "Requires private evals/golden/fixtures/agent_guard_0.47.18.js fixture"))
+    func ordinaryPagesThe04718GuardRefusedAreReadable() async throws {
+        let shipped = try String(contentsOf: Self.shippedGuardFixture, encoding: .utf8)
         for html in [
             // Apple Developer, Certificates, Identifiers & Profiles.
             "<title>Certificates, Identifiers & Profiles</title><nav>Certificates Identifiers Devices Profiles Keys</nav><h1>Register a new identifier</h1><p>Keys let you sign requests. Download the private key once; Apple doesn't keep a copy.</p><label>Description<input name=description></label><label>Identifier<input name=identifier placeholder='group.com.example.app'></label>",
@@ -133,6 +143,34 @@ struct AgentSecretsTests {
         #expect(!said.lowercased().contains("password"))
         _ = try await page.call("document.querySelector('iframe').remove(); return true;", in: .agent)
         #expect(await AgentSecrets.check(page))
+    }
+
+    /// 2labs V3 Canvas: a sandboxed srcdoc viewer (opaque origin) loads each
+    /// board as a blob:null/<uuid> frame. That is no extension's frame.
+    @Test func sandboxedSrcdocFramesWithOpaqueBlobsAreReadable() async throws {
+        let page = await AgentKeysTests.page("<h1>Canvas</h1>")
+        _ = try await page.call("""
+        const viewer = document.createElement('iframe');
+        viewer.setAttribute('sandbox', 'allow-scripts');
+        viewer.srcdoc = `<h1>Viewer</h1><script>
+          for (const body of ['<h1>Board one</h1>', '<h1>Board two</h1><input name=title value=Ada>']) {
+            const f = document.createElement('iframe');
+            f.setAttribute('sandbox', 'allow-scripts');
+            f.src = URL.createObjectURL(new Blob([body], {type: 'text/html'})) + '#board';
+            document.body.append(f);
+          }
+        <\\/script>`;
+        await new Promise(resolve => { viewer.onload = resolve; document.body.append(viewer); });
+        for (let i = 0; i < 50; i++) {
+          if (viewer.contentWindow.length === 2) break;
+          await new Promise(resolve => setTimeout(resolve, 20));
+        }
+        await new Promise(resolve => setTimeout(resolve, 200));
+        return true;
+        """, in: .agent)
+        let frames = await withCheckedContinuation { continuation in page.childFrames { continuation.resume(returning: $0) } }
+        #expect(frames.contains { $0.url?.absoluteString.hasPrefix("blob:null/") == true }, "fixture made opaque blob frames")
+        #expect(await AgentSecrets.check(page), "\(AgentSecrets.refusal(for: page))")
     }
 
     @Test func refusalsSayWhatWasFound() {

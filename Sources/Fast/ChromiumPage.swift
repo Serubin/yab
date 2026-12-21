@@ -2094,8 +2094,14 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
         desiredAudioMuted = muted
         command("media.mute", ["muted": .bool(muted)])
     }
+    /// Ends the renderer by name, unless another tab's page lives in it and
+    /// ending it would cut what nothing brings back (StuckWatch.cuts).
     func killContent() {
         guard let remoteID, let pid = contentProcess else { return }
+        if let cut = StuckWatch.cuts(StuckWatch.sharing(pid, besides: self)) {
+            Watchdog.note("renderer \(pid) not ended: it also holds \(cut)")
+            return
+        }
         ChromiumProcess.shared.endRenderer(tab: remoteID, pid: pid)
     }
 

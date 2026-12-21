@@ -843,7 +843,7 @@ enum MailAgent {
             // back in it. ⇧M turns it over, so only when it isn't so already.
             let on = request["act"] as? String == "mute"
             if engine.store.thread(thread)?.muted != on {
-                MailOps.mute([thread], in: engine.store)
+                _ = MailOps.mute([thread], in: engine.store)
                 if on { MailList.shared.settled(account: account, thread: thread) }
                 center.touch()
                 Task { try? await MailOps.flush(engine.store, provider: engine.provider) }

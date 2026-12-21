@@ -257,12 +257,12 @@ extension Browser {
                     announce("Couldn’t ask for \(Vault.proof), nothing filled", mark: "creditcard")
                     return
                 }
-                DispatchQueue.global(qos: .userInitiated).async {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self, weak tab] in
                     let number = Wallet.number(of: card.id)
                     let code = Wallet.securityCode(of: card.id) ?? ""
                     // For a billing ZIP beside the card: its billing address.
                     let home = Wallet.billing(of: card, among: Wallet.addresses())
-                    DispatchQueue.main.async { [weak self, weak tab] in
+                    DispatchQueue.main.async {
                         guard let self, let tab, let number else { return }
                         let data: [String: Any] = ["number": number, "name": card.name, "month": card.month, "year": card.year, "csc": code,
                                                    "postal": home?.postal ?? "", "country": home?.country ?? "", "billing": home?.filling ?? [:]]
@@ -366,7 +366,7 @@ extension Browser {
     func paid(_ tab: Tab, card seen: SeenCard?, address: StreetAddress?, host: String) {
         guard prefs.savesCards, !tab.shy else { return }
         let site = Browser.site(host)
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak tab] in
             var card: SavedCard?
             var was: String?
             if let seen, seen.keepable {
@@ -404,7 +404,7 @@ extension Browser {
                     kept = address
                 }
             }
-            DispatchQueue.main.async { [weak self, weak tab] in
+            DispatchQueue.main.async {
                 guard let self, let tab, card != nil || kept != nil else { return }
                 if tab.payOffer?.alreadyOffers(card: card, address: kept, site: site) == true { return }
                 var sites: Set<String> = [Browser.site(host)]
@@ -417,7 +417,7 @@ extension Browser {
                     if offer.address == nil { offer.address = old.address }
                     offer.sites.formUnion(old.sites)
                 }
-                offer.parked = tab.id != activeID
+                offer.parked = tab.id != self.activeID
                 withAnimation(Motion.reshape) { tab.payOffer = offer }
             }
         }
@@ -441,15 +441,15 @@ extension Browser {
         } else {
             withAnimation(Motion.depart) { tab.payOffer = nil }
         }
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self, weak tab] in
             var ok = true
             if offer.keepsCard, let card = offer.card { ok = Wallet.save(card) && ok }
             if offer.keepsAddress, let address = offer.address { ok = Wallet.save(address) && ok }
-            DispatchQueue.main.async { [weak self, weak tab] in
+            DispatchQueue.main.async {
                 guard let self, let tab, !ok, tab.payOffer == nil else { return }
                 var back = offer
                 back.refused = true
-                back.parked = tab.id != activeID
+                back.parked = tab.id != self.activeID
                 withAnimation(Motion.reshape) { tab.payOffer = back }
             }
         }

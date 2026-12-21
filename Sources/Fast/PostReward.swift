@@ -361,7 +361,7 @@ struct PostFacts: Equatable {
         return order[step % order.count]
     }
 
-    nonisolated(unsafe) private static let linkPattern = try! NSRegularExpression(pattern: #"https?://\S+|\b[a-z0-9.-]+\.(com|app|dev|io)(/\S*)?"#)
+    private static let linkPattern = try! NSRegularExpression(pattern: #"https?://\S+|\b[a-z0-9.-]+\.(com|app|dev|io)(/\S*)?"#)
 
     /// Characters as X counts them: any link is 23.
     static func xLength(_ text: String) -> Int {

@@ -392,6 +392,47 @@ extension LinkWindowHandoffTests {
         #expect(paths[tab.id.uuidString] == "other.html")
         #expect(paths[front.id.uuidString] == nil)
         #expect(paths["*"] == nil)
+
+        // A popup window's place with no page sets nothing, not the row's tab or the default.
+        for place in [-1, 1] {
+            _ = try await ExtensionShims.answer(["api": "action.popup", "args": ["gone.html", 0, place]], from: context, owner: owner)
+            #expect(owner.popupPaths[id] == paths)
+        }
+
+        // A peek over the row's tab is its own page, found by index as the row lists it.
+        let peek = browser.blankTab()
+        browser.prepare(peek)
+        browser.outside.append(peek)
+        defer {
+            browser.peeking = nil
+            browser.peekFrom = nil
+            front.peek = nil
+            browser.outside.removeAll { $0 === peek }
+        }
+        peek.go(to: URL(string: "data:text/html,%3Ctitle%3EPeek%3C/title%3E")!)
+        front.peek = peek
+        browser.peeking = peek
+        browser.peekFrom = front.id
+        let up = try await probe.callAsyncJavaScript("""
+            for (let i = 0; i < 300; i++) {
+                const rows = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
+                const tabs = rows.flatMap(w => w.tabs);
+                const active = tabs.length === 2 ? tabs[1] : null;
+                if (active && active.active) {
+                    await chrome.action.setPopup({ tabId: active.id, popup: "probe.html" });
+                    return "set";
+                }
+                await new Promise(r => setTimeout(r, 20));
+            }
+            return "no peek";
+            """, contentWorld: .page) as? String
+        try #require(up == "set")
+
+        let after = owner.popupPaths[id] ?? [:]
+        #expect(after[peek.id.uuidString] == "probe.html")
+        #expect(after[tab.id.uuidString] == "other.html")
+        #expect(after[front.id.uuidString] == nil)
+        #expect(after["*"] == nil)
     }
 }
 

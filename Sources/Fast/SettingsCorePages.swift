@@ -112,9 +112,7 @@ struct GeneralPage: View {
         alert.informativeText = SettingsWords.format("You're on %@. Stable is %@, or stay here until Stable catches up.", [Updater.version, stable.version])
         alert.addButton(withTitle: SettingsWords.format("Download Stable %@", [stable.version]))
         alert.addButton(withTitle: SettingsWords.format("Stay on %@", [Updater.version]))
-        alert.beginSheetModal(for: window) { answer in
-            if answer == .alertFirstButtonReturn { updater.installStable(stable) }
-        }
+        if await alert.beginSheetModal(for: window) == .alertFirstButtonReturn { updater.installStable(stable) }
     }
 
     /// The version line follows the newer build from found to fetched to in

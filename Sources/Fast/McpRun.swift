@@ -36,7 +36,7 @@ enum McpRun {
       const t = open(url)            // or tab(id), tabs()
       t.snapshot({interactive})      // text; t.refs(/Invite/) → [{ref, line}], t.find('Save') → ref or null
       t.locate(['Email', 'Save'])    // one look, every name at once: {Email: 'e4', Save: null}
-      t.eval(js) t.upload(ref, paths) t.download(ref)
+      t.eval(js) → the script's value   t.upload(ref, paths) t.download(ref)
       open(url).opened is the page's first snapshot; tab() with no id is the tab last opened
       t.click(ref) t.click({x, y}) t.type(ref, text, {submit}) t.type(text) t.choose(ref, value)
       t.press(keys) t.hover(ref) t.drag(ref, toRef) t.drag(ref, {dx, dy}) t.drag({x, y}, {x, y}) t.scroll(ref|null, dy)
@@ -162,7 +162,9 @@ enum McpRun {
             return [name, line ? line.split(' ')[0] : null];
           }));
         },
-        eval(js) { return __tool('eval', { tab: id, js }); },
+        // The eval tool says the value as JSON, so it comes back as the value.
+        // With a note (a press after the script) it isn't JSON: the text comes back.
+        eval(js) { const said = __tool('eval', { tab: id, js }); try { return JSON.parse(said); } catch (e) { return said; } },
         upload(ref, paths) { return __tool('upload', { tab: id, ref, files: [].concat(paths) }); },
         download(ref) { return __tool('download', { tab: id, ref }); },
         click(ref) { return typeof ref === 'object' && ref ? __tool('click', { tab: id, x: ref.x, y: ref.y }) : __tool('click', { tab: id, ref }); },

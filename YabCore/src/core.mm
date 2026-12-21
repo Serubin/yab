@@ -161,6 +161,14 @@ struct Profile { CefRefPtr<CefRequestContext> context; bool privateMode = false;
 #else
 #define YABCORE_NATIVE_TAB_MODEL 0
 #endif
+// Chrome's extension action state read in the browser process, and told
+// when it changes (cef-patches/0091): no DevTools session on the worker,
+// which Chrome never stops while one is attached.
+#if defined(CEF_YAB_EXTENSION_ACTION_STATE_VERSION) && defined(CEF_YAB_EXTENSION_ACTION_CHANGED_VERSION) && CEF_API_ADDED(CEF_EXPERIMENTAL)
+#define YABCORE_NATIVE_ACTION_STATE 1
+#else
+#define YABCORE_NATIVE_ACTION_STATE 0
+#endif
 struct Tab {
   std::deque<std::shared_ptr<QueuedKeyboardEvent>> keyboard;
   std::string healthToken, healthFrame;
@@ -1614,8 +1622,12 @@ static std::shared_ptr<QueuedKeyboardEvent> TakeKeyboard(Tab& tab, NSEvent* even
   tab.keyboard.erase(tab.keyboard.begin(), std::next(found));
   return entry;
 }
+// Keys of another app's Edit shortcuts already run as their commands: their
+// key-ups go nowhere either, as a menu's never reach the page.
+static std::set<unsigned short> foreignEdits;
 static NSEvent* DispatchPageKeyboard(NSEvent* event) {
   Tab* target = nullptr;
+  bool foreign = false;
 #if YABCORE_EXTENSION_HOOKS
   for (auto& [token, popup] : nativePopupInputs) {
     if (popup.native == event.window) { target = &popup; break; }
@@ -1636,6 +1648,7 @@ static NSEvent* DispatchPageKeyboard(NSEvent* event) {
     for (auto& [id, tab] : tabs) {
       if (tab.externallyHosted && tab.focused && tab.visible && !tab.closing && tab.native && tab.browser) { target = &tab; break; }
     }
+    foreign = target != nullptr;
     if (target && getenv("YAB_PROBE") && *getenv("YAB_PROBE"))
       fprintf(stderr, "YabCore keyboard from another app: %lu characters to %s\n", (unsigned long)event.characters.length, target->id.c_str());
   }
@@ -1656,6 +1669,23 @@ static NSEvent* DispatchPageKeyboard(NSEvent* event) {
     if (delivery) {
       delivery->canceled = {};
       if (delivery->edit) { delivery->edit(); return nil; }
+    }
+    // A text expander (Raycast, register 2838) deletes its keyword and
+    // presses ⌘V here, the process of the field it was handed. As a key the
+    // page only saw a V; the view's own Edit command pastes, as a Chromium browser's menu
+    // and the action popup's (kind "edit") do. Its backspaces went to the
+    // view before it, and the paste is ordered after them on the renderer.
+    if (foreign && event.type == NSEventTypeKeyUp && foreignEdits.erase(event.keyCode)) return nil;
+    if (foreign && event.type == NSEventTypeKeyDown) {
+      NSString* command = ForeignEditCommand(event.keyCode, event.charactersIgnoringModifiers, event.modifierFlags);
+      SEL action = command ? NSSelectorFromString([command stringByAppendingString:@":"]) : nullptr;
+      if (action && [view respondsToSelector:action]) {
+        if (getenv("YAB_PROBE") && *getenv("YAB_PROBE"))
+          fprintf(stderr, "YabCore keyboard from another app: %s to %s\n", command.UTF8String, tab.id.c_str());
+        if (!event.isARepeat) foreignEdits.insert(event.keyCode);
+        ((void (*)(id, SEL, id))objc_msgSend)(view, action, nil);
+        return nil;
+      }
     }
     NSEvent* native = delivery && delivery->native ? delivery->native : event;
     if (getenv("YAB_PROBE") && *getenv("YAB_PROBE") && event.type == NSEventTypeKeyDown &&
@@ -2311,6 +2341,20 @@ static void Request(NSDictionary* request) {
   if (NativeSwitchGroupRequest(method, p, id)) return;
   if (LifecycleBatchRequest(method, p, id)) return;
   auto found = tabs.find(Key(S(p, @"tab")));
+  // IDs are allocated monotonically and never reused in this helper. Only a
+  // previously issued ID absent from the map has no document left to ask.
+  // An unready or closing entry might still own a live document.
+  if (found == tabs.end() && [method isEqual:@"tab.close.prepare"] &&
+      [p[@"reportAbsent"] isEqual:@YES]) {
+    NSString* remote = S(p, @"tab");
+    NSString* owner = S(p, @"owner");
+    NSInteger number = [remote hasPrefix:@"tab-"] ? [remote substringFromIndex:4].integerValue : 0;
+    if (number > 0 && number <= tabSequence && [remote isEqual:[NSString stringWithFormat:@"tab-%ld", (long)number]] &&
+        owner.length && owner.length <= 128) {
+      Reply(id, @{@"version": @1, @"phase": @"absent", @"tab": remote, @"owner": owner});
+      return;
+    }
+  }
   const bool resetTouch = [method isEqual:@"input.resetTouch"];
   if (found == tabs.end() || !found->second.browser || (found->second.closing && !resetTouch)) { Reply(id, nil, @"Unknown or unready tab"); return; }
   Tab& t = found->second;
@@ -2823,6 +2867,11 @@ class App : public CefApp, public CefBrowserProcessHandler {
 #if YABCORE_EXTENSION_CONSENT
   void OnExtensionConsent(CefRefPtr<CefBrowser> b, CefRefPtr<CefDictionaryValue> request, CefRefPtr<CefExtensionConsentCallback> callback) override { NativeConsentRequest(Find(b), request, callback); }
   void OnExtensionConsentWithdrawn(const CefString& request) override { NativeConsentWithdrawn(request.ToString()); }
+#endif
+#if YABCORE_NATIVE_ACTION_STATE
+  void OnExtensionActionChanged(CefRefPtr<CefBrowser> b, const CefString& extension, const CefString& profilePath) override {
+    NativeActionChanged(b, Str(extension), Str(profilePath));
+  }
 #endif
 #if YABCORE_EXTENSION_DESKTOP_MEDIA
   void OnExtensionDesktopMedia(CefRefPtr<CefBrowser> b, CefRefPtr<CefDictionaryValue> request,

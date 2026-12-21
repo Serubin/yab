@@ -44,7 +44,9 @@ enum Guide {
     Settings > Appearance has Theme (System, Light, Dark), Window, Look (color, transparency, grain and
     Glass, the bead at the transparency slider's end that makes the window frame Liquid Glass tinted with
     the space's color on macOS 26; Match Arc or Chrome under it), App icon, Sidebar (Left, Right, or Off for tabs across the top), Tab icons, Density (Comfortable, Arc's sizes, or Compact), Address bar (Hidden, Site or Full URL)
-    and Bookmarks bar. Settings > Websites has Page size (three Aa)
+    and Bookmarks bar. Settings > Appearance > Field changes the command bar for ⌘T and ⌘L in all windows.
+    Use settings.set.field-size with full, compact or arc. Arc is a wider version of Compact with taller rows.
+    Settings > Websites has Page size (three Aa)
     and Fonts, whose Customize… sheet holds Font size, the families and Minimum font size, Dark pages,
     and a row to Reading Mode's page.
     There is no separate font-size preference for Yab's interface.
@@ -384,7 +386,8 @@ enum Guide {
       seconds: tell your user in your reply right away, and make the call again once they answered.
     - `ask(question, options)` to have the user pick; it waits and returns what they picked. With Yab
       running hidden it says so at once: ask your user in your own chat instead.
-    - `sign_in(tab)` fills a password Yab keeps, after the user's yes; you never see it.
+    - `sign_in(tab)` fills a password Yab keeps; you never see it. Only in Ask mode does it wait
+      for the user's yes; in Auto and Bypass it fills without asking.
     - `autofill(tab, what)`: `form` fills a whole form at once from the user's address, profile and
       earlier answers and says which boxes are left; `card` or `address` fill a checkout (a card
       waits for Touch ID, you never see its number). It never ticks consent and never submits.

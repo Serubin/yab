@@ -7,10 +7,18 @@ import WebKit
 // from a live call on 2026-10-13 (evals/calls/zoom/snapshots, names made
 // up: Ann Host is you, Test Guest the other). A changed Zoom client shows
 // here first, by which state lost which control.
+private let zoomSnapshotsDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("evals/calls/zoom/snapshots")
+private var hasZoomSnapshots: Bool {
+    ["participants-panel.html", "guest-hand-muted-chat-tip.html", "chat-open.html", "me-muted.html"].allSatisfy {
+        FileManager.default.fileExists(atPath: zoomSnapshotsDir.appendingPathComponent($0).path)
+    }
+}
+
 @MainActor
+@Suite(.enabled(if: hasZoomSnapshots, "Requires private evals/calls/zoom/snapshots fixtures"))
 struct CallStageZoomTests {
-    static let snapshots = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("evals/calls/zoom/snapshots")
+    static let snapshots = zoomSnapshotsDir
 
     final class Loaded: NSObject, WKNavigationDelegate {
         var done: CheckedContinuation<Void, Never>?

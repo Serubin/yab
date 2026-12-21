@@ -111,6 +111,45 @@ struct LeavePageTests {
         #expect(Leaving.waits[ObjectIdentifier(a)] == nil && Leaving.waits[ObjectIdentifier(b)] == nil)
     }
 
+    /// A window closing asks its Chromium page; Quit comes while that question
+    /// is up. Quit's batch found the page reserved and answered Stay at once,
+    /// so after Leave on every question Yab stayed open (close.py, races).
+    /// Quit now waits for the window's answer and never asks that page again.
+    @Test func aPageAnotherCloseIsAskingWaitsForThatAnswer() async throws {
+        let factory = PageEngineFactory(kinds: [.chromium]) { tab, _ in ChromiumPage(tab: tab) }
+        let asked = Tab(engine: .chromium, factory: factory)
+        let other = Tab(engine: .chromium, factory: factory)
+        defer { asked.close(); other.close() }
+        let page = try #require(asked.page as? ChromiumPage)
+        _ = try #require(other.page as? ChromiumPage)
+        for leave in [true, false] {
+            let window = ChromiumCloseBatch.Entry(tab: asked, page: page, remote: "window-close")
+            let answer = ChromiumCloseBatch.Answer()
+            window.answer = answer
+            ChromiumCloseBatch.active[ObjectIdentifier(page)] = window
+            defer { ChromiumCloseBatch.active[ObjectIdentifier(page)] = nil }
+            final class Heard { var rest: [Tab]?; var done = false }
+            let heard = Heard()
+            let quit = Task { @MainActor in
+                heard.rest = await ChromiumCloseBatch.afterOthers([asked, other])
+                heard.done = true
+            }
+            for _ in 0..<5 { await Task.yield() }
+            #expect(!heard.done, "No answer for a page while another close is still asking it")
+            // The window's batch finishes as ChromiumCloseBatch.finish does.
+            ChromiumCloseBatch.active[ObjectIdentifier(page)] = nil
+            answer.settle(leave)
+            await quit.value
+            #expect(heard.done)
+            if leave {
+                #expect(heard.rest?.map { ObjectIdentifier($0) } == [ObjectIdentifier(other)],
+                        "Leave carries over; the page answered once is not asked again")
+            } else {
+                #expect(heard.rest == nil, "The window's Stay is the quit's Stay")
+            }
+        }
+    }
+
     @Test func confirmedOriginalCloseRetiresItsRowWhenCommitReplyIsLost() throws {
         let browser = Browser(windowID: UUID())
         let factory = PageEngineFactory(kinds: [.chromium]) { tab, _ in ChromiumPage(tab: tab) }

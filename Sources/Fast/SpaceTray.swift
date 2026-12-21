@@ -1279,15 +1279,15 @@ final class SpaceTray: NSView {
     /// away waits for this, not for the main thread's clock: a window server
     /// running a few hundred milliseconds behind was sent the removal with
     /// the motion, and the tray went at once.
-    private func shown(latest: CFTimeInterval, _ then: @escaping () -> Void) {
+    private func shown(latest: CFTimeInterval, _ then: @escaping @MainActor () -> Void) {
         let once = Once(then)
         CATransaction.setCompletionBlock { MainActor.assumeIsolated { once.run() } }
         done(after: latest) { once.run() }
     }
 
-    private final class Once {
-        private var then: (() -> Void)?
-        init(_ then: @escaping () -> Void) { self.then = then }
+    @MainActor private final class Once {
+        private var then: (@MainActor () -> Void)?
+        init(_ then: @escaping @MainActor () -> Void) { self.then = then }
         func run() {
             let now = then
             then = nil

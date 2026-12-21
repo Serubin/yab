@@ -261,18 +261,16 @@ extension Agents {
         return tabs.filter { $0.agent != nil && self.root(of: $0.agent) == root }
     }
 
-    /// The browser holding `id`'s work tabs when acting from `browser`:
-    /// its live browsing window, any open normal window holding its tabs,
-    /// or the live normal fallback when the chat lives in a private window.
+    /// Done follows a task's recorded browsing window. Without one, the
+    /// same task can have tabs in several windows. Only a private chat
+    /// needs to look elsewhere, since its work tabs open in a normal window.
     func tabBrowser(of id: String, from browser: Browser) -> Browser {
         if let origin = browsingWindow(of: id) { return BrowserWindows.shared.live(origin) }
+        guard browser.windowPurpose == .privateOnly else { return browser }
         if let holder = BrowserWindows.shared.browsers.first(where: { $0.windowPurpose != .privateOnly && !leftovers(id, among: $0.tabs).isEmpty }) {
             return holder
         }
-        if browser.windowPurpose == .privateOnly, let fallback = self.browser.map({ BrowserWindows.shared.live($0) }) {
-            return fallback
-        }
-        return browser
+        return self.browser.map { BrowserWindows.shared.live($0) } ?? browser
     }
 
     /// Done, pressed in a finished task's chat: the column goes, and the

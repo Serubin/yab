@@ -497,8 +497,15 @@ profile, and stops that test profile's workers to check native wake behavior.
 
 `CEF_CTT_NONE` draws no Chrome toolbar, so Yab draws each extension's button
 itself. Chrome still keeps the action's badge, title and enabled state per
-tab; `ext.actions.state` reads them from the extension's own worker over the
-same profile-checked worker sessions as the bridge above.
+tab. On an SDK with CEF 0091 (every release SDK since 0.46.29)
+`ext.actions.state` reads them in the browser process
+(`CefBrowserHost::GetExtensionActionState`), with no DevTools session on the
+extension's worker: Chromium never stops a service worker while DevTools is
+attached, and the session the read used to keep held every pinned
+extension's worker, and its V8 heap, until quit (register 2221, 63 of 324
+out-of-memory crash reports in 0.47 to 0.60). Without 0091 it reads them from
+the extension's own worker over the same profile-checked worker sessions as
+the bridge above.
 
 | Method | Parameters | Behavior |
 | --- | --- | --- |
@@ -507,17 +514,30 @@ same profile-checked worker sessions as the bridge above.
 The page's Chrome window comes from `Browser.getWindowForTarget` on the
 page's own DevTools session; a Yab page's window holds exactly one tab, and
 any other count is reported as an error rather than guessed. Badge text is
-Chrome's display text. When an extension shows its declarativeNetRequest
-count without feedback access, Chrome answers a placeholder: that is reported
-as `countHidden` with an empty badge, never as a number. Dynamic icons have
-no getter: `setIcon` calls are recorded after the worker is first read, and
-the recorded icon for a tab is dropped when that tab navigates. Private
-profiles are refused.
+Chrome's display text; read natively it is the toolbar's own, the
+declarativeNetRequest count included. From the worker, when an extension
+shows that count without feedback access, Chrome answers a placeholder: that
+is reported as `countHidden` with an empty badge, never as a number.
+Natively, an icon the extension set comes as a Chromium browser holds it, but 0091 gives
+only its 1x picture (`As1xPNGBytes`); an icon with none (a single 128 px
+path) is read from the worker's record of its `setIcon` calls, and the
+answer says `native` either way. Every worker session opened for such an
+icon read or for an `ext.actions.openPopup` press is let go 30 s after its
+last use, so Chrome stops the idle worker as it does without Yab. Without
+0091, `setIcon` calls are recorded after the worker is first read, and the
+recorded icon for a tab is dropped when that tab navigates. Private profiles
+are refused.
 
-`ext.actions.changed` events (on the control tab, with `extension`,
-`profile`, `reason` `action` or `worker`, optional `nativeTab`) tell the app
-to read again: after the extension changed its action, or when its worker
+`ext.actions.changed` events (with `extension`, `profile`, `reason` `action`
+or `worker`, optional `nativeTab`) tell the app to read again. Natively they
+come from Chrome's `ExtensionActionDispatcher` observer
+(`CefBrowserProcessHandler::OnExtensionActionChanged`) after any change of
+the action, on the changed page's tab or, for a change on every tab, with no
+tab; one waiting event of a key stands for several. From the worker they come
+on the control tab after the extension changed its action, or when its worker
 started again and lost the hook.
+`evals/chromium-extensions/action_workers.sh` measures worker lifetime,
+memory and badges for five extensions, before and after.
 
 ## Safe Storage ownership
 

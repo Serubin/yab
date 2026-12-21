@@ -992,7 +992,7 @@ final class SplitDeck {
     /// Everything the deck shows faded, and the deck taken down.
     private func fadeOut(after delay: CFTimeInterval) {
         guard let sky else { return }
-        let go = { [weak self] in
+        let go: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self, self.sky === sky, self.landing == nil, self.tab == nil else { return }
             self.sky = nil
             sky.fade(Beat.dim)

@@ -12,6 +12,24 @@ extension McpToolsTests {
         ["content": [["type": "text", "text": "tab: t1"]], "isError": false]
     }
 
+    @Test func evalGivesTheScriptsValue() {
+        // What the eval tool says: the value as JSON, or a note with it.
+        let said = [
+            "location.href": #""https:\/\/a.example\/x""#,
+            "1 + 2": "3",
+            "({a: [1]})": #"{"a":[1]}"#,
+            "send()": "The user allowed it, and it was done.\n\nnull\n(“Send” was pressed after the script.)",
+        ]
+        let result = McpRun.run("""
+        const t = tab('t1');
+        return [t.eval('location.href') === 'https://a.example/x', t.eval('1 + 2') + 1, t.eval('({a: [1]})').a[0],
+                t.eval('send()').endsWith('pressed after the script.)')].join(' ')
+        """) { _, input in
+            ["content": [["type": "text", "text": said[input["js"] as? String ?? ""] ?? ""]], "isError": false]
+        }
+        #expect(Self.words(result).hasPrefix("true 4 1 true"))
+    }
+
     @Test func pendingPromiseIsAnError() {
         let result = McpRun.run("await new Promise(() => {})", tool: Self.tool)
         #expect(result["isError"] as? Bool == true)

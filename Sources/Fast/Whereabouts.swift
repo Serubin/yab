@@ -87,9 +87,9 @@ final class Whereabouts: NSObject, CLLocationManagerDelegate {
     private func readServices() {
         guard !reading else { return }
         reading = true
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let on = CLLocationManager.locationServicesEnabled()
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard let self else { return }
                 self.reading = false
                 if !self.readOnce || self.servicesOff == on { NSLog("Yab: Location Services %@", on ? "on" : "off") }

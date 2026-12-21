@@ -18,20 +18,27 @@ import YabCoreClient
 final class ChromiumDRMResources: NSObject, WKURLSchemeHandler {
     static let shared = ChromiumDRMResources()
     static let bootstrapPath = "__yab/page-bootstrap.js"
-    private var stopped: Set<ObjectIdentifier> = []
+    /// Requests WebKit still waits on. Answering any other raises an
+    /// exception in WebKit, so start and stop are heard as WebKit says them,
+    /// on the main thread: a stop put off to a later turn came after the
+    /// answer and quit Yab.
+    private var waiting: Set<ObjectIdentifier> = []
 
     nonisolated func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
-        Task { @MainActor in await serve(webView, task) }
+        MainActor.assumeIsolated {
+            _ = waiting.insert(ObjectIdentifier(task))
+            Task { await serve(webView, task) }
+        }
     }
     nonisolated func webView(_ webView: WKWebView, stop task: WKURLSchemeTask) {
-        Task { @MainActor in stopped.insert(ObjectIdentifier(task)) }
+        MainActor.assumeIsolated { _ = waiting.remove(ObjectIdentifier(task)) }
     }
-    private func live(_ task: WKURLSchemeTask) -> Bool { !stopped.contains(ObjectIdentifier(task)) }
+    private func live(_ task: WKURLSchemeTask) -> Bool { waiting.contains(ObjectIdentifier(task)) }
 
     private func serve(_ webView: WKWebView, _ task: WKURLSchemeTask) async {
-        // A stopped or finished request leaves nothing behind: the set only
-        // holds requests still being answered.
-        defer { stopped.remove(ObjectIdentifier(task)) }
+        defer { waiting.remove(ObjectIdentifier(task)) }
+        // A request stopped before its turn still takes its navigation record
+        // below, so the frame's next load doesn't meet it; nothing is answered.
         guard let url = task.request.url, url.scheme?.lowercased() == "chrome-extension", let id = url.host, !id.isEmpty,
               url.user == nil, url.password == nil, url.port == nil,
               url.path.count > 1, !url.path.contains(".."),
@@ -78,6 +85,7 @@ final class ChromiumDRMResources: NSObject, WKURLSchemeHandler {
                   let source = reply[path].string, bridge.epoch == epoch, live(task) else { return fail(task) }
             sourced = source
         }
+        guard live(task) else { return }
         var servedURL = url
         if dynamic {
             guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return fail(task) }
@@ -128,9 +136,8 @@ final class ChromiumDRMResources: NSObject, WKURLSchemeHandler {
         if live(task) { task.didFinish() }
     }
     private func fail(_ task: WKURLSchemeTask) {
-        guard live(task) else { return }
+        guard waiting.remove(ObjectIdentifier(task)) != nil else { return }
         task.didFailWithError(YabCoreError.remote("Extension resource is unavailable to this page"))
-        stopped.insert(ObjectIdentifier(task))
     }
     static func owner(for host: String, entries: [String: [String: Any]]) -> String? {
         if entries[host] != nil { return host }

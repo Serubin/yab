@@ -136,7 +136,7 @@ struct BoostContributions {
             _ = QuickActions.shared.put(action)
         }
         let wantedRoutines = Set(routines.map(\.id))
-        for routine in Routines.shared.all where routine.id.hasPrefix(prefix) && !wantedRoutines.contains(routine.id) { Routines.shared.remove(routine.id) }
+        for routine in Routines.shared.all where routine.id.hasPrefix(prefix) && !wantedRoutines.contains(routine.id) { _ = Routines.shared.remove(routine.id) }
         for var routine in routines {
             if let old = kept.routines[routine.id] {
                 routine.last = old.last; routine.off = old.off; routine.chat = old.chat; routine.session = old.session

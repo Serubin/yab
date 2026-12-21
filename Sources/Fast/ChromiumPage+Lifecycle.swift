@@ -13,9 +13,12 @@ final class ChromiumCloseBatch {
         var request: String?
         var document: String?
         var token: String?
+        var absent = false
         var committing = false
         var closedConfirmed = false
         weak var batch: ChromiumCloseBatch?
+        /// Its batch's answer, which a later close or quit of this page waits on.
+        var answer: Answer?
         init(tab: Tab, page: ChromiumPage, remote: String) {
             self.tab = tab; self.page = page; self.remote = remote
         }
@@ -30,6 +33,50 @@ final class ChromiumCloseBatch {
         }
     }
     static var active: [ObjectIdentifier: Entry] = [:]
+
+    /// A batch's one answer for every page it holds: Leave once all agreed
+    /// (and, closing, closed), Stay otherwise. A later close or quit of the
+    /// same page hears it instead of asking again, as a WebKit page's
+    /// second asker joins its wait (Leaving.ask).
+    @MainActor final class Answer {
+        private(set) var leave: Bool?
+        private var heard: [(Bool) -> Void] = []
+        func settle(_ leave: Bool) {
+            guard self.leave == nil else { return }
+            self.leave = leave
+            let heard = self.heard
+            self.heard = []
+            for hear in heard { hear(leave) }
+        }
+        func wait() async -> Bool {
+            if let leave { return leave }
+            return await withCheckedContinuation { done in heard.append { done.resume(returning: $0) } }
+        }
+    }
+    let answer = Answer()
+
+    /// The tabs left to ask once every other batch holding one of them has
+    /// answered: nil at the first Stay. Without this a quit while a window's
+    /// close was asking found the page reserved and took that as Stay, so Yab
+    /// stayed open after both questions were answered Leave.
+    static func afterOthers(_ tabs: [Tab]) async -> [Tab]? {
+        func page(_ tab: Tab) -> ObjectIdentifier? {
+            guard !tab.gone, let page = tab.builtPage as? ChromiumPage else { return nil }
+            return ObjectIdentifier(page)
+        }
+        func holder(_ tabs: [Tab]) -> Answer? {
+            for tab in tabs { if let id = page(tab), let answer = active[id]?.answer { return answer } }
+            return nil
+        }
+        var rest = tabs
+        while let answer = holder(rest) {
+            let held = Set(active.filter { $0.value.answer === answer }.keys)
+            guard await answer.wait() else { return nil }
+            // Answered Leave already: asked once, never twice.
+            rest.removeAll { tab in page(tab).map { held.contains($0) } == true }
+        }
+        return rest
+    }
     /// lifecycle.inc's words when the SDK has no patch 0039.
     nonisolated static let noPreflight = "Non-destructive native close is unavailable in this SDK/API mode"
     let core: YabCoreClient
@@ -48,7 +95,7 @@ final class ChromiumCloseBatch {
     }
     func cancelNative(includingDispatched: Bool = false, quitting: Bool = false) async {
         guard ChromiumProcess.shared.isCurrent(core) else { return }
-        for entry in entries where includingDispatched || !entry.committing {
+        for entry in entries where !entry.absent && (includingDispatched || !entry.committing) {
             _ = try? await core.request("tab.close.cancel", params: [
                 "tab": .string(entry.remote), "owner": .string(entry.owner), "quitting": .bool(quitting)])
         }
@@ -61,6 +108,7 @@ final class ChromiumCloseBatch {
             if leave { Leaving.finish(entry.page, true) }
             else { Leaving.withdrawChromium(entry.page) }
         }
+        answer.settle(leave)
     }
     static func retireClosedRows(_ entries: [Entry], outcome: ChromiumCloseOutcome?) {
         for entry in entries where entry.closedConfirmed || outcome?.closed.contains(entry.remote) == true {
@@ -79,7 +127,7 @@ final class ChromiumCloseBatch {
                 finish(false); return false
             }
             let entry = Entry(tab: tab, page: page, remote: remote)
-            entry.batch = self; entries.append(entry)
+            entry.batch = self; entry.answer = answer; entries.append(entry)
             Self.active[ObjectIdentifier(page)] = entry
             Leaving.waits[ObjectIdentifier(page)] = Leaving.Wait { _ in }
         }
@@ -98,7 +146,7 @@ final class ChromiumCloseBatch {
                         guard self.valid, entry.live, ChromiumProcess.shared.isCurrent(core) else { return (index, nil, false) }
                         let reply: JSONValue
                         do {
-                            reply = try await entry.page.prepareNativeClose(owner: entry.owner, core: core, remote: entry.remote, allowUnresponsive: true)
+                            reply = try await entry.page.prepareNativeClose(owner: entry.owner, core: core, remote: entry.remote, forBatch: true)
                         } catch YabCoreError.remote(let message) where stoppingLoads && entry.page.isLoading
                             && message == "Native close preflight cancelled" && self.valid && entry.live
                             && ChromiumProcess.shared.isCurrent(core) {
@@ -107,8 +155,9 @@ final class ChromiumCloseBatch {
                             // preflights do not need an explicit stop request.
                             _ = try await core.request("tab.stop", params: ["tab": .string(entry.remote)])
                             guard self.valid, entry.live, ChromiumProcess.shared.isCurrent(core) else { return (index, nil, false) }
-                            reply = try await entry.page.prepareNativeClose(owner: entry.owner, core: core, remote: entry.remote, allowUnresponsive: true)
+                            reply = try await entry.page.prepareNativeClose(owner: entry.owner, core: core, remote: entry.remote, forBatch: true)
                         }
+                        entry.absent = ChromiumCloseApproval.confirmsAbsence(reply, remote: entry.remote, owner: entry.owner)
                         return (index, ChromiumCloseApproval(reply, owner: entry.owner), false)
                     } catch YabCoreError.remote(let message) where message == Self.noPreflight {
                         return (index, nil, true)
@@ -119,17 +168,19 @@ final class ChromiumCloseBatch {
                     }
                 }
             }
-            var found = [(ChromiumCloseApproval?, Bool)](repeating: (nil, false), count: entries.count)
+            var found = [(approval: ChromiumCloseApproval?, unavailable: Bool)](repeating: (nil, false), count: entries.count)
             for await (index, approval, missing) in group { found[index] = (approval, missing) }
             return found
         }
-        // The helper's one SDK answers for all of them.
-        if answers.allSatisfy(\.1), valid, entries.allSatisfy(\.live) {
+        // Keep absent rows reserved until every live document has answered.
+        // The helper's one SDK answers for all remaining documents.
+        let native = zip(entries, answers).filter { !$0.0.absent }
+        if !native.isEmpty, native.allSatisfy({ $0.1.unavailable }),
+           valid, entries.allSatisfy(\.live), ChromiumProcess.shared.isCurrent(core) {
             unavailable = true
             return true
         }
-        let approvals = answers.map(\.0)
-        for (entry, approval) in zip(entries, approvals) {
+        for (entry, (approval, _)) in native {
             guard valid, entries.allSatisfy(\.live), let approval else {
                 if Store.testing {
                     FileHandle.standardError.write(Data("yab: close preflight not approved host=\(entry.tab.address?.host() ?? "") valid=\(valid) live=\(entries.filter { !$0.live }.count == 0) approval=\(approval != nil)\n".utf8))
@@ -154,15 +205,16 @@ final class ChromiumCloseBatch {
     func ask(_ tabs: [Tab]) async -> Bool {
         guard await prepare(tabs, stoppingLoads: true) else { return false }
         if !unavailable { await cancelNative(quitting: true) }
-        finish(true)
-        return true
+        let leave = valid && ChromiumProcess.shared.isCurrent(core) && entries.allSatisfy(\.live)
+        finish(leave)
+        return leave
     }
     /// The native beforeunload asked and then released: the document stays,
     /// and stays open if this tab's engine switch goes no further.
     func approve(_ tab: Tab, _ page: ChromiumPage, remote: String) async -> EngineSwitchApproval.Page {
         guard Self.active[ObjectIdentifier(page)] == nil else { return .unavailable }
         let entry = Entry(tab: tab, page: page, remote: remote)
-        entry.batch = self; entries.append(entry)
+        entry.batch = self; entry.answer = answer; entries.append(entry)
         Self.active[ObjectIdentifier(page)] = entry
         Leaving.waits[ObjectIdentifier(page)] = Leaving.Wait { _ in }
         let verdict: EngineSwitchApproval.Page
@@ -181,25 +233,30 @@ final class ChromiumCloseBatch {
     func run(_ tabs: [Tab]) async -> Bool {
         guard await prepare(tabs, stoppingLoads: true) else { return false }
         guard !entries.isEmpty else { return true }
+        guard valid, entries.allSatisfy(\.live), ChromiumProcess.shared.isCurrent(core) else {
+            await cancelNative(); finish(false); return false
+        }
         // A helper without the native preflight has no question to put: a
         // refusal by nobody is not a person's Stay. The pages close the plain
         // way. Only this falls through; a real Stay or a question up holds.
         if unavailable { finish(true); return true }
-        guard valid, entries.allSatisfy(\.live), ChromiumProcess.shared.isCurrent(core) else {
-            await cancelNative(); finish(false); return false
-        }
+        let native = entries.filter { !$0.absent }
+        if native.isEmpty { finish(true); return true }
         // The helper validates every exact native document tree in one UI
         // task, marks all closing and commits without an event-loop yield.
         // Send each reset before the batch uses the same socket. Its gesture
         // number also rejects steps still waiting if native close retains the tab.
-        entries.forEach { $0.beginCommit() }
-        let reply = try? await core.request("tabs.close.commit", params: ["approvals": .array(entries.map(\.wire))], timeout: 300)
-        let outcome = reply.flatMap { ChromiumCloseOutcome($0, requested: Set(entries.map(\.remote))) }
-        let allClosed = outcome?.allClosed == true
+        native.forEach { $0.beginCommit() }
+        let reply = try? await core.request("tabs.close.commit", params: ["approvals": .array(native.map(\.wire))], timeout: 300)
+        let outcome = reply.flatMap { ChromiumCloseOutcome($0, requested: Set(native.map(\.remote))) }
+        // Unlike committed documents, absent rows must still own their
+        // original handle after the other documents finished closing.
+        let allClosed = outcome?.allClosed == true && valid && ChromiumProcess.shared.isCurrent(core)
+            && entries.allSatisfy { !$0.absent || $0.live }
         if !allClosed {
             // Only positively confirmed old endpoints may lose their rows.
             // A replacement handle or retained/unknown endpoint remains.
-            Self.retireClosedRows(entries, outcome: outcome)
+            Self.retireClosedRows(native, outcome: outcome)
             // Cancellation is safe even after a transport failure: the helper
             // rejects tab-scoped cancellation once native commit is in flight.
             await cancelNative(includingDispatched: true)
@@ -212,9 +269,11 @@ final class ChromiumCloseBatch {
 extension ChromiumPage {
     /// Never starts/recreates a helper or waits behind a suspended script.
     /// Native beforeunload asks have their own bounded request lifetime.
-    fileprivate func prepareNativeClose(owner: String, core: YabCoreClient, remote: String, allowUnresponsive: Bool = false) async throws -> JSONValue {
+    fileprivate func prepareNativeClose(owner: String, core: YabCoreClient, remote: String, forBatch: Bool = false) async throws -> JSONValue {
         guard remoteID == remote, ChromiumProcess.shared.isCurrent(core) else { throw CancellationError() }
-        return try await core.request("tab.close.prepare", params: ["tab": .string(remote), "owner": .string(owner), "allowUnresponsive": .bool(allowUnresponsive)], timeout: 240)
+        return try await core.request("tab.close.prepare", params: [
+            "tab": .string(remote), "owner": .string(owner), "allowUnresponsive": .bool(forBatch),
+            "reportAbsent": .bool(forBatch)], timeout: 240)
     }
 
     /// Listener census is diagnostic only; it never authorizes a close.
@@ -257,10 +316,14 @@ extension ChromiumPage {
 
 extension Leaving {
     static func eachChromium(_ tabs: [Tab], closing: Bool, done: @escaping (Bool) -> Void) {
-        guard let core = ChromiumProcess.shared.connectedClient else { return done(false) }
+        guard ChromiumProcess.shared.connectedClient != nil else { return done(false) }
         Task { @MainActor in
+            // One owner per page: a page another batch is asking about (a
+            // window closing, then Quit) waits for that batch's answer.
+            guard let rest = await ChromiumCloseBatch.afterOthers(tabs) else { return done(false) }
+            guard let core = ChromiumProcess.shared.connectedClient else { return done(false) }
             let batch = ChromiumCloseBatch(core: core)
-            done(await (closing ? batch.run(tabs) : batch.ask(tabs)))
+            done(await (closing ? batch.run(rest) : batch.ask(rest)))
         }
     }
 

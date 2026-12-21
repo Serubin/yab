@@ -561,9 +561,12 @@ final class MailLabels: ObservableObject {
     /// The corner saying what was done, with Undo; `then` once the corner
     /// has gone without it: when it closes, or says something else and its
     /// Undo is gone with that. Without a window, after the hold.
-    private func corner(_ words: String, mark: String, undo: (() -> Void)? = nil, then: @escaping () -> Void = {}) {
+    private func corner(_ words: String, mark: String, undo: (() -> Void)? = nil, then: @escaping @MainActor @Sendable () -> Void = {}) {
         guard let toaster = MailDesk.shared.browser?.toaster else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + MailDesk.hold, execute: then)
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(MailDesk.hold))
+                then()
+            }
             return
         }
         guard let undo else {

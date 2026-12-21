@@ -119,6 +119,17 @@ struct ExtensionPeekFrontTabTests {
             try await ExtensionPeekFrontTabTests.call(probe, body)
         }
 
+        /// Yab's own answer to the extension shim, as its page sends it.
+        func shim(_ api: String, _ args: [Any]) async throws -> [String: Any] {
+            try #require(try await ExtensionShims.answer(["api": api, "args": args], from: context, owner: owner) as? [String: Any])
+        }
+
+        /// The `tab.index` WebKit gives a tab, which the shim hands back.
+        func index(of id: Int) async throws -> Int {
+            let told = try await ask("return JSON.stringify({index: (await chrome.tabs.get(\(id))).index});")
+            return try #require(told["index"] as? Int)
+        }
+
         func tearDown() {
             browser.peeking = nil
             browser.peekFrom = nil
@@ -237,5 +248,67 @@ struct ExtensionPeekFrontTabTests {
         #expect(!browser.outside.contains { $0.id == peek.id })
         #expect(world.under.peek == nil)
         #expect(browser.activeID == peek.id)
+    }
+
+    /// The shim asks by `tab.index`, and the peek's is one past the row.
+    @Test func anExtensionFindsThePeekByItsIndex() async throws {
+        let world = try await World()
+        defer { world.tearDown() }
+        let (peek, peekID) = try await world.peekUp()
+        let index = try await world.index(of: peekID)
+
+        let described = try await world.shim("tabs.describe", [[index]])
+        let tabs = try #require(described["value"] as? [Any])
+        #expect((tabs.first as? [String: Any])?["url"] as? String == Self.page("peeked").absoluteString)
+
+        _ = try await world.shim("action.popup", ["own.html", index])
+        #expect(world.owner.popupPaths[world.context.uniqueIdentifier] == [peek.id.uuidString: "own.html"])
+    }
+
+    @Test func anExtensionHighlightingThePeekLeavesItInFront() async throws {
+        let world = try await World()
+        defer { world.tearDown() }
+        let (peek, peekID) = try await world.peekUp()
+        let index = try await world.index(of: peekID)
+
+        let reply = try await world.shim("tabs.activate", [index])
+        #expect(reply["error"] as? String == nil)
+        #expect(world.browser.peeking === peek)
+        #expect(world.browser.activeID == world.under.id)
+    }
+
+    /// As tabs.update does: `select` saw the tab under the peek in front
+    /// already and left the peek up.
+    @Test func anExtensionHighlightingTheTabUnderThePeekPutsThePeekAway() async throws {
+        let world = try await World()
+        defer { world.tearDown() }
+        let underID = try #require(try await world.front()["id"] as? Int)
+        _ = try await world.peekUp()
+        let index = try await world.index(of: underID)
+
+        let reply = try await world.shim("tabs.activate", [index])
+        #expect(reply["error"] as? String == nil)
+        try #require(try await Loaded.until(5) { world.browser.peeking == nil })
+        #expect(world.browser.activeID == world.under.id)
+        let after = try await world.until(Self.page("under"), activations: 2)
+        #expect(after["id"] as? Int == underID)
+    }
+
+    /// Nothing would show a debugger on a peek, or end it with the peek.
+    @Test func anExtensionCannotAttachItsDebuggerToAPeek() async throws {
+        let world = try await World()
+        defer { world.tearDown() }
+        let (peek, peekID) = try await world.peekUp()
+        let index = try await world.index(of: peekID)
+
+        var refused: String?
+        do {
+            let target: [String: Any] = ["tabId": peekID, "index": index, "url": Self.page("peeked").absoluteString]
+            _ = try await ExtensionDebugger.shared.run("debugger.attach", [target], context: world.context, owner: world.owner)
+        } catch {
+            refused = error.localizedDescription
+        }
+        #expect(refused == "No tab with given id \(peekID).")
+        #expect(ExtensionDebugger.shared.holders[peek.id] == nil)
     }
 }

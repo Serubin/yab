@@ -34,6 +34,8 @@ import uuid
 
 import AppKit
 import ApplicationServices as AX
+sys.path.append(str(Path(__file__).resolve().parents[1]))  # farm_host
+import farm_host  # noqa: E402
 import Quartz
 
 EVALS = Path(__file__).resolve().parents[1]
@@ -483,9 +485,8 @@ def main():
         print('SKIP ' + name + ': ' + reason, flush=True)
 
     try:
-        if (os.environ.get('YAB_FARM_WORKER') != '1'
-                or os.environ.get('WHERE') not in ('adhd', 'renderer-2', 'm4', 'aws-1', 'aws-2')
-                or os.environ.get('YAB_FARM_HOST') == 'main' or not AX.AXIsProcessTrusted()):
+        farm_host.require('Full screen probe')
+        if not AX.AXIsProcessTrusted():
             raise RuntimeError('Run on a remote display worker with Accessibility and pointer capabilities')
         original = screen_frames()
         if not original:

@@ -17,8 +17,8 @@ extension ChromiumPage {
         questionRequests.presentingPermission?.whenCancelled { [weak self] in
             if let self { ClientCertificates.cancel(in: self) }
         }
-        ClientCertificates.choose(in: self, host: host, port: Int(port), candidates: candidates) { identity in
-            guard let identity, let certificate = ClientCertificates.certificate(identity),
+        ClientCertificates.choose(in: self, host: host, port: Int(port), candidates: candidates) { choice in
+            guard case .chosen(let identity) = choice, let certificate = ClientCertificates.certificate(identity),
                   let index = candidates.firstIndex(of: certificate) else { finish([:]); return }
             finish(["index": .number(Double(index))])
         }

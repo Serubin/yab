@@ -27,6 +27,11 @@ static std::vector<ReplyValue> replies;
 static int clearCalls;
 static constexpr NSUInteger kMaxMessage = 8192;
 static double Now() { return 0; }
+// core.mm's clock less time spent asleep; DRMWhenReady below ignores deadlines.
+static double Running() { return Now(); }
+// CEF's version gate (cef_api_hash.h). Without the patched SDK the
+// surface copy stays out, as in a build without patch 0118.
+#define CEF_API_ADDED(version) 0
 static bool DocumentMatches(const Tab& tab, NSDictionary* proof) {
   return !proof || [proof[@"generation"] unsignedLongLongValue] == tab.documentGeneration;
 }

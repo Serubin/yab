@@ -445,11 +445,11 @@ final class PayFlow: ObservableObject, Identifiable {
         guard let id, id != "page", tab.address?.scheme == "https" || Tab.local(tab.address),
               let card = PayWallet.cards().first(where: { $0.id == id }) else { then(); return }
         let origin = Tab.originOf(tab.address), site = model.site
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak tab] in
             let number = PayWallet.number(of: card.id)
             let code = PayWallet.securityCode(of: card.id) ?? ""
             let home = Wallet.billing(of: card, among: PayWallet.addresses())
-            DispatchQueue.main.async { [weak tab] in
+            DispatchQueue.main.async {
                 guard let tab, let number else { then(); return }
                 let data: [String: Any] = ["number": number, "name": card.name, "month": card.month, "year": card.year, "csc": code,
                                            "postal": home?.postal ?? "", "country": home?.country ?? "", "billing": home?.filling ?? [:]]

@@ -997,7 +997,15 @@ final class Extensions: NSObject, ObservableObject {
         return peekInFront(of: browser) ?? browser.active
     }
 
-    /// A window's tabs as `visibleTabs` lists them, and each one's place,
+    /// The first window's `placedTabs`.
+    var placedTabs: [Tab] { placedTabs(in: browser) }
+    /// `visibleTabs` with a peek in front last: each tab at the index WebKit
+    /// gives it, so an extension's `tab.index` finds it again.
+    func placedTabs(in browser: Browser?) -> [Tab] {
+        visibleTabs(in: browser) + (browser.flatMap(peekInFront(of:)).map { [$0] } ?? [])
+    }
+
+    /// A window's tabs as `placedTabs` lists them, and each one's place,
     /// kept until the main thread's turn ends or the row changes. WebKit
     /// asks a window for its tabs and a tab for its place once for every
     /// tab it describes, so one tabs.query asked for the list n times, and
@@ -1007,7 +1015,7 @@ final class Extensions: NSObject, ObservableObject {
         if let known = listings[key], known.browser === browser { return (known.adapters, known.places) }
         // A peek in front is in the list, last, at no tab's expense: WebKit
         // leaves out every tab of a window whose tab in front isn't listed.
-        let tabs = visibleTabs(in: browser) + (peekInFront(of: browser).map { [$0] } ?? [])
+        let tabs = placedTabs(in: browser)
         var places: [Tab.ID: Int] = [:]
         places.reserveCapacity(tabs.count)
         for (index, tab) in tabs.enumerated() where places[tab.id] == nil { places[tab.id] = index }
@@ -2082,7 +2090,7 @@ final class Extensions: NSObject, ObservableObject {
         unload(id)
         guard await load(item), let context = contexts[id] else { return }
         trace(id, "restart woke the worker")
-        context.loadBackgroundContent { _ in }
+        Task { try? await context.loadBackgroundContent() }
     }
 
     /// WebKit's error arrays can contain dangling NSErrors, including the
@@ -2105,11 +2113,15 @@ final class Extensions: NSObject, ObservableObject {
     static func checkWorker(_ context: WKWebExtensionContext, within: Duration = .seconds(20), failed: @escaping @MainActor @Sendable () -> Void) {
         guard context.webExtension.hasBackgroundContent else { return }
         let check = WorkerCheck()
-        context.loadBackgroundContent { error in
-            MainActor.assumeIsolated {
+        Task { @MainActor in
+            do {
+                try await context.loadBackgroundContent()
                 guard !check.done else { return }
                 check.done = true
-                if error != nil { failed() }
+            } catch {
+                guard !check.done else { return }
+                check.done = true
+                failed()
             }
         }
         Task { @MainActor in
@@ -2571,7 +2583,12 @@ final class Extensions: NSObject, ObservableObject {
         try? FileManager.default.removeItem(at: candidate.staged)
     }
 
-    func remove(_ id: String) {
+    /// Takes it out. `byHand`: the person's removal (Settings, the
+    /// puzzle's list, Chromium's own control), the only kind sync sends to
+    /// the other Macs (SyncAddons.removedByHand, register 3498); sync's own
+    /// and Undo Joining's are not.
+    func remove(_ id: String, byHand: Bool = true) {
+        if byHand, signIn == nil, installed.contains(where: { $0.id == id }) { SyncAddons.noteRemovedByHand(id) }
         let context = contexts[id]
         starting.remove(id)
         asleep.remove(id)
@@ -3711,7 +3728,7 @@ final class Extensions: NSObject, ObservableObject {
             // after ten seconds ("Rabby failed to start").
             if context.webExtension.hasBackgroundContent, !Extensions.workerAwake(context) {
                 trace(id, "its button woke the worker")
-                context.loadBackgroundContent { _ in }
+                Task { try? await context.loadBackgroundContent() }
             }
             let own = anchors[id]?.view
             ExtensionPopup.shared.show(url, for: context, from: own?.window != nil ? own : anchors[Extensions.menuAnchor]?.view, reusing: panel)
@@ -4334,10 +4351,12 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func activate(for context: WKWebExtensionContext) async throws {
         if let link { return link.window.makeKeyAndOrderFront(nil) }
         guard let tab, let browser else { return }
+        // The peek is in front already, and `select` is for the row's tabs.
+        if owner.peekInFront(of: browser) === tab { return }
         // The tab under the peek in front, asked for: the peek is put away,
         // as its Close does, or the tab stays under it (`select` sees it
         // in front already).
-        if tab.id == browser.activeID, let peek = owner.peekInFront(of: browser), peek !== tab { browser.closePeek() }
+        if tab.id == browser.activeID, owner.peekInFront(of: browser) != nil { browser.closePeek() }
         // A tab of a space not on screen: that space first, as a click on
         // it in the tray would (Rabby bringing its welcome tab forward).
         if !browser.tabs.contains(where: { $0.id == tab.id }), let space = browser.spaceHolding(tab.id) {

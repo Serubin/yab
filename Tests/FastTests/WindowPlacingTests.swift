@@ -132,4 +132,17 @@ struct WindowPlacingTests {
         let frame = WindowPlacing.frame(from: nil, screens: screens, fallback: laptop.frame, open: 2, size: size)
         #expect(frame == CGRect(x: 180 + 68, y: 110 + 56, width: 1080, height: 730))
     }
+
+    // ⌘N from a window in full screen opens another in full screen, as Arc
+    // does (#78); it stood small over the full-screen one.
+    @Test func aNewWindowFollowsItsFullScreenSourceIntoFullScreen() {
+        #expect(BrowserWindows.opensInFullScreen(restoring: false, placed: false, purpose: .normal, sourceFullscreen: true))
+        #expect(!BrowserWindows.opensInFullScreen(restoring: false, placed: false, purpose: .normal, sourceFullscreen: false))
+    }
+
+    @Test func reopenedTornOffAndPrivateWindowsKeepTheirOwnWay() {
+        #expect(!BrowserWindows.opensInFullScreen(restoring: true, placed: false, purpose: .normal, sourceFullscreen: true))
+        #expect(!BrowserWindows.opensInFullScreen(restoring: false, placed: true, purpose: .normal, sourceFullscreen: true))
+        #expect(!BrowserWindows.opensInFullScreen(restoring: false, placed: false, purpose: .privateOnly, sourceFullscreen: true))
+    }
 }

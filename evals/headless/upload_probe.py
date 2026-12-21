@@ -15,6 +15,8 @@ from check import Probe, BROWSE, WORLD
 sys.path.insert(0, BROWSE)
 import prims
 import server
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))  # farm_host
+import farm_host  # noqa: E402
 
 
 def main():
@@ -23,8 +25,7 @@ def main():
     parser.add_argument('--out', required=True, type=Path)
     parser.add_argument('--temp-fixture', action='store_true')
     args = parser.parse_args()
-    if os.environ.get('YAB_FARM_WORKER') != '1' or os.environ.get('WHERE') not in ('adhd', 'renderer-2', 'main'):
-        parser.error('run through farm on an authorized remote host')
+    farm_host.require('run through farm on an authorized remote host', allow_main=True, error=SystemExit)
     args.out.mkdir(parents=True, exist_ok=True)
     scratch = os.path.realpath(tempfile.mkdtemp(prefix='yab-upload-probe-'))
     probe = Probe(os.path.abspath(args.bin), scratch, False)

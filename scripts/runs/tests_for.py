@@ -16,9 +16,54 @@ TEST_DIRS = (('Tests', 'FastTests'), ('Tests', 'MailCoreTests'))
 SOURCES = (('Sources', 'Fast'), ('Sources', 'YabDesign'), ('Sources', 'MailCore'),
            ('Sources', 'YabStore'), ('Sources', 'YabUpdate'))
 
+# These suites exercise the source through a differently named feature.
+EXTRA_SUITES = {
+    'Sources/Fast/ChromiumExtensionPackages.swift': {
+        'ChromiumStoreInstallsTests', 'ExtensionOneListTests', 'UnpackedIdentityTests',
+    },
+    'Sources/Fast/ChromiumPage.swift': {'ChromiumQuestionRequestTests'},
+    'Sources/Fast/SitePermissions.swift': {'ChromiumQuestionsTests'},
+}
+
 
 def words(name):
-    return re.findall(r'[A-Z][a-z0-9]*|[a-z0-9]+', name)
+    return re.findall(r'[A-Z]+[0-9]*(?=[A-Z][a-z]|$)|[A-Z][a-z0-9]*|[a-z0-9]+', name)
+
+
+def stem(word):
+    word = word.lower()
+    if len(word) > 4 and word.endswith('ies'):
+        return word[:-3] + 'y'
+    if len(word) > 4 and word.endswith(('sses', 'shes', 'ches', 'xes', 'zes')):
+        return word[:-2]
+    if len(word) > 3 and word.endswith('s') and not word.endswith(('ss', 'us', 'is')):
+        return word[:-1]
+    return word
+
+
+def terms_for(file_stem, declarations_):
+    names = set(declarations_)
+    terms = []
+    if '+' in file_stem:
+        left, right = file_stem.split('+', 1)
+        left_words = [stem(w) for w in words(left)]
+        right_words = [stem(w) for w in words(right)]
+        if left_words and right_words:
+            terms.append([left_words[0]] + right_words)
+            if len(left_words) > 1:
+                terms.append([left_words[-1]] + right_words)
+            terms.append(left_words + right_words)
+        elif right_words:
+            terms.append(right_words)
+        elif left_words:
+            terms.append(left_words)
+    else:
+        names.add(file_stem)
+    for name in names:
+        tokens = [stem(w) for w in words(name)]
+        if tokens:
+            terms.append(tokens)
+    return terms
 
 
 def code_only(text):
@@ -155,17 +200,30 @@ def select(files, inventory):
             if not source.is_file(): return None
             parsed = declarations(source.read_text())
             if parsed is None: return None
-            subjects = {path.stem} | {d['name'] for d in parsed
-                                   if d['kind'] != 'extension' and '.' not in d['name']}
-            tokens = [words(name) for name in subjects]
-            found = set()
+            decls = {d['name'] for d in parsed
+                     if d['kind'] != 'extension' and '.' not in d['name']}
+            terms = terms_for(path.stem, decls)
+            exact, partial, fallback = set(), set(), set()
             for suite in inventory['suites']:
                 name = suite.split('.')[-1]
-                parts = words(name[:-5] if name.endswith('Tests') else name)
-                if parts and any(term and (parts[0] == term[0]
-                        or len(term) > 1 and parts[0] in term[1:] and len(parts[0]) > 3) for term in tokens):
-                    found.add(suite)
+                parts = [stem(w) for w in words(name[:-5] if name.endswith('Tests') else name)]
+                if not parts:
+                    continue
+                part_set = set(parts)
+                for term in terms:
+                    term_set = set(term)
+                    if len(term_set) == 1:
+                        if parts[0] == term[0]:
+                            exact.add(suite)
+                    elif term_set <= part_set:
+                        exact.add(suite)
+                    elif len(term_set) >= 3 and len(term_set & part_set) >= 2:
+                        partial.add(suite)
+                    elif parts[0] == term[0] or (parts[0] in term[1:] and len(parts[0]) > 3):
+                        fallback.add(suite)
+            found = exact or partial or fallback
             if not found: return None
+            found.update(inventory['suites'].intersection(EXTRA_SUITES.get(file, ())))
         else: return None
         picked.update(found)
     return picked

@@ -3,7 +3,14 @@ import SwiftUI
 import Testing
 @testable import Fast
 
-@MainActor @Suite(.serialized)
+private let columnHoverPointerHelper = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("evals/window-tiling/pointer.py")
+private var hasColumnHoverPointerHelper: Bool {
+    FileManager.default.fileExists(atPath: columnHoverPointerHelper.path)
+}
+
+@MainActor
+@Suite(.serialized, .enabled(if: hasColumnHoverPointerHelper, "Requires private evals/window-tiling/pointer.py helper"))
 struct ColumnHoverHostTests {
     private final class RecordingHost<Content: View>: ColumnHoverHost<Content> {
         var native: [NSEvent.EventType] = []
