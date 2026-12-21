@@ -649,7 +649,8 @@ class MirrorJobTest(unittest.TestCase):
         self.assertEqual(list(self.runner.iterdir()), [])
 
     def test_key_file_is_private_and_host_keys_are_pinned(self):
-        self.mirror()
+        done = self.mirror()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         key = self.runner / "main-mirror" / "key"
         self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
         self.assertEqual(key.read_text(), self.KEY + "\n")

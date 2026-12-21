@@ -107,7 +107,7 @@ jobs:
   fire:
     name: Fire the sync routine
     needs: sync
-    # A sync that failed on one branch still fires for the other's pull request.
+    # A sync that failed after queueing canary's pull request still fires for it.
     if: ${{ !cancelled() && needs.sync.outputs.fire != '' && needs.sync.outputs.fire != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
