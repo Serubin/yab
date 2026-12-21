@@ -6,6 +6,10 @@ import Testing
 @Suite(.serialized)
 @MainActor
 struct GeminiACPTests {
+    nonisolated static let fakeAgy = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("evals/gemini-acp/fake_agy.py")
+    nonisolated static var hasFakeAgy: Bool { FileManager.default.fileExists(atPath: fakeAgy.path) }
+
     @MainActor
     private final class Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("gemini acp " + UUID().uuidString)
@@ -15,9 +19,7 @@ struct GeminiACPTests {
         var page: URL { root.appendingPathComponent("page") }
         init(_ mode: String) throws {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-                .deletingLastPathComponent().appendingPathComponent("evals/gemini-acp/fake_agy.py")
-            try FileManager.default.copyItem(at: source, to: binary)
+            try FileManager.default.copyItem(at: GeminiACPTests.fakeAgy, to: binary)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: binary.path)
             try mode.write(to: root.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
             let browser = root.appendingPathComponent("browser")
@@ -68,7 +70,8 @@ struct GeminiACPTests {
         return condition()
     }
 
-    @Test func launcherURLAndPendingConsentNeverCountAsSuccess() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func launcherURLAndPendingConsentNeverCountAsSuccess() async throws {
         let fixture = try Fixture("pending"); defer { fixture.close() }
         try fixture.start()
         #expect(await until { fixture.client.url != nil })
@@ -82,7 +85,8 @@ struct GeminiACPTests {
         #expect(fixture.client.url?.query?.contains("state=fixture%2Bstate") == true)
     }
 
-    @Test(arguments: ["success", "success-exit", "fragmented", "server-request"])
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"),
+          arguments: ["success", "success-exit", "fragmented", "server-request"])
     func successRequiresTheMatchingAuthenticateReply(mode: String) async throws {
         let fixture = try Fixture(mode); defer { fixture.close() }
         try fixture.start()
@@ -93,7 +97,8 @@ struct GeminiACPTests {
         #expect(fixture.client.state == .authenticated)
     }
 
-    @Test func anUnrelatedRPCReplyCannotCompleteAuthentication() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func anUnrelatedRPCReplyCannotCompleteAuthentication() async throws {
         let fixture = try Fixture("misleading-success"); defer { fixture.close() }
         try fixture.start()
         #expect(await until { fixture.client.url != nil })
@@ -101,14 +106,16 @@ struct GeminiACPTests {
         #expect(fixture.client.state == .authenticating)
     }
 
-    @Test func aSuccessfulExistingLoginNeedsNoBrowserChallenge() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func aSuccessfulExistingLoginNeedsNoBrowserChallenge() async throws {
         let fixture = try Fixture("already-signed-in"); defer { fixture.close() }
         try fixture.start()
         #expect(await until { fixture.client.state == .authenticated })
         #expect(fixture.client.url == nil)
     }
 
-    @Test func switchLogsOutBeforeAuthenticatingAndDoesNotUseTheTUI() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func switchLogsOutBeforeAuthenticatingAndDoesNotUseTheTUI() async throws {
         let fixture = try Fixture("success"); defer { fixture.close() }
         try Data().write(to: fixture.root.appendingPathComponent("completed"))
         try fixture.start(switching: true)
@@ -117,7 +124,8 @@ struct GeminiACPTests {
         #expect(fixture.calls.compactMap { $0["argv"] as? [String] } == [["acp"]])
     }
 
-    @Test(arguments: ["error", "logout-error", "early-exit", "exit-with-child", "no-url", "long-diagnostic", "no-logout"])
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"),
+          arguments: ["error", "logout-error", "early-exit", "exit-with-child", "no-url", "long-diagnostic", "no-logout"])
     func failureEndsTheWaitWithoutFallingBack(mode: String) async throws {
         let fixture = try Fixture(mode); defer { fixture.close() }
         // Only no-url tests the opening timeout. The other modes must reach
@@ -142,7 +150,8 @@ struct GeminiACPTests {
         if mode == "long-diagnostic" { #expect(!fixture.client.stderr.contains("SENSITIVE_LONG_TOKEN")) }
     }
 
-    @Test(arguments: ["unsupported", "initialize-error", "initialize-null", "initialize-no-newline"])
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"),
+          arguments: ["unsupported", "initialize-error", "initialize-null", "initialize-no-newline"])
     func onlyInitializeFailureAllowsOldCLIFallback(mode: String) async throws {
         let fixture = try Fixture(mode); defer { fixture.close() }
         try fixture.start()
@@ -150,7 +159,8 @@ struct GeminiACPTests {
         #expect(!fixture.methods.contains("authenticate"))
     }
 
-    @Test func cancelIgnoresTheLateCallback() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func cancelIgnoresTheLateCallback() async throws {
         let fixture = try Fixture("controlled"); defer { fixture.close() }
         try fixture.start()
         #expect(await until { fixture.client.url != nil })
@@ -160,7 +170,8 @@ struct GeminiACPTests {
         #expect(fixture.client.state == .stopped)
     }
 
-    @Test func confirmationReportsThisProbeRatherThanCachedReadiness() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func confirmationReportsThisProbeRatherThanCachedReadiness() async throws {
         let fixture = try Fixture("success"); defer { fixture.close() }
         try FileManager.default.createDirectory(at: fixture.root.appendingPathComponent("Library/Keychains"), withIntermediateDirectories: true)
         let account = GeminiAccount(binary: fixture.binary.path)
@@ -204,7 +215,8 @@ struct GeminiACPTests {
         try await check(fixture, account)
     }
 
-    @Test func authenticatedBackendDoesNotWaitForTheOptionalIdentityTUI() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func authenticatedBackendDoesNotWaitForTheOptionalIdentityTUI() async throws {
         try await signingIn("identity-prompt") { fixture, account in
             #expect(await until { account.ready && account.waiting == nil }, fixture.diagnostic(account))
             #expect(account.trouble == nil)
@@ -219,7 +231,8 @@ struct GeminiACPTests {
         }
     }
 
-    @Test func successfulACPStillRequiresTheCurrentBackendCheck() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func successfulACPStillRequiresTheCurrentBackendCheck() async throws {
         try await signingIn("identity-prompt-refused") { fixture, account in
             #expect(await until { account.waiting == nil }, fixture.diagnostic(account))
             #expect(!account.ready)
@@ -228,7 +241,8 @@ struct GeminiACPTests {
         }
     }
 
-    @Test func canceledBackendCheckCannotFinishSignInLater() async throws {
+    @Test(.enabled(if: Self.hasFakeAgy, "Requires private evals/gemini-acp/fake_agy.py fixture"))
+    func canceledBackendCheckCannotFinishSignInLater() async throws {
         try await signingIn("identity-prompt-cancel") { fixture, account in
             try #require(await until { FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent("checking").path) }, fixture.diagnostic(account))
             account.cancel()

@@ -162,7 +162,9 @@ static std::map<std::string, double> extensionActionLeases;
 static bool ExtensionActionLeasable(const std::string& key) {
   return extensionActionLeases.count(key) || !extensionWorkers.count(key);
 }
-static void ExtensionActionLease(const std::string& key) {
+// By value: the block below keeps a reference parameter as a reference, and
+// the caller's key (a lambda capture) is gone before the 31 s check runs.
+static void ExtensionActionLease(std::string key) {
   extensionActionLeases[key] = Now();
   dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 31 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
     auto lease = extensionActionLeases.find(key);

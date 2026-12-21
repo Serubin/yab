@@ -5,7 +5,7 @@ import WebKit
 //
 // An extension's manifest can name sites whose pages may talk to it:
 // chrome.runtime.sendMessage(extensionID, message) or connect(extensionID)
-// from the page, heard in the extension's worker as
+// from the page, heard in the extension's worker as 
 // runtime.onMessageExternal or onConnectExternal. Claude for Chrome signs in
 // this way (claude.ai hands its worker the OAuth redirect), as do 1Password's
 // Add Browser, Bitwarden's desktop handoff and clippers' sign-ins. WebKit
@@ -198,12 +198,11 @@ final class ExtensionExternal {
                 self.counter += 1
                 let n = self.counter
                 self.owed[n] = (keyed, reply)
-                link.sendMessage(["__yabExternal": "message", "n": n, "message": body["message"] ?? NSNull(), "sender": sender]) { [weak self] error in
-                    guard error != nil else { return }
-                    Task { @MainActor in
-                        guard let owed = self?.owed.removeValue(forKey: n) else { return }
-                        owed.reply(["error": Self.noReceiver])
-                    }
+                do {
+                    try await link.sendMessage(["__yabExternal": "message", "n": n, "message": body["message"] ?? NSNull(), "sender": sender])
+                } catch {
+                    guard let owed = self.owed.removeValue(forKey: n) else { return }
+                    owed.reply(["error": Self.noReceiver])
                 }
             }
         case "connect":
@@ -215,7 +214,7 @@ final class ExtensionExternal {
                     self.pagePorts[key] = nil
                     return reply(["error": Self.noReceiver])
                 }
-                link.sendMessage(["__yabExternal": "connect", "port": key, "name": body["name"] as? String ?? "", "sender": sender], completionHandler: nil)
+                try? await link.sendMessage(["__yabExternal": "connect", "port": key, "name": body["name"] as? String ?? "", "sender": sender])
                 reply(["ok": true])
             }
         case "post", "disconnect":
@@ -224,7 +223,7 @@ final class ExtensionExternal {
             if let link = live(keyed) {
                 var said: [String: Any] = ["__yabExternal": kind, "port": key]
                 if kind == "post" { said["message"] = body["message"] ?? NSNull() }
-                link.sendMessage(said, completionHandler: nil)
+                Task { try? await link.sendMessage(said) }
             } else if kind == "post" {
                 pagePorts[key] = nil
                 tell(open, port: key, ["disconnect": true, "error": Self.noReceiver])
@@ -255,7 +254,7 @@ final class ExtensionExternal {
         let owner = Extensions.of(store: web.configuration.websiteDataStore)
         guard let tab = owner.tab(showing: web) else { return nil }
         let browser = owner.window(of: tab)?.browser ?? owner.browser
-        return (owner.listedTabs(in: browser).firstIndex { $0.id == tab.id } ?? -1, tab.address.map { Extensions.popped($0).absoluteString })
+        return (owner.placedTabs(in: browser).firstIndex { $0.id == tab.id } ?? -1, tab.address.map { Extensions.popped($0).absoluteString })
     }
 
     // MARK: - the worker
@@ -272,7 +271,7 @@ final class ExtensionExternal {
         return await withCheckedContinuation { (done: CheckedContinuation<WKWebExtension.MessagePort?, Never>) in
             waiting[id, default: [:]][ticket] = done
             Extensions.instance(Self.parts(id).signIn).trace(Self.parts(id).id, "a web page's message woke the worker")
-            context.loadBackgroundContent { _ in }
+            Task { try? await context.loadBackgroundContent() }
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: patience)
                 self?.waiting[id]?.removeValue(forKey: ticket)?.resume(returning: nil)

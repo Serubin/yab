@@ -386,6 +386,14 @@ final class BrowserWindows: ObservableObject {
         return normalBrowsers.last { window(for: $0)?.isVisible == true } ?? kept
     }
 
+    /// A new window follows the one it was asked from into full screen.
+    /// Not a window reopened (it keeps its own choice), a tab let go at a
+    /// spot (TearOff), or a private window, which never keeps full screen.
+    nonisolated static func opensInFullScreen(restoring: Bool, placed: Bool, purpose: BrowserWindowPurpose,
+                                              sourceFullscreen: Bool) -> Bool {
+        sourceFullscreen && !restoring && !placed && purpose == .normal
+    }
+
     /// `near`: the window it was asked from, the one in front if none.
     @discardableResult
     private func open(id: UUID, restoring: Bool, frame placed: NSRect? = nil, near: NSWindow? = nil, purpose: BrowserWindowPurpose = .normal) -> Browser {
@@ -425,6 +433,14 @@ final class BrowserWindows: ObservableObject {
             WindowFrameAutosave.keep(window, name: frameName, restoring: restoring)
         }
         keepVisible(window)
+        // ⌘N in a window in full screen opens another in full screen, in a
+        // Space of its own that macOS slides to, as Arc does (#78). Without
+        // this the new window stood small over the full-screen one. Its
+        // WindowFullscreen enters once the window is on screen.
+        if Self.opensInFullScreen(restoring: restoring, placed: placed != nil, purpose: purpose,
+                                  sourceFullscreen: source.map(isSettledFullscreen) ?? false) {
+            Store.settings.set(true, forKey: "window.\(id.uuidString).fullscreen")
+        }
         register(window, for: browser)
         let added = !shown.open.contains(id)
         let reopened = shown.closed.contains(id)

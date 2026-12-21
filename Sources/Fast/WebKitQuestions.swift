@@ -63,7 +63,7 @@ enum WebKitQuestions {
                 case .chosen(let identity):
                     guard let view, view.url == url else { done(.cancelAuthenticationChallenge, nil); return }
                     done(.useCredential, URLCredential(identity: identity, certificates: nil, persistence: .forSession))
-                // Optional client auth (Teleport's proxy) must go on without a certificate, never with a default one.
+                // Optional client auth must go on without a certificate, never with a default one.
                 case .withoutCertificate: done(.rejectProtectionSpace, nil)
                 case .abandoned: done(.cancelAuthenticationChallenge, nil)
                 }

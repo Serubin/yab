@@ -323,7 +323,7 @@ final class OutlookCalendars: ObservableObject {
         return utc.date(from: String(text.prefix(19)))
     }
 
-    nonisolated(unsafe) private static let utc: DateFormatter = {
+    private static let utc: DateFormatter = {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = TimeZone(identifier: "UTC")
@@ -331,7 +331,7 @@ final class OutlookCalendars: ObservableObject {
         return format
     }()
 
-    nonisolated(unsafe) private static let stamp: ISO8601DateFormatter = {
+    private static let stamp: ISO8601DateFormatter = {
         let format = ISO8601DateFormatter()
         format.formatOptions = [.withInternetDateTime]
         return format

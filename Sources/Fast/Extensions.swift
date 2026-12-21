@@ -999,14 +999,15 @@ final class Extensions: NSObject, ObservableObject {
         return peekInFront(of: browser) ?? browser.active
     }
 
-    /// A peek in front is in the list, last, at no tab's expense: WebKit
-    /// leaves out every tab of a window whose tab in front isn't listed.
-    func listedTabs(in browser: Browser?) -> [Tab] {
-        visibleTabs(in: browser) + (browser.flatMap { peekInFront(of: $0) }.map { [$0] } ?? [])
+    /// The first window's `placedTabs`.
+    var placedTabs: [Tab] { placedTabs(in: browser) }
+    /// `visibleTabs` with a peek in front last: each tab at the index WebKit
+    /// gives it, so an extension's `tab.index` finds it again.
+    func placedTabs(in browser: Browser?) -> [Tab] {
+        visibleTabs(in: browser) + (browser.flatMap(peekInFront(of:)).map { [$0] } ?? [])
     }
-    var listedTabs: [Tab] { listedTabs(in: browser) }
 
-    /// A window's tabs as `listedTabs` lists them, and each one's place,
+    /// A window's tabs as `placedTabs` lists them, and each one's place,
     /// kept until the main thread's turn ends or the row changes. WebKit
     /// asks a window for its tabs and a tab for its place once for every
     /// tab it describes, so one tabs.query asked for the list n times, and
@@ -1014,7 +1015,9 @@ final class Extensions: NSObject, ObservableObject {
     func listing(_ browser: Browser) -> (adapters: [any WKWebExtensionTab], places: [Tab.ID: Int]) {
         let key = Self.key(of: browser)
         if let known = listings[key], known.browser === browser { return (known.adapters, known.places) }
-        let tabs = listedTabs(in: browser)
+        // A peek in front is in the list, last, at no tab's expense: WebKit
+        // leaves out every tab of a window whose tab in front isn't listed.
+        let tabs = placedTabs(in: browser)
         var places: [Tab.ID: Int] = [:]
         places.reserveCapacity(tabs.count)
         for (index, tab) in tabs.enumerated() where places[tab.id] == nil { places[tab.id] = index }
@@ -2655,11 +2658,15 @@ final class Extensions: NSObject, ObservableObject {
     static func checkWorker(_ context: WKWebExtensionContext, within: Duration = .seconds(20), failed: @escaping @MainActor @Sendable () -> Void) {
         guard context.webExtension.hasBackgroundContent else { return }
         let check = WorkerCheck()
-        context.loadBackgroundContent { error in
-            MainActor.assumeIsolated {
+        Task { @MainActor in
+            do {
+                try await context.loadBackgroundContent()
                 guard !check.done else { return }
                 check.done = true
-                if error != nil { failed() }
+            } catch {
+                guard !check.done else { return }
+                check.done = true
+                failed()
             }
         }
         Task { @MainActor in
@@ -4308,7 +4315,7 @@ final class Extensions: NSObject, ObservableObject {
             // after ten seconds ("Rabby failed to start").
             if context.webExtension.hasBackgroundContent, !Extensions.workerAwake(context) {
                 trace(id, "its button woke the worker")
-                context.loadBackgroundContent { _ in }
+                Task { try? await context.loadBackgroundContent() }
             }
             ExtensionPopup.shared.show(url, for: context, from: Extensions.anchor(for: id, in: home), in: home, reusing: panel)
             return
@@ -4930,13 +4937,16 @@ final class ExtensionTab: NSObject, WKWebExtensionTab {
     func activate(for context: WKWebExtensionContext) async throws {
         if let link { return link.window.makeKeyAndOrderFront(nil) }
         guard let tab, let browser else { return }
+        // The peek is in front already, and `select` is for the row's tabs.
+        if owner.peekInFront(of: browser) === tab { return }
+        // A peek waiting over its tab: brought back up there.
         if let source = browser.peekOwner(of: tab) { return browser.showPeek(over: source) }
         // Any other page outside the row has no place in it to be picked.
         guard !browser.outside.contains(where: { $0 === tab }) else { return }
         // The tab under the peek in front, asked for: the peek is put away,
         // as its Close does, or the tab stays under it (`select` sees it
         // in front already).
-        if tab.id == browser.activeID, let peek = owner.peekInFront(of: browser), peek !== tab { browser.closePeek() }
+        if tab.id == browser.activeID, owner.peekInFront(of: browser) != nil { browser.closePeek() }
         // A tab of a space not on screen: that space first, as a click on
         // it in the tray would (Rabby bringing its welcome tab forward).
         if !browser.tabs.contains(where: { $0.id == tab.id }), let space = browser.spaceHolding(tab.id) {

@@ -309,7 +309,7 @@ extension Mcp {
             }
             return done(got) {
                 let value = got["value"] ?? NSNull()
-                let data = (try? JSONSerialization.data(withJSONObject: ["v": value], options: [.fragmentsAllowed]))
+                let data = (try? JSONSerialization.data(withJSONObject: ["v": value], options: [.fragmentsAllowed, .withoutEscapingSlashes]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "\(value)"
                 let said = String(data.dropFirst(5).dropLast())
                 let pressed = (got["pressed"] as? String).map { "\n(“\($0)” was pressed after the script.)" } ?? ""

@@ -1156,8 +1156,8 @@ final class AgentSetupModel: ObservableObject {
         slow = false
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(Self.install(cli), forType: .string)
-        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
-                                           configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
+        _ = try? await NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: "/System/Applications/Utilities/Terminal.app"),
+                                                          configuration: NSWorkspace.OpenConfiguration())
         var beat = 0
         while attempt == mine {
             try? await Task.sleep(for: .seconds(2))

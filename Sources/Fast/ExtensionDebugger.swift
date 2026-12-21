@@ -190,12 +190,14 @@ final class ExtensionDebugger: ObservableObject {
     private func find(_ spec: [String: Any], owner: Extensions) -> Tab? {
         let index = (spec["index"] as? NSNumber)?.intValue ?? -1
         let url = spec["url"] as? String ?? ""
-        let listed = owner.listedTabs
+        let visible = owner.visibleTabs
+        // Past the row is the peek: no Stop dock shows there, and putting it away detaches nothing.
+        if index == visible.count, let browser = owner.browser, owner.peekInFront(of: browser) != nil { return nil }
         func same(_ tab: Tab) -> Bool {
             let address = tab.address?.absoluteString ?? ""
             return url.isEmpty || address == url || address.isEmpty || url == "about:blank"
         }
-        if listed.indices.contains(index), same(listed[index]) { return listed[index] }
+        if visible.indices.contains(index), same(visible[index]) { return visible[index] }
         guard !url.isEmpty else { return nil }
         // Only its own sign-in's pages.
         let all = BrowserWindows.shared.browsers.flatMap(\.tabs).filter(owner.seen)

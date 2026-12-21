@@ -106,7 +106,7 @@ final class FloatEdgeTab: NSView {
         }
     }
     /// The call's red, as its window's muted mark.
-    nonisolated(unsafe) static let red = NSColor(srgbRed: 1, green: 0.27, blue: 0.23, alpha: 1)
+    static let red = NSColor(srgbRed: 1, green: 0.27, blue: 0.23, alpha: 1)
     /// Each mark adds this much to the tab's height.
     nonisolated static let markStep: CGFloat = 17
 
@@ -393,7 +393,7 @@ final class Frost: NSView {
     private let dim = CALayer()
 
     /// Safari's grey over the blurred picture: 52 of 255, at `darkest`.
-    nonisolated(unsafe) static let grey = NSColor(srgbRed: 52 / 255, green: 52 / 255, blue: 52 / 255, alpha: 1)
+    static let grey = NSColor(srgbRed: 52 / 255, green: 52 / 255, blue: 52 / 255, alpha: 1)
     /// Safari's blur, its Gaussian's radius in points.
     static let sigma: CGFloat = 12
 

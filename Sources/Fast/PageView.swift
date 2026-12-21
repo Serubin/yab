@@ -1198,6 +1198,12 @@ final class PageView: QuietWebView, NSTextContent {
         if Self.agentActing { windowClick = WindowClick() } else { windowClick.record(event) }
     }
 
+    /// The press that brings a window forward goes on to its page, as it
+    /// already does to the tabs and the column: coming from another app,
+    /// one click picks a link or a chat, not one to wake the window and a
+    /// second for the page. WKWebView says yes only over a selection.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
     override func mouseDown(with event: NSEvent) {
         // A new native down ends a prior capture, including one whose up
         // arrived before its DOM answer. Flush that sequence before this one.

@@ -50,12 +50,17 @@ struct AgentSecretsTests {
 
     static let hex = String(repeating: "a", count: 64)
 
+    nonisolated private static let shippedGuardFixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../evals/golden/fixtures/agent_guard_0.47.18.js").standardizedFileURL
+    nonisolated private static var hasShippedGuardFixture: Bool {
+        FileManager.default.fileExists(atPath: shippedGuardFixture.path)
+    }
+
     /// Pages the shipped 0.47.18 guard refused, read with its own probe
     /// (evals/golden/fixtures/agent_guard_0.47.18.js) and with this one.
-    @Test func ordinaryPagesThe04718GuardRefusedAreReadable() async throws {
-        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../evals/golden/fixtures/agent_guard_0.47.18.js").standardizedFileURL
-        let shipped = try String(contentsOf: fixture, encoding: .utf8)
+    @Test(.enabled(if: Self.hasShippedGuardFixture, "Requires private evals/golden/fixtures/agent_guard_0.47.18.js fixture"))
+    func ordinaryPagesThe04718GuardRefusedAreReadable() async throws {
+        let shipped = try String(contentsOf: Self.shippedGuardFixture, encoding: .utf8)
         for html in [
             // Apple Developer, Certificates, Identifiers & Profiles.
             "<title>Certificates, Identifiers & Profiles</title><nav>Certificates Identifiers Devices Profiles Keys</nav><h1>Register a new identifier</h1><p>Keys let you sign requests. Download the private key once; Apple doesn't keep a copy.</p><label>Description<input name=description></label><label>Identifier<input name=identifier placeholder='group.com.example.app'></label>",

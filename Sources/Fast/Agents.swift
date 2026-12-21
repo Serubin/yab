@@ -4155,9 +4155,12 @@ final class Agents: ObservableObject {
                                          store: store, usual: old, plans: Store.file("plans"))
         }
         let folder = workingFolder(cli: session.cli, id: session.id, full: session.full, folder: session.folder, project: Projects.shared.project(session.project)).path
+        let baseEnv = Shell.cachedTerminal?.env ?? Shell.cached?.env ?? [:]
+        let fromAccount = plans.account(from)
+        let fromEnv = fromAccount?.home == nil ? session.env.merging(baseEnv) { current, _ in current } : baseEnv
         return AgentCarry.ensure(cli: session.cli, session: thread, folder: folder,
-                                from: AgentCarry.home(plans.account(from), cli: session.cli),
-                                to: AgentCarry.home(next, cli: session.cli))
+                                from: AgentCarry.home(fromAccount, cli: session.cli, env: fromEnv),
+                                to: AgentCarry.home(next, cli: session.cli, env: baseEnv))
     }
 
     /// A process that ended on a model it was refused, started again on
@@ -4932,18 +4935,23 @@ enum Shell {
         // (export CLAUDE_CODE_OAUTH_TOKEN=…), which an app from the Dock never
         // reads: the login shell says it, after the rest. Never logged.
         var start = own
-        if !mayInherit(own) { start[claudeToken] = nil }
+        if !mayInherit(own) {
+            start[claudeToken] = nil
+            start[claudeConfigDir] = nil
+        }
         // Passive discovery must not execute login scripts or read exported
         // credentials. Resolve those only when a connection or task needs
         // the terminal environment. File-based CLI discovery works in both.
         let asked: (output: String, late: Bool)
         if resolvingLogin {
-            let ran = await timed(shell, ["-ilc", "echo \(marker); echo \"$PATH\"; command -v claude; echo; command -v codex; echo; command -v agy; echo; echo \(tokenMarker); printenv \(claudeToken); echo \(tokenMarker)"], env: start)
+            let ran = await timed(shell, ["-ilc", "echo \(marker); echo \"$PATH\"; command -v claude; echo; command -v codex; echo; command -v agy; echo; echo \(tokenMarker); printenv \(claudeToken); echo \(tokenMarker); echo \(claudeConfigMarker); printenv \(claudeConfigDir); echo \(claudeConfigMarker)"], env: start)
             asked = (ran.output, ran.late)
         } else {
             asked = ("", false)
         }
-        let (output, shellToken) = token(in: asked.output)
+        let userHome = URL(fileURLWithPath: own["HOME"] ?? NSHomeDirectory())
+        let (beforeConfig, shellAnsweredConfigDir, shellConfigDir) = configDir(in: asked.output, user: userHome)
+        let (output, shellToken) = token(in: beforeConfig)
         let lines = output.components(separatedBy: marker).last?.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) ?? []
         let rest = lines.dropFirst().filter { !$0.isEmpty }
         var env = own
@@ -4965,6 +4973,11 @@ enum Shell {
         // this app was opened with (launchctl setenv), unless an agent
         // opened it.
         if let given = shellToken ?? (mayInherit(own) ? own[claudeToken].flatMap(clean) : nil) { env[claudeToken] = given }
+        if let given = shellAnsweredConfigDir
+            ? shellConfigDir
+            : (mayInherit(own) ? own[claudeConfigDir].flatMap({ AgentCarry.expandPath($0, user: userHome)?.path }) : nil) {
+            env[claudeConfigDir] = given
+        }
         // And the API key you connected Claude with, from Yab's keychain
         // item (AgentKey): the one ANTHROPIC_ value that is yours.
         if resolvingLogin { env = AgentKey.apply(env) }
@@ -5007,6 +5020,18 @@ enum Shell {
     /// Claude Code takes before the keychain's.
     static let claudeToken = "CLAUDE_CODE_OAUTH_TOKEN"
     static let tokenMarker = "__yab_token__"
+    static let claudeConfigDir = "CLAUDE_CONFIG_DIR"
+    static let claudeConfigMarker = "__yab_claude_config__"
+
+    /// The login shell's output before its config-dir block, whether the block
+    /// completed, and the CLAUDE_CONFIG_DIR value between its two marks, if any.
+    static func configDir(in output: String, user: URL = AgentSetup.home) -> (rest: String, found: Bool, path: String?) {
+        guard let start = output.range(of: claudeConfigMarker) else { return (output, false, nil) }
+        let rest = String(output[..<start.lowerBound])
+        let after = output[start.upperBound...]
+        guard let end = after.range(of: claudeConfigMarker) else { return (rest, false, nil) }
+        return (rest, true, AgentCarry.expandPath(String(after[..<end.lowerBound]), user: user)?.path)
+    }
 
     /// The login shell's output before its last part, and the token that
     /// part held between its two marks, if any: what a .zlogout prints

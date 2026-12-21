@@ -182,7 +182,7 @@ final class PageSnippets: ObservableObject {
         guard let web = tab.builtPage else { return }
         let text = MailSnippets.fillPage(snippet.body, date: Date())
         MailSnippets.shared.used(snippet.id)
-        let go = {
+        let go: @MainActor @Sendable () -> Void = {
             web.window?.makeFirstResponder(web)
             web.call("return window.__yabSnippetPut ? window.__yabSnippetPut(text, replace) : document.execCommand('insertText', false, text)",
                                     arguments: ["text": text, "replace": replacing], in: .yab, frame: nil) { _ in }

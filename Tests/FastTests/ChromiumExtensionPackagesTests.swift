@@ -5,13 +5,13 @@ import Testing
 
 struct ChromiumExtensionPackagesTests {
     private let id = "dbepggeogbaibhgnhhndojpepiihcmeb"
-    private var fixture: URL {
-        URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("evals/extensions/frozen-vimium/dbepggeogbaibhgnhhndojpepiihcmeb-3198c26aa719be462dea585050fbed9b8b80628d57ea88a113babf5334c5517c.crx")
-    }
+    private static let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("evals/extensions/frozen-vimium/dbepggeogbaibhgnhhndojpepiihcmeb-3198c26aa719be462dea585050fbed9b8b80628d57ea88a113babf5334c5517c.crx")
+    private static var hasFixture: Bool { FileManager.default.fileExists(atPath: fixture.path) }
 
-    @Test func signedPackageRetainsStoreIdentity() throws {
-        let crx = try Data(contentsOf: fixture)
+    @Test(.enabled(if: Self.hasFixture, "Requires private evals/extensions/frozen-vimium fixture"))
+    func signedPackageRetainsStoreIdentity() throws {
+        let crx = try Data(contentsOf: Self.fixture)
         let package = try Crx.verifiedPackage(crx, id: id)
         #expect(Crx.letters(Array(SHA256.hash(data: package.publicKey).prefix(16))) == id)
         #expect(package.zip == (try Crx.verifiedZip(crx, id: id)))
@@ -24,8 +24,9 @@ struct ChromiumExtensionPackagesTests {
         #expect(try ChromiumExtensionPackages.prepare(crx, id: id, root: root) == folder)
     }
 
-    @Test func tamperingAndWrongIDNeverCreateAnInstallFolder() throws {
-        let original = try Data(contentsOf: fixture)
+    @Test(.enabled(if: Self.hasFixture, "Requires private evals/extensions/frozen-vimium fixture"))
+    func tamperingAndWrongIDNeverCreateAnInstallFolder() throws {
+        let original = try Data(contentsOf: Self.fixture)
         var tampered = original
         tampered[tampered.count - 1] ^= 1
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-package-refused-" + UUID().uuidString)

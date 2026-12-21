@@ -386,7 +386,8 @@ enum Guide {
       seconds: tell your user in your reply right away, and make the call again once they answered.
     - `ask(question, options)` to have the user pick; it waits and returns what they picked. With \(Brand.name)
       running hidden it says so at once: ask your user in your own chat instead.
-    - `sign_in(tab)` fills a password \(Brand.name) keeps, after the user's yes; you never see it.
+    - `sign_in(tab)` fills a password \(Brand.name) keeps; you never see it. Only in Ask mode does it wait
+      for the user's yes; in Auto and Bypass it fills without asking.
     - `autofill(tab, what)`: `form` fills a whole form at once from the user's address, profile and
       earlier answers and says which boxes are left; `card` or `address` fill a checkout (a card
       waits for Touch ID, you never see its number). It never ticks consent and never submits.

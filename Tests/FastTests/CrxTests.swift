@@ -31,10 +31,15 @@ struct CrxFileTests {
         try Data(contentsOf: root.appendingPathComponent("Tests/Fixtures/crx-local/local.crx"))
     }
 
-    @Test func storePackageIdentityIsAuthenticated() throws {
-        let id = "dbepggeogbaibhgnhhndojpepiihcmeb"
-        let file = root.appendingPathComponent("evals/extensions/frozen-vimium/\(id)-3198c26aa719be462dea585050fbed9b8b80628d57ea88a113babf5334c5517c.crx")
-        #expect(try Crx.id(inPackage: Data(contentsOf: file)) == id)
+    private static let storeID = "dbepggeogbaibhgnhhndojpepiihcmeb"
+    private static let storeFixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("evals/extensions/frozen-vimium/\(storeID)-3198c26aa719be462dea585050fbed9b8b80628d57ea88a113babf5334c5517c.crx")
+    private static var hasStoreFixture: Bool { FileManager.default.fileExists(atPath: storeFixture.path) }
+
+    @Test(.enabled(if: Self.hasStoreFixture, "Requires private evals/extensions/frozen-vimium fixture"))
+    func storePackageIdentityIsAuthenticated() throws {
+        #expect(try Crx.id(inPackage: Data(contentsOf: Self.storeFixture)) == Self.storeID)
     }
 
     @Test func selfPackedIdentityIsAuthenticated() throws {

@@ -579,7 +579,7 @@ final class Capture {
         imageTurn += 1
         let asked = imageTurn
         let box = tab.pointedImage?.url == url ? tab.pointedImageBox : nil
-        Task { [weak tab] in
+        Task { [weak self, weak tab] in
             guard let tab else { return }
             let data = await Browser.imageData(url, from: tab) ?? Data()
             let name = data.isEmpty ? nil : Browser.pictureName(url, data, on: tab)
@@ -587,7 +587,7 @@ final class Capture {
                 let image = Capture.pixels(of: data)
                 let preview = image.map { CaptureArt.fit($0, longest: Capture.previewSide) }
                 let tint = preview.flatMap { CaptureArt.tint(of: $0) }
-                DispatchQueue.main.async { [weak self, weak tab] in
+                DispatchQueue.main.async { [weak tab] in
                     guard let self, let tab, self.imageTurn == asked, self.browser?.active === tab else { return }
                     self.land(image: image, preview: preview, tint: tint, name: name, box: box, on: tab)
                 }
@@ -789,12 +789,12 @@ final class Capture {
                 // The layers get a picture their size, made away from the
                 // main thread: handed the whole one, the commit that starts
                 // the flight copied 14 to 45 MB and dropped frames.
-                DispatchQueue.global(qos: .userInitiated).async {
+                DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                     let p0 = CACurrentMediaTime()
                     let preview = CaptureArt.fit(image, longest: Capture.previewSide)
                     let tint = CaptureArt.tint(of: preview)
                     let p1 = CACurrentMediaTime()
-                    DispatchQueue.main.async { [weak self] in
+                    DispatchQueue.main.async {
                         guard let self, turn == self.turn, self.stage == .picking else { return }
                         self.metrics["preview_ms"] = (p1 - p0) * 1000
                         var shot = Shot(image: image, size: css.size.applying(.init(scaleX: z, y: z)), name: name, url: url, title: title, source: source)
@@ -908,7 +908,7 @@ final class Capture {
         let before = NSPasteboard.general.changeCount
         let url = unkept ? nil : shot.url, title = unkept ? "" : shot.title
         let unkept = unkept
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let c0 = CACurrentMediaTime()
             let image = CaptureArt.compose(shot, style, colors: colors, wallpaper: wallpaper)
             let c1 = CACurrentMediaTime()
@@ -916,7 +916,7 @@ final class Capture {
             let c2 = CACurrentMediaTime()
             let digest = data.map(Clips.digest) ?? ""
             let pixels = CGSize(width: image?.width ?? 0, height: image?.height ?? 0)
-            DispatchQueue.main.async { [weak self] in
+            DispatchQueue.main.async {
                 guard let self, turn == self.making else { return }
                 let board = NSPasteboard.general
                 if let data, board.changeCount == before || board.changeCount == self.copied {
@@ -1017,14 +1017,14 @@ final class Capture {
         }
         guard let url = urls.first, url != wallpaperFor else { return }
         wallpaperFor = url
-        Task.detached(priority: .userInitiated) {
+        Task.detached(priority: .userInitiated) { [weak self] in
             var found: CGImage?
             for url in urls {
                 found = await Capture.wallpaper(at: url)
                 if found != nil { break }
             }
             let image = found
-            await MainActor.run { [weak self] in
+            await MainActor.run {
                 guard let self, let image else { return }
                 self.wallpaperImage = image
                 self.model.wallpaper = NSImage(cgImage: image, size: .zero)
