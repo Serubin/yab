@@ -146,6 +146,97 @@ struct McpToolsTests {
         #expect(Wire.ask(old, ["do": "app-status"])["build"] as? String == "202609251159")
     }
 
+    /// A browser that takes the call and never answers (2026-12-20: its
+    /// main thread stopped, so even the bench's own late answer never came)
+    /// is called silent in the time given, not waited on forever; the next
+    /// call looks for a few seconds only; and once it answers again, calls
+    /// go through as before.
+    @Test func aSilentBrowserIsAnsweredForInTime() throws {
+        let browser = try SilentBrowser()
+        defer { browser.stop() }
+        var start = Date()
+        let first = Wire.ask(browser.path, ["do": "agent-tabs"], within: 0.5)
+        #expect(Date().timeIntervalSince(start) < 3)
+        #expect((first["error"] as? String ?? "").hasPrefix("no answer within"))
+        #expect((first["error"] as? String ?? "").contains("isn't responding"))
+        // Silent last time: a quick look, not the call's whole patience.
+        start = Date()
+        let second = Wire.ask(browser.path, ["do": "open", "url": "https://example.com"])
+        #expect(Date().timeIntervalSince(start) < Wire.quickLook + 2)
+        #expect((second["error"] as? String ?? "").hasPrefix("no answer within"))
+        // Awake again: the look passes and the call is made.
+        browser.wake()
+        let third = Wire.ask(browser.path, ["do": "agent-tabs"], within: 2)
+        #expect(third["error"] == nil)
+        #expect(third["tabs"] as? [Any] != nil)
+    }
+
+    /// The bench's patience, which `yab mcp` waits past: a number as Swift
+    /// writes it counts as one from JSON.
+    @Test func patienceFollowsTheVerb() {
+        #expect(Bench.patience(["do": "open", "url": "https://example.com"]) == 25)
+        #expect(Bench.patience(["do": "wait", "id": "ab12", "seconds": 20]) == 25)
+        #expect(Bench.patience(["do": "handoff-wait", "seconds": 1]) == 6)
+        #expect(Bench.patience(["do": "agent-wait", "seconds": 300]) == 65)
+        #expect(Bench.patience(["do": "app-import"]) == 600)
+        #expect(Bench.patience(["do": "app-import", "check": true]) == 25)
+        #expect(Bench.patience(["do": "applescript"]) == 90)
+    }
+
+    /// Takes every call; answers none until woken, then answers each with
+    /// an empty list of tabs (app-status with its pid).
+    final class SilentBrowser: @unchecked Sendable {
+        let path = NSTemporaryDirectory() + "yab-silent-\(UUID().uuidString.prefix(8)).sock"
+        private let fd: Int32
+        private let lock = NSLock()
+        private var awake = false
+        private var held: [Int32] = []
+
+        init() throws {
+            let sock = socket(AF_UNIX, SOCK_STREAM, 0)
+            fd = sock
+            var address = sockaddr_un()
+            address.sun_family = sa_family_t(AF_UNIX)
+            let room = MemoryLayout.size(ofValue: address.sun_path)
+            let path = self.path
+            withUnsafeMutablePointer(to: &address.sun_path) { sun in
+                sun.withMemoryRebound(to: CChar.self, capacity: room) { _ = strlcpy($0, path, room) }
+            }
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(sock, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            }
+            try #require(bound == 0 && listen(sock, 8) == 0)
+            Thread { [self] in
+                while true {
+                    let peer = accept(sock, nil, nil)
+                    guard peer >= 0 else { return }
+                    var line = Data(), byte: UInt8 = 0
+                    while read(peer, &byte, 1) == 1, byte != 0x0A { line.append(byte) }
+                    lock.lock()
+                    let answering = awake
+                    if !answering { held.append(peer) }
+                    lock.unlock()
+                    guard answering else { continue }
+                    let asked = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
+                    let reply: [String: Any] = asked?["do"] as? String == "app-status" ? ["pid": 1] : ["tabs": [Any]()]
+                    var out = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data()
+                    out.append(0x0A)
+                    _ = out.withUnsafeBytes { write(peer, $0.baseAddress, $0.count) }
+                    close(peer)
+                }
+            }.start()
+        }
+
+        func wake() { lock.lock(); awake = true; lock.unlock() }
+
+        func stop() {
+            lock.lock(); let peers = held; held = []; lock.unlock()
+            peers.forEach { close($0) }
+            close(fd)
+            unlink(path)
+        }
+    }
+
     /// A browser on a socket of its own, for a few calls: it answers
     /// app-status with `status` and everything else with `other`.
     static func browser(status: [String: Any], else other: [String: Any]) throws -> String {

@@ -535,16 +535,7 @@ final class Bench {
             UsageProbe.end(usage)
             given(reply)
         }
-        // Long polls say how long they will hold; everything else answers
-        // well inside the time a tool call is given.
-        let polls = ["wait", "handoff-wait", "agent-wait", "import", "settle", "mail-time"].contains(request["do"] as? String ?? "")
-        let fixture = request["do"] as? String == "box" && request["act"] as? String == "prepare"
-        // Bringing another browser in waits on a person's yes and macOS's key.
-        let bringing = request["do"] as? String == "app-import" && request["check"] as? Bool != true
-        let osa = request["do"] as? String == "applescript"
-        // A jar of tens of thousands poured the old way, on a busy Mac.
-        let pour = request["do"] as? String == "cookie-pour"
-        let patience = bringing || pour ? 600 : fixture || osa ? 90 : polls ? min(request["seconds"] as? Double ?? 20, 60) + 5 : 25
+        let patience = Bench.patience(request)
         DispatchQueue.main.asyncAfter(deadline: .now() + patience) { answer(["error": "no answer within \(Int(patience)) s"]) }
         // A test can address either browser window without moving focus.
         let windowBrowser: Browser?
@@ -9756,6 +9747,26 @@ final class Bench {
         default:
             answer(Bench.unknown(verb))
         }
+    }
+
+    /// How long a request may take before the bench answers it with "no
+    /// answer within": long polls say how long they will hold; everything
+    /// else answers well inside the time a tool call is given. `yab mcp`
+    /// waits this long and a margin more (Wire.ask), so a browser whose
+    /// main thread stopped, which can't fire this timer either, still gets
+    /// its caller an answer.
+    nonisolated static func patience(_ request: [String: Any]) -> TimeInterval {
+        let verb = request["do"] as? String ?? ""
+        let polls = ["wait", "handoff-wait", "agent-wait", "import", "settle", "mail-time"].contains(verb)
+        let fixture = verb == "box" && request["act"] as? String == "prepare"
+        // Bringing another browser in waits on a person's yes and macOS's key.
+        let bringing = verb == "app-import" && request["check"] as? Bool != true
+        let osa = verb == "applescript"
+        // A jar of tens of thousands poured the old way, on a busy Mac.
+        let pour = verb == "cookie-pour"
+        // A number as JSON gives it (NSNumber) or as Swift wrote it (Int).
+        let seconds = (request["seconds"] as? NSNumber)?.doubleValue ?? 20
+        return bringing || pour ? 600 : fixture || osa ? 90 : polls ? min(seconds, 60) + 5 : 25
     }
 
     /// A verb this build has no word for, said with the build, so whoever

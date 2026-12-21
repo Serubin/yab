@@ -96,8 +96,12 @@ extension Mcp {
                     // A browser too busy to answer in time is still opening
                     // the first: asked again it opened a second, and a busy
                     // browser with three agents doubled its tabs.
+                    // A Yab that doesn't answer at all (Wire.silent) says
+                    // so too, so the agent tells its user instead of
+                    // waiting on it again and again.
                     if error.hasPrefix("no answer within") {
-                        return text("\(Brand.name) is busy and didn't open \(url) in time; wait a moment, then call tabs to see whether it opened before trying again.", error: true)
+                        let frozen = error.contains("isn't responding") ? " If tabs doesn't answer either, \(Brand.name) isn't responding: tell the user it may need to be quit and opened again." : ""
+                        return text("\(Brand.name) is busy and didn't open \(url) in time; wait a moment, then call tabs to see whether it opened before trying again.\(frozen)", error: true)
                     }
                     // Retry a failed open without reusing an agent leftover;
                     // one Yab refused or never heard would only be refused again.
