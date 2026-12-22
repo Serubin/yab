@@ -1118,6 +1118,12 @@
       if (/^[A-Za-z0-9]{4,10}$/.test(text) && (!request.digits || text.length === request.digits)) {
         window.webkit.messageHandlers.yabForms.postMessage({ kind: 'codeAccepted', text: text });
       }
+    } else if (saidBox) {
+      // A sign-in box emptied or typed in is told at once, as a code row
+      // is: waiting for a frame, a password deleted right after Touch ID
+      // or in a covered window went unsaid, and Yab kept it as filled, so
+      // the box's list never came back.
+      caret();
     } else moved();
   }, true);
 

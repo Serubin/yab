@@ -1,3 +1,4 @@
+import OSLog
 import ImageIO
 import Combine
 import SwiftUI
@@ -2957,30 +2958,32 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// an agent, a place, a manager, fills the page itself.
     func fill(user: String, password: String, agent: Bool = false, automatic: Bool = false, caret: Bool = false,
               proven: Bool = false, pickedName: UUID? = nil, done: ((Filled) -> Void)? = nil) {
-        guard builtPage != nil else { done?(.gone); return }
+        let log = Logger(subsystem: "dev.serafim.fast", category: "Fill")
+        guard builtPage != nil else { log.notice("fill: no page"); done?(.gone); return }
         let frame = caret ? fieldFrame : nil
         let target = frame.flatMap { Tab.url(of: $0.origin) } ?? address
         let origin = Tab.origin(of: target)
         let document = automatic ? fieldDocument : nil
         let identity = automatic ? fieldIdentity : nil
-        if automatic, document == nil || identity == nil { done?(.gone); return }
+        if automatic, document == nil || identity == nil { log.notice("fill: no field"); done?(.gone); return }
         Vault.proveToFill(on: target?.host()?.lowercased() ?? "", agent: agent, already: proven) { [weak self] proven in
             // Closed or put to sleep while it was asked: nothing to fill,
             // and whoever waits (an agent's sign-in) hears so. An agent's
             // sign-in holds the tab while it waits, so `self` being there
             // doesn't mean the tab is still open, and the page filled is
             // only ever the one already built, never a new one made here.
-            guard let self, !self.gone, !self.asleep, let web = self.builtPage else { done?(.gone); return }
+            guard let self, !self.gone, !self.asleep, let web = self.builtPage else { log.notice("fill: tab gone"); done?(.gone); return }
             switch proven {
             case .yes: break
-            case .no: done?(.refused); return
-            case .cannot: done?(.unasked); return
+            case .no: log.notice("fill: refused"); done?(.refused); return
+            case .cannot: log.notice("fill: unasked"); done?(.unasked); return
             }
             // Only into the page it was asked for: the same scheme, host
             // and port, so never over http when asked on https.
             guard Tab.origin(of: frame == nil ? self.address : self.fieldAddress) == origin,
                   (frame == nil) == (self.fieldFrame == nil)
             else {
+                log.notice("fill: origin or frame moved")
                 done?(.gone)
                 return
             }
@@ -2989,12 +2992,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
                       !web.isHiddenOrHasHiddenAncestor, let window = web.window, window.isKeyWindow,
                       let responder = window.firstResponder as? NSView,
                       responder === web || responder.isDescendant(of: web)
-                else { done?(.gone); return }
+                else { log.notice("fill: automatic field moved"); done?(.gone); return }
             }
             if let pickedName {
                 guard let data = try? JSONEncoder().encode([pickedName.uuidString, user]),
                       let literal = String(data: data, encoding: .utf8) else { done?(.gone); return }
                 web.runInYab("window.__yabForms?.fillPickedName(...\(literal))") { result in
+                    log.notice("fill: picked name \(String(describing: result), privacy: .public)")
                     done?((result as? Bool) == true ? .filled : .gone)
                 }
                 return
@@ -3002,11 +3006,13 @@ final class Tab: ObservableObject, Identifiable, Relaying {
             let script = Tab.fillScript(user: user, password: password, automaticDocument: document, automaticField: identity)
             guard let frame = self.fieldFrame, caret else {
                 web.runInYab(script) { result in
+                    log.notice("fill: page \(String(describing: result), privacy: .public) automatic \(automatic)")
                     done?((result as? Bool) == true ? .filled : .gone)
                 }
                 return
             }
             web.run(script, in: .yab, frame: frame) { result in
+                log.notice("fill: frame \(String(describing: try? result.get()), privacy: .public) automatic \(automatic)")
                 done?((try? result.get()) as? Bool == true ? .filled : .gone)
             }
         }

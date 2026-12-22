@@ -20,7 +20,7 @@ extension ChromiumPage {
                     "request": .string(token), "allow": .bool(false)])
             }
         }) else { return }
-        let source = p["origin"]?.string.flatMap(URL.init(string:))
+        let source = ChromiumQuestionDelivery.source(p, page: self)
         let asked = PageOrigin(scheme: source?.scheme ?? "", host: source?.host ?? "", port: source?.port ?? 0)
         let finish: @MainActor ([String: JSONValue]) -> Void = { [weak self] values in
             Task { @MainActor [weak self] in
@@ -56,6 +56,16 @@ extension ChromiumPage {
 /// Calling this adapter is not evidence of a live native callback or document.
 @MainActor
 enum ChromiumQuestionDelivery {
+    static func source(_ question: [String: JSONValue], page: ChromiumPage) -> URL? {
+        let requester = question["origin"]?.string.flatMap(URL.init(string:))
+        // Chromium checks delegated camera and microphone access against the committed top-level origin.
+        guard question["kind"] == .string("capture"),
+              let frame = requester, frame.scheme == "https" || frame.scheme == "http", frame.host?.isEmpty == false,
+              let top = page.committedURL, top.scheme == "https" || top.scheme == "http", top.host?.isEmpty == false
+        else { return requester }
+        return top
+    }
+
     static func reply(_ values: [String: JSONValue], token: String, remote: String) -> [String: JSONValue] {
         var reply = values
         // The captured original continuation owns these IDs, never UI values.
@@ -82,7 +92,7 @@ enum ChromiumQuestionDelivery {
 
     static func send(_ p: [String: JSONValue], page: ChromiumPage, events: any PageEvents,
                      finish: @escaping @MainActor ([String: JSONValue]) -> Void) {
-        let source = p["origin"]?.string.flatMap(URL.init(string:))
+        let source = source(p, page: page)
         let origin = PageOrigin(scheme: source?.scheme ?? "", host: source?.host ?? "", port: source?.port ?? 0)
         switch p["kind"]?.string ?? "" {
         case "certificate":

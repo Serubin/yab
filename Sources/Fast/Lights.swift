@@ -684,15 +684,33 @@ enum EdgeReach {
         return y >= 0 && y <= height
     }
 
-    /// Only the outermost points belong to the hidden column. Page logos
-    /// and menus just inside the window must receive their own hover.
+    /// Only the outermost points always belong to the hidden column. Page
+    /// logos and menus just inside the window must receive their own hover.
     static let hoverReach: CGFloat = 3
+    /// A little further in, below the lights' corner, also belongs to it
+    /// while the page shows no pointing hand there (`clear`): a hand that
+    /// stops a few points short of a window inset from the screen's edge
+    /// still means the edge.
+    static let clearReach: CGFloat = 8
+    /// Once a rest has started, a hand drifting this far in keeps it going,
+    /// so a point or two of drift does not start the wait over.
+    static let holdReach: CGFloat = 12
 
     /// The pointer is near the edge, where resting brings the column out,
     /// or out past it beside the window, having gone out
-    /// through it (`past`, kept by Brim from look to look).
-    static func at(_ point: CGPoint, past: Bool, height: CGFloat) -> Bool {
-        if inside(point, height: height) { return point.x <= hoverReach }
+    /// through it (`past`, kept by Brim from look to look). `clear`: the
+    /// page shows no pointing hand under it. `arming`: a rest at the edge
+    /// is already under way.
+    /// `margin`: the window's own strip between its edge and the page laid
+    /// as a card on the backdrop, nothing of the page's in it: all of it
+    /// is the edge's.
+    static func at(_ point: CGPoint, past: Bool, height: CGFloat,
+                   clear: Bool = false, arming: Bool = false, margin: CGFloat = 0) -> Bool {
+        if inside(point, height: height) {
+            if point.x <= max(hoverReach, margin) { return true }
+            if arming, point.x <= holdReach { return true }
+            return clear && point.x <= clearReach && point.y > Metrics.lightsCorner.height
+        }
         return past && point.x < 0 && point.y >= 0 && point.y <= height
     }
 
@@ -742,6 +760,16 @@ enum EdgeReach {
 
     /// A pass through the edge brings nothing; a rest does, from either side.
     static let edgeRest: CFTimeInterval = 0.3
+    /// A hand that has come to a stop at the edge has said what it wants:
+    /// it waits only this long, where one still moving waits the whole rest.
+    static let stillRest: CFTimeInterval = 0.15
+
+    /// What is left of the rest at the edge, shortened for a pointer that
+    /// stopped there (`still`: it hasn't moved since the last look).
+    static func left(_ remaining: CFTimeInterval?, still: Bool) -> CFTimeInterval? {
+        guard let remaining, remaining > 0, still, edgeRest - remaining >= stillRest else { return remaining }
+        return 0
+    }
     static let cornerRest: CFTimeInterval = 0.35
 
     /// The rest's deadline, read with the same clock as the pointer's look.
@@ -1424,7 +1452,14 @@ final class Brim {
                 } else if EdgeReach.wall(here, last: last, height: frame.height) {
                     past = true
                 }
-                var edge = !away && EdgeReach.at(here, past: past, height: frame.height)
+                // WebKit sets the pointing hand over a link or a button:
+                // those keep their own hover just inside the edge.
+                let clear = over && here.x > EdgeReach.hoverReach
+                    && !(Brim.benchPointer == nil ? NSCursor.current == NSCursor.pointingHand : Brim.benchHand)
+                // Laid as a card, the page starts a backdrop's inset in.
+                let margin = browser.prefs.backdrop != .none && !full ? Backdrop.inset : 0
+                var edge = !away && EdgeReach.at(here, past: past, height: frame.height,
+                                                 clear: clear, arming: dwell.until != nil, margin: margin)
                 // Out past the edge over a window beside this one: not the
                 // edge (#1024). The window server is asked only then.
                 if edge, !over, EdgeReach.covered(top: Brim.top(under: pointer), own: Brim.own(window), ordinary: Brim.ordinary) {
@@ -1434,7 +1469,9 @@ final class Brim {
                 let now = CACurrentMediaTime()
                 let rest = belowMenu ? EdgeReach.rest(edge: edge) : nil
                 let before = dwell.until
-                let remaining = dwell.remaining(rest: held ? nil : rest, now: now)
+                // Stopped at the edge, not passing through it: sooner.
+                let still = last.map { abs(here.x - $0.x) < 1 && abs(here.y - $0.y) < 1 } ?? false
+                let remaining = EdgeReach.left(dwell.remaining(rest: held ? nil : rest, now: now), still: still)
                 if dwell.until != before || remaining == nil {
                     restLook?.cancel()
                     restLook = nil

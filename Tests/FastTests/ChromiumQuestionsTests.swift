@@ -49,6 +49,30 @@ struct ChromiumQuestionsTests {
         #expect(listener.capture?.1 == PageOrigin(scheme: "https", host: "frame.example", port: 8443))
         #expect(page.remoteID == nil)
     }
+    @Test func embeddedCaptureUsesTheCommittedSiteForDevicePermissions() {
+        _ = NSApplication.shared
+        let tab = Tab(), listener = Listener()
+        let page = ChromiumPage(tab: tab)
+        let remote = "capture-" + UUID().uuidString
+        page.adoptRemote(remote)
+        page.events = listener
+        defer { page.retire(call: false, pictureInPicture: false); ChromiumProcess.shared.detach(remote); tab.close() }
+        let frame = "https://video.example"
+        for port in [8443, 9443] {
+            page.receive(YabCoreEvent(name: "page.committed", params: ["tab": .string(remote),
+                "url": .string("https://host.example:\(port)/room")]))
+            page.acceptNavigation(URLRequest(url: URL(string: "https://pending.example")!))
+            ChromiumQuestionDelivery.send(["kind": .string("capture"), "origin": .string(frame),
+                "camera": .bool(true), "microphone": .bool(true)], page: page, events: listener) { values in
+                #expect(values["allow"] == .bool(false))
+            }
+            #expect(listener.capture?.0 == .cameraAndMicrophone)
+            #expect(listener.capture?.1 == PageOrigin(scheme: "https", host: "host.example", port: port))
+        }
+        ChromiumQuestionDelivery.send(["kind": .string("location"), "origin": .string(frame)],
+            page: page, events: listener) { _ in }
+        #expect(listener.location == PageOrigin(scheme: "https", host: "video.example", port: 0))
+    }
     @Test func admittedAuthAdapterRetainsTransportSchemeAndRealm() {
         _ = NSApplication.shared
         let tab = Tab(shy: true), listener = Listener()

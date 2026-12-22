@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import SyncKit
 @testable import Fast
@@ -166,6 +167,28 @@ struct SyncClientTests {
         server.lock.lock(); let blob = server.records.values.first?[seal.name(key)]?.blob; server.lock.unlock()
         let kept = try blob.flatMap { Data(base64Encoded: $0) }.map { try seal.open($0, name: seal.name(key)) }
         #expect(kept?["url"] == "https://b.test")
+    }
+
+    /// A push's worth of rows that can't be read, first in the order, once
+    /// kept every later change on this Mac for good while the client said
+    /// it was live.
+    @Test func rowsThatCantBeReadDoNotHoldBackTheRest() async throws {
+        let server = MemoryServer(), seal = Seal.make()
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("sync-\(UUID()).sqlite").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let journal = try Journal(path: path, device: "a")
+        for n in 0..<200 { try journal.change(.init(collection: "a.unreadable", id: "\(n)"), ["title": "T"]) }
+        var other: OpaquePointer?
+        #expect(sqlite3_open(path, &other) == SQLITE_OK)
+        #expect(sqlite3_exec(other, "UPDATE records SET body = X'00'", nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(other)
+        try journal.change(.init(collection: "c.mark", id: "1"), ["title": "From A"])
+        let a = SyncClient(base: URL(string: "https://sync.test")!, journal: journal, seal: seal,
+                           device: .init(id: "a", name: "a", model: "test"), transport: server)
+        let b = try client(server, seal, "b")
+        a.start(); b.start()
+        #expect(await until(b) { b.journal.record(.init(collection: "c.mark", id: "1"))?["title"] == "From A" })
+        #expect(await until(a) { a.journal.pendingCount == 200 })
     }
 
     /// A full account once stopped a device's every change for good, the

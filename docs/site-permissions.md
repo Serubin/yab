@@ -45,8 +45,11 @@ has to reach Yab or it hangs.
 - **Origins.** Camera, microphone, location and notifications are kept per origin,
   scheme, host and port. A bare-host location key from before reads as https's and
   moves there, as the camera's did.
-- **Another site's frame.** A device request from a cross-origin frame reaches
-  the card whatever the page's `allow=` says, where Chrome refuses one without it.
+- **Embedded calls.** On Chromium tabs, the camera and microphone card names
+  the site hosting the call. Chromium checks the permission for that site,
+  so allowing the video provider on its own does not allow it on another site.
+  A frame can trigger the card even without the page's `allow` attribute.
+  Chromium still refuses capture when the page's permissions policy forbids it.
 
 ## Kind by kind on Chromium
 
