@@ -30,6 +30,34 @@ struct SessionWriteQueueTests {
         #expect(!Session.waits(now: false, main: true, landing: 2))
     }
 
+    /// A row that is there but can't be read was taken for an empty one, and
+    /// the next save wrote over the only copy of its tabs.
+    @Test func aRowThatCantBeReadIsSetAsideNotWrittenOver() throws {
+        try space { id, file in
+            Session.write(now: true, space: id, shape(1)); Session.settle()
+            let kept = try Data(contentsOf: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+            #expect(Session.read(space: id).tabs.isEmpty)
+            Session.write(now: true, space: id, shape(2, tabs: 0)); Session.settle()
+            let folder = file.deletingLastPathComponent()
+            let aside = try #require(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .first { $0.lastPathComponent.hasPrefix("session-\(id.uuidString).unreadable-") })
+            defer { try? FileManager.default.removeItem(at: aside) }
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: aside.path)
+            let moved = try Data(contentsOf: aside)
+            #expect(moved == kept)
+        }
+    }
+
+    /// No file at all is a new space: nothing is set aside.
+    @Test func aMissingRowLeavesNothingAside() throws {
+        try space { id, file in
+            #expect(Session.read(space: id).tabs.isEmpty)
+            let names = try FileManager.default.contentsOfDirectory(atPath: file.deletingLastPathComponent().path)
+            #expect(!names.contains { $0.hasPrefix("session-\(id.uuidString)") })
+        }
+    }
+
     @Test func aReadSeesTheLastOfManyWritesInOrder() {
         space { id, _ in
             for n in 0..<200 { Session.write(now: n % 2 == 0, space: id, shape(n)) }

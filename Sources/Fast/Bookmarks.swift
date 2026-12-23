@@ -547,7 +547,7 @@ final class Bookmarks: ObservableObject {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: Bookmarks.file) else { return }
+        guard let data = Store.contents(of: Bookmarks.file) else { return }
         guard let list = try? JSONDecoder().decode([Bookmark].self, from: data) else {
             Store.quarantine(Bookmarks.file)
             return

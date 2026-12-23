@@ -75,7 +75,7 @@ final class Bench {
     nonisolated static let unattended: Set<String> = [
         "agent-attach", "agent-caps", "agents", "agent-run", "agent-wait", "agent-stop", "agent-steer", "agent-queue",
         "agent-reply", "agent-browse", "agent-memory-read", "agent-memory-search", "agent-routines", "agent-routine-add",
-        "agent-routine-remove", "agent-routine-run", "app-status", "app-quit", "app-serve", "app-import",
+        "agent-routine-remove", "agent-routine-run", "agent-routine-turn", "agent-routine-edit", "app-status", "app-quit", "app-serve", "app-import",
     ]
     /// What a caller that isn't Yab may ask: whether one is running, and which.
     nonisolated static let anyone: Set<String> = ["app-status"]

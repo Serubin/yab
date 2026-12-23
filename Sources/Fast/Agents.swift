@@ -1962,6 +1962,7 @@ final class Agents: ObservableObject {
     your words then say what matters, never the list again. Never answer with \
     steps for them to do by hand what a tool here does. \
     \(closeTabsLine) \
+    \(routinesLine) \
     A file of what you made (a table as .csv, dates as .ics, a note as Markdown) you write with \
     `save_file`, never asking for Mac access to write one; something for them to paste you put on \
     their clipboard with `copy`. \

@@ -10,6 +10,6 @@ struct ChromiumAudioLaunchTests {
         #expect(arguments.contains("--data-root=" + root.path))
         #expect(!arguments.contains("--disable-auto-reload"))
         let disabled = arguments.filter { $0.hasPrefix("--disable-features=") }
-        #expect(disabled == ["--disable-features=AudioServiceOutOfProcess"])
+        #expect(disabled == ["--disable-features=AudioServiceOutOfProcess,HttpsFirstBalancedMode"])
     }
 }

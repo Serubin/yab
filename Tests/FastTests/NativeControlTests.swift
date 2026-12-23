@@ -642,6 +642,72 @@ struct NativeControlTests {
         }
     }
 
+    @MainActor @Test func routinesAreListedChangedUndoneAndDeletedOnlyAfterAYes() throws {
+        let asking = Store.settings.object(forKey: "agents.asking")
+        defer { Store.settings.set(asking, forKey: "agents.asking") }
+        try fixture { control, browser, session in
+            browser.prefs.agentsAsking = .auto
+            let made = try Routines.shared.add(when: "mon 10:30", prompt: "Get the Luxer One code", title: "Weekly Luxer One code").get()
+            defer { _ = Routines.shared.remove(made.id) }
+            let target = ["kind": "routine", "id": made.id]
+            @MainActor func now() -> Routine? { Routines.shared.all.first { $0.id == made.id } }
+            @MainActor func apply(_ action: String, _ arguments: [String: Any]) -> [String: Any] {
+                call(control, "apply", browser, session, ["action": action, "target": target, "arguments": arguments, "requestId": UUID().uuidString])
+            }
+
+            let listed = call(control, "context", browser, session)["routines"] as? [[String: Any]] ?? []
+            let row = try #require(listed.first { $0["id"] as? String == made.id })
+            #expect(row["name"] as? String == "Weekly Luxer One code" && row["on"] as? Bool == true && row["when"] as? String == "mon 10:30")
+
+            // "Stop my weekly Luxer search": paused at once, kept, and Undo runs it again.
+            let paused = apply("routine.set", ["on": false])
+            #expect(paused["status"] as? String == "verified", "\(paused)")
+            #expect(now()?.off == true)
+            #expect(call(control, "undo", browser, session, ["changeId": paused["operationId"] ?? ""])["undone"] as? Bool == true)
+            #expect(now()?.off != true)
+
+            // A time and a name take no question; what can't be read changes nothing.
+            let moved = apply("routine.set", ["when": "Daily 9:00", "name": "Luxer"])
+            #expect(moved["status"] as? String == "verified", "\(moved)")
+            #expect(now()?.when == "daily 9:00" && now()?.title == "Luxer" && now()?.prompt == "Get the Luxer One code")
+            #expect(apply("routine.set", ["when": "whenever"])["status"] as? String == "failed")
+            #expect(apply("routine.set", [:])["status"] as? String == "failed")
+            #expect(now()?.when == "daily 9:00")
+
+            // Edited by hand since: Undo leaves that edit.
+            var byHand = try #require(now()); byHand.title = "Mine"
+            _ = Routines.shared.put(byHand)
+            #expect(call(control, "undo", browser, session, ["changeId": moved["operationId"] ?? ""])["status"] as? String == "conflict")
+            #expect(now()?.title == "Mine")
+
+            // New words wait for the person, as does a delete.
+            let words = apply("routine.set", ["task": "Read the news"])
+            #expect(words["status"] as? String == "needs_user", "\(words)")
+            #expect(now()?.prompt == "Get the Luxer One code")
+            control.decide(words["operationId"] as? String ?? "", session: session.id, yes: true)
+            #expect(now()?.prompt == "Read the news")
+            // What the card itself does once it is answered.
+            if let anchor = browser.active { anchor.permit = nil; Agents.shared.handBack(anchor) }
+            let gone = apply("routine.delete", [:])
+            #expect(gone["status"] as? String == "needs_user", "\(gone)")
+            #expect(now() != nil)
+            control.decide(gone["operationId"] as? String ?? "", session: session.id, yes: true)
+            #expect(now() == nil)
+        }
+    }
+
+    @MainActor @Test func aRoutinesOwnRunCannotChangeRoutines() throws {
+        try fixture { control, browser, session in
+            let made = try Routines.shared.add(when: "daily 9:00", prompt: "Read the news").get()
+            defer { _ = Routines.shared.remove(made.id); session.routine = nil }
+            session.routine = made.id
+            let got = call(control, "apply", browser, session, ["action": "routine.set", "target": ["kind": "routine", "id": made.id],
+                                                               "arguments": ["on": false], "requestId": "self"])
+            #expect(got["code"] as? String == "read_only", "\(got)")
+            #expect(Routines.shared.all.first { $0.id == made.id }?.off != true)
+        }
+    }
+
     @MainActor @Test func closingTheUsersTabsKeepsPinsUnlessNamedAndUndoPutsEveryOneBack() throws {
         let previous = Store.settings.object(forKey: "agents.asking")
         defer { Store.settings.set(previous, forKey: "agents.asking") }

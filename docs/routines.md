@@ -45,8 +45,16 @@ typed with its when).
   under "When" (`yab every "first monday 9:00" "…"`, `yab every 3 days
   9:00 "…"`: the most words that read as a when, `every` allowed to lead).
   `yab every list` says each one's row ("Off", "Ran at 9:02 · nothing
-  new"); `yab every run|pause|resume|remove ID`. Run while a run of it is
+  new"); `yab every run|pause|resume|remove ID`, and `yab every edit ID`
+  with `--when`, `--task` or `--name`. Run while a run of it is
   going, the one going is the answer: never a second turn in its chat.
+- **An agent, asked in words**: "stop my weekly Luxer search", "move it to
+  Mondays". native_context's `routines` lists them; `native_apply`
+  `routine.set` pauses, resumes, reschedules, renames or rewrites one, and
+  `routine.delete` deletes it (`NativeControl`). New task words (except on
+  Bypass) and a delete wait for the person's yes; the rest is undone from
+  the corner or with `native_undo`. A routine's own run can't change
+  routines, and one a plugin made is only paused.
 - **The new tab** still offers one once a week from the morning's look.
 
 ## A run

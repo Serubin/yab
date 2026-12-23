@@ -10,7 +10,9 @@ final class ReleaseGuardsTests: XCTestCase {
     // MARK: - the socket
 
     func testWithoutASessionOnlyTasksAndASessionAreAnswered() {
-        for verb in ["agent-attach", "agent-caps", "agents", "agent-run", "agent-wait", "agent-stop", "agent-reply", "agent-routines", "agent-memory-search"] {
+        for verb in ["agent-attach", "agent-caps", "agents", "agent-run", "agent-wait", "agent-stop", "agent-reply", "agent-routines", "agent-memory-search",
+                     // Every verb `yab every` sends: pause and resume were refused outside a test run.
+                     "agent-routine-add", "agent-routine-remove", "agent-routine-run", "agent-routine-turn", "agent-routine-edit"] {
             XCTAssertTrue(Bench.allowed(verb, session: false, open: false), verb)
         }
         for verb in ["eval", "snapshot", "text", "shot", "open", "act", "agent-eval", "agent-tabs", "agent-autofill", "tabs", "cookies", "wallet", "fill"] {

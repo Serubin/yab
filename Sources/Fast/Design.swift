@@ -562,9 +562,8 @@ enum Metrics {
     /// How far past a floating column's right edge the pointer still counts
     /// as over it, so a hand drifting off the card while it reads or aims
     /// at a row doesn't put the column away. Dia's card stays with the
-    /// pointer 50 points past it, and goes at 70; at 56 a hand going back
-    /// to the page had to travel too far before the card let it.
-    static let floatSafe: CGFloat = 24
+    /// pointer 50 points past it, and goes at 70.
+    static let floatSafe: CGFloat = 56
     /// The lights' corner, also used by the hidden top strip's hover target.
     /// The hidden side column reveals only at the side edge (EdgeReach).
     static let lightsCorner = CGSize(width: 72, height: Metrics.strip)
