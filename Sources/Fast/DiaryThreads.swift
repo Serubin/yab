@@ -417,7 +417,8 @@ extension Diary {
                 }
                 self.drop(keys: whole)
             }
-            DispatchQueue.main.async { done(taken, urls) }
+            let forgotten = taken, gone = urls
+            DispatchQueue.main.async { done(forgotten, gone) }
         }
     }
 }

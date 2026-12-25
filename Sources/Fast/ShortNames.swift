@@ -69,7 +69,7 @@ final class ShortNames: ObservableObject {
         Rename.warm()
         Task.detached(priority: .utility) { [weak tab] in
             let said = await ShortNames.model(title)
-            await MainActor.run {
+            await MainActor.run { [weak tab] in
                 ShortNames.shared.asking.remove(key)
                 ShortNames.shared.landed(said.flatMap { ShortNames.fits($0, for: title) ? $0 : nil } ?? "", key: key, for: tab)
             }
