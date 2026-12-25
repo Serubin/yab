@@ -16,23 +16,28 @@ def nested_apps(app):
                   key=lambda p: (-len(p.parts), str(p)))
 
 
+def stapler(action, target):
+    # Both actions ask Apple's ticket service, which can lag behind the
+    # accepted submission or drop one lookup (0.66.1: `validate` failed once
+    # on a helper stapled seconds before). Bound retries; fail if it persists.
+    for attempt in range(6):
+        result = subprocess.run(['xcrun', 'stapler', action, str(target)], timeout=120)
+        if result.returncode == 0:
+            return
+        if attempt == 5:
+            result.check_returncode()
+        time.sleep(20)
+
+
 def staple(app):
     for helper in nested_apps(app):
-        # Apple's ticket lookup can lag behind the accepted submission, just
-        # as for the outer app. Bound retries and fail packaging if it persists.
-        for attempt in range(6):
-            result = subprocess.run(['xcrun', 'stapler', 'staple', str(helper)], timeout=120)
-            if result.returncode == 0:
-                break
-            if attempt == 5:
-                result.check_returncode()
-            time.sleep(20)
+        stapler('staple', helper)
     verify(app)
 
 
 def verify(app):
     for helper in nested_apps(app):
-        subprocess.run(['xcrun', 'stapler', 'validate', str(helper)], check=True, timeout=120)
+        stapler('validate', helper)
     subprocess.run(['codesign', '--verify', '--deep', '--strict', '--all-architectures', str(app)], check=True, timeout=120)
 
 

@@ -90,11 +90,14 @@ enum GeminiSupport {
     /// Never to the Mac's default browser: signed out, `agy -p /usage` (and
     /// any `-p` run) opens Google's sign-in there itself and waits a minute
     /// for it, a sign-in nobody in Yab can finish (#2038).
+    /// Antigravity 1.6 hands it its own sign-in page on this Mac's loopback
+    /// first (GeminiLogin.onboarding), which went nowhere here: no page,
+    /// and Connect waited out its limit.
     nonisolated static let launcherScript = """
     #!/bin/sh
     for url in "$@"; do
       case "$url" in
-        https://*)
+        https://*|http://127.0.0.1:*/onboarding|http://127.0.0.1:*/onboarding\\?*|http://localhost:*/onboarding|http://localhost:*/onboarding\\?*)
           if [ -n "$YAB_GEMINI_PAGE" ]; then printf '%s\\n' "$url" > "$YAB_GEMINI_PAGE"; fi
           exit 0 ;;
       esac

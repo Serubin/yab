@@ -23,4 +23,11 @@ struct PageShotScrollTests {
         part.scrollMayMove = true
         #expect(!part.keeps(scroll: 0, 1150))
     }
+
+    @Test func aTileOfTheWholePageIsHeldToThePagesOwnScroll() {
+        // CapturePage scrolls there and asks the page itself afterwards.
+        var tile = PageShot(rect: CGRect(x: 0, y: 0, width: 764, height: 744))
+        tile.placed = true
+        #expect(tile.keeps(scroll: 0, 744))
+    }
 }

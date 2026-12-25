@@ -479,6 +479,7 @@ final class WelcomeStage: ObservableObject {
         // Found while the intro plays, so the chapters that ask know the
         // answers before they come.
         bringing.load()
+        if pretend.managers == nil { PasswordManagers.Connections.shared.lookAround(inBrowsers: true) }
         Task { await AgentSetupModel.shared.look() }
         Task { for cli in AgentSetupModel.clis { _ = await AgentIcons.icon(cli) } }
         history = []

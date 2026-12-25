@@ -240,6 +240,8 @@ struct Tab {
   int capturing = 0;
   // A hide that came while a picture was in flight: run once it is taken.
   bool clearAfterCapture = false;
+  // A tab.discard that came while such a hide was held: run after it (DiscardTab).
+  NSString* discardAfterCapture = nil;
   NSDictionary* textState = nil;
   NSString* closeOwner = nil;
   NSString* closeWireRequest = nil;
@@ -1121,6 +1123,7 @@ class Client : public CefClient, public CefLifeSpanHandler, public CefLoadHandle
         if (i->first.rfind(id + "|", 0) == 0) i = authAttempts.erase(i); else ++i;
       }
       CancelPrintFind(*t, @"Tab closed"); nativeFinds.erase(id); MediaForget(id);
+      if (NSString* held = t->discardAfterCapture) { t->discardAfterCapture = nil; Reply(held, nil, @"Tab closed"); }
       t->observer = nullptr; t->browser = nullptr; t->window = nullptr; t->view = nullptr;
       tabs.erase(id); ForgetReadPage(id);
     }
@@ -1987,7 +1990,11 @@ static void Input(Tab& tab, NSDictionary* p, NSString* request, bool nativePopup
       NSEvent* event = [NSEvent enterExitEventWithType:NSEventTypeMouseExited location:point
         modifierFlags:flags timestamp:Now() windowNumber:w.windowNumber context:nil
         eventNumber:0 trackingNumber:0 userData:nullptr];
-      [view mouseExited:event];
+      // An exit's point is outside the page, so Chromium's view "ignores" it:
+      // it passes on the first one as a leave and swallows every later one
+      // until a move reaches the view. Moves go through CDP, never the view,
+      // so only the first leave cleared the page's hover.
+      PointerLockDeliver(view, event);
     } else {
       CefMouseEvent event;
       event.x = static_cast<int>(x); event.y = static_cast<int>(y);
@@ -3122,7 +3129,15 @@ class App : public CefApp, public CefBrowserProcessHandler {
       id watch = [NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:nil
           usingBlock:^(NSNotification* note) {
         if (![note.object isKindOfClass:NSWindow.class]) return;
-        auto changed = ^{ ++windowNotifications; PollHurry(); };
+        const bool closing = [note.name isEqual:NSWindowWillCloseNotification];
+        [[maybe_unused]] const int number = (int)[(NSWindow*)note.object windowNumber];
+        auto changed = ^{
+          ++windowNotifications; PollHurry();
+          if (!closing) return;
+#if YABCORE_EXTENSION_HOOKS
+          NativePopupWindowClosing(number);
+#endif
+        };
         if (NSThread.isMainThread) changed();
         else dispatch_async(dispatch_get_main_queue(), changed);
       }];

@@ -476,7 +476,7 @@ final class History: ObservableObject {
             room = visit.key.contains("/")
             ascii = host.utf8.allSatisfy { $0 < 0x80 }
             asciiKey = ascii && visit.key.utf8.allSatisfy { $0 < 0x80 }
-            title = " " + Wording.split(visit.title.lowercased()).joined(separator: " ")
+            title = " " + Wording.split(Wording.spaced(visit.title.lowercased())).joined(separator: " ")
             asciiTitle = title.utf8.allSatisfy { $0 < 0x80 }
             sortScore = History.frecency(visit, now: now)
         }
@@ -585,8 +585,14 @@ final class History: ObservableObject {
             // and spaces survive. An address or a punctuated word cannot
             // match them. Looking through a common title prefix anyway
             // walked thousands of pages for every key in a missing path.
-            let canTitle = count >= 3 && text.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace }
-            words = canTitle ? text.split(whereSeparator: \.isWhitespace).map { " " + $0 } : []
+            // Two characters are a word in Chinese, Japanese and Korean.
+            let enough = count >= 3 || count == 2 && text.contains(where: Wording.unspaced)
+            let canTitle = enough && text.allSatisfy { $0.isLetter || $0.isNumber || $0.isWhitespace }
+            // Spaced as the titles are, so such a word is found where it
+            // stands in a title, its characters in the order typed.
+            words = canTitle ? text.split(whereSeparator: \.isWhitespace).map {
+                " " + Wording.split(Wording.spaced(String($0))).joined(separator: " ")
+            } : []
             wordBytes = bytes == nil ? nil : words.map { Array($0.utf8) }
         }
     }
@@ -1320,9 +1326,10 @@ final class History: ObservableObject {
         if !asked.words.isEmpty {
             var candidates: TitlePostings?
             for word in asked.words {
-                let prefix = String(word.dropFirst().prefix(3))
-                let pool = titlePrefixes[prefix] ?? TitlePostings()
-                if candidates == nil || pool.count < candidates!.count { candidates = pool }
+                for part in word.split(separator: " ") {
+                    let pool = titlePrefixes[String(part.prefix(3))] ?? TitlePostings()
+                    if candidates == nil || pool.count < candidates!.count { candidates = pool }
+                }
             }
             let roots = candidates?.roots ?? []
             let rooms = candidates?.rooms ?? []

@@ -74,9 +74,19 @@ Task {
         // a 1x screen (m4's), the window came drawn into a quarter of the
         // picture, the rest blank, and a picture's points read off it were
         // half what they are.
-        let filter = SCContentFilter(desktopIndependentWindow: window)
+        //
+        // A window that fills its screen is taken off that screen, alone: by
+        // itself it comes with what AppKit hangs on it, and a fullscreen
+        // window's title bar waits 32 points above the screen, so the whole
+        // picture was shrunk to make room for it, bare at the top and right.
+        let own = content.displays.first { $0.frame == window.frame && window.isOnScreen }
+        let filter = own.map { SCContentFilter(display: $0, including: [window]) } ?? SCContentFilter(desktopIndependentWindow: window)
         let scale = CGFloat(SCShareableContent.info(for: filter).pointPixelScale)
         let config = SCStreamConfiguration()
+        if own != nil {
+            filter.includeMenuBar = false
+            config.includeChildWindows = false
+        }
         config.width = Int(window.frame.width * scale)
         config.height = Int(window.frame.height * scale)
         config.showsCursor = false

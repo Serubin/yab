@@ -4783,7 +4783,29 @@ final class Farewell: NSObject, WKNavigationDelegate {
         if preferences.responds(to: Self.pageCache) { preferences.setValue(false, forKey: "usesPageCache") }
         web.load(URLRequest(url: URL(string: "about:blank")!))
         trace("leave")
-        Self.after(1.5) { [weak self] in self?.trace("deadline"); self?.end() }
+        Self.after(1.5) { [weak self] in
+            guard let self, !self.ended else { return }
+            self.trace("deadline")
+            let pid = Browser.process(of: self.web)
+            self.end()
+            if let pid, let born = PageProcessLife.started(pid) { Self.endStuck(pid, born: born) }
+        }
+    }
+
+    /// A page that didn't even take the empty page is stuck in its own
+    /// script. Closing its view ended its process on macOS 26; macOS 27 only
+    /// asks the process to go, which a loop never hears, and it kept a core
+    /// busy under a tab that was closed (evals/golden/webkit_hung_close.py).
+    /// A second later it is ended by its pid, as `killContent` does, unless
+    /// another view is in it or WebKit won't say.
+    private static func endStuck(_ pid: Int32, born: UInt64) {
+        after(1) {
+            guard PageProcessLife.started(pid) == born, let all = PageProcesses.census() else { return }
+            if let process = all.first(where: { $0.pid == pid }) {
+                guard let views = process.views, views.isEmpty else { return }
+            }
+            PageProcessLife.end(pid, born: born)
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,

@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import OSLog
 
 /// Sign-in only: no session/new, model prompt, filesystem or tool permissions.
 /// agy owns the loopback callback and tokens; Yab owns the launcher and tab.
@@ -212,7 +213,21 @@ final class GeminiACP {
     private func capturePage() {
         guard url == nil, state == .authenticating, let page,
               let text = try? String(contentsOf: page, encoding: .utf8), text.hasSuffix("\n"),
-              let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)), GeminiLogin.allowed(url) else { return }
+              let url = URL(string: text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
+        // Where it points, never its query (state, codes).
+        let place = (url.host ?? "") + url.path + " (" + (url.scheme ?? "") + ")"
+        // Antigravity 1.6 hands an ACP sign-in its own onboarding page,
+        // which draws nothing in a browser of ours or anyone's: its screen's
+        // sign-in still opens Google's page itself (GeminiLogin.startLegacy).
+        if GeminiLogin.onboarding(url) {
+            GeminiSignInLog.shared.append("Page is the CLI's own onboarding: " + place + "; using legacy sign-in")
+            opening?.cancel(); pageWatch?.cancel(); pageWatch = nil
+            state = .unsupported
+            shutdown(); changed?()
+            return
+        }
+        guard GeminiLogin.allowed(url) else { GeminiSignInLog.shared.append("Page turned away: " + place); return }
+        GeminiSignInLog.shared.append("Page: " + place)
         self.url = url
         opening?.cancel()
         changed?()
@@ -307,8 +322,12 @@ final class GeminiSignInLog {
     func begin() { lines = ""; updated = clock() }
     func append(_ line: String) {
         updated = clock()
-        lines = String((lines + GeminiACP.redacted(line) + "\n").suffix(8192))
+        let said = GeminiACP.redacted(line)
+        lines = String((lines + said + "\n").suffix(8192))
+        Self.log.notice("\(said, privacy: .public)")
     }
+    /// The same lines, redacted, where `log show` finds them.
+    private static let log = Logger(subsystem: "dev.serafim.fast", category: "GeminiSignIn")
     var recent: Data? {
         guard !lines.isEmpty, (0...300).contains(clock().timeIntervalSince(updated)) else { return nil }
         return Data(lines.utf8)

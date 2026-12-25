@@ -1038,7 +1038,9 @@ final class Player {
     /// Already on screen some other way, and so never the band's: a call,
     /// which has its dot, its window and its own sound, and a page out in
     /// the floating window, video or call, playing where you can see it.
-    static func elsewhere(_ tab: Tab) -> Bool { tab.onCall || tab.floating }
+    /// A video taken out alone (`Browser.take`) leaves its page in the tab,
+    /// so only the browser knows it is out: `tab.floating` is the page's.
+    private func elsewhere(_ tab: Tab) -> Bool { tab.onCall || tab.floating || browser?.floating == tab.id }
 
     /// The tabs on screen: the one in front, and the other half of its pair.
     private var onScreen: Set<Tab.ID> {
@@ -1057,7 +1059,7 @@ final class Player {
         return browser.everyTab
             .filter { tab in
                 guard let tune = tab.tune, tune.named, !tune.shortSound, started[tab.id] != nil, !shown.contains(tab.id),
-                      !Player.elsewhere(tab) else { return false }
+                      !elsewhere(tab) else { return false }
                 return tune.playing || now - (stopped[tab.id] ?? now) < Player.patience
             }
             .sorted { (started[$0.id] ?? 0) > (started[$1.id] ?? 0) }
@@ -1110,7 +1112,7 @@ final class Player {
         // nobody asked for.
         if let face, let next, next.tab != face.tab,
            let was = browser.everyTab.first(where: { $0.id == face.tab }),
-           onScreen.contains(was.id) || Player.elsewhere(was) {
+           onScreen.contains(was.id) || elsewhere(was) {
             set(nil)
         }
 

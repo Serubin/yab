@@ -46,6 +46,11 @@ struct ChromiumExtensionsTests {
         #expect(try item(["EXTENSION_SERVICE_WORKER_BACKGROUND", "TAB_CONTENTS"]).hasOpenPages)
         #expect(try item(["OFFSCREEN_DOCUMENT"]).hasOpenPages)
         #expect(try item(["EXTENSION_SIDE_PANEL"]).hasOpenPages)
+        // Its popup, which Chrome's views leave out, holds it too.
+        let worker = ["EXTENSION_SERVICE_WORKER_BACKGROUND"]
+        #expect(try item(worker).hookMayReload(popupUp: false))
+        #expect(try !item(worker).hookMayReload(popupUp: true))
+        #expect(try !item(["TAB_CONTENTS"]).hookMayReload(popupUp: false))
     }
 
     @Test func privateAndInvalidOperationsFailBeforeStartingCEF() async {

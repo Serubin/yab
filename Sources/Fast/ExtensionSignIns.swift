@@ -376,6 +376,7 @@ extension Extensions {
         if let root = storageRoot(of: id) { try? files.removeItem(at: root) }
         for item in list where !installedElsewhere(item.id, than: id) {
             try? files.removeItem(at: Extensions.folder(for: item.id))
+            try? files.removeItem(at: ExtensionFiles.kept(item.id))
         }
     }
 }

@@ -60,8 +60,14 @@ enum CapturePage {
                         $0.rect.applying(.init(scaleX: zoom, y: zoom))
                             .offsetBy(dx: tile.minX - document.minX, dy: tile.minY - document.minY)
                     }
-                    let picture = try await web.snapshot(PageShot(rect: source, width: source.width * scale / (web.window?.backingScaleFactor ?? 1)))
-                    guard valid(), try await web.call("return window.__yabCaptureTiles?.token === token", arguments: ["token": token], in: .yab) as? Bool == true,
+                    // The tile's scroll is asked of the page after the picture:
+                    // the report of it reaches the tab up to 100 ms later,
+                    // often while the tile is drawn.
+                    var shot = PageShot(rect: source, width: source.width * scale / (web.window?.backingScaleFactor ?? 1))
+                    shot.placed = true
+                    let picture = try await web.snapshot(shot)
+                    guard valid(), try await web.call("return window.__yabCaptureTiles?.token === token && scrollX === x && scrollY === y",
+                                                      arguments: ["token": token, "x": sx, "y": sy], in: .yab) as? Bool == true,
                           let image = picture.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw PageShotFailed() }
                     // Round shared edges, rather than each tile's height, so
                     // fractional zoom and downscaling cannot leave seam pixels.

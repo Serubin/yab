@@ -98,7 +98,11 @@ final class GeminiAccount: ObservableObject {
         guard waiting == .signingIn else { return }
         // The CLI gone without a page: a fresh one, rather than a button
         // that does nothing (#1829).
-        if codeError != nil || login == nil || login?.closed == true || login?.finished == true || login?.authorizationURL == nil { signIn(); return }
+        if codeError != nil || login == nil || login?.closed == true || login?.finished == true { signIn(); return }
+        // Still on its way to Google's page (its screen choosing Google after
+        // ACP handed it the CLI's own page): starting over here cut it off
+        // every time, back to ACP and round again. It fails by its clock.
+        guard login?.authorizationURL != nil else { return }
         if let login, !login.opened, login.authorizationURL != nil {
             login.openPage(in: Links.browser ?? BrowserWindows.shared.newWindow(), choice: choice ?? .another)
         }
@@ -261,7 +265,15 @@ final class GeminiAccount: ObservableObject {
         catch { return }
         let deadline = Date().addingTimeInterval(15)
         var seen: Date?
+        var prompted: Date?
         while Date() < deadline, permit.valid, attempt == mine {
+            // Antigravity 1.6 prints no header with the account: its prompt
+            // with none a moment later is all there is, and waiting out the
+            // whole limit kept the row turning for nothing.
+            if inspector.identity == nil, inspector.showsPrompt {
+                if prompted == nil { prompted = Date() }
+                if (prompted?.timeIntervalSinceNow ?? 0) < -1 { break }
+            }
             if inspector.identity != nil {
                 if seen == nil { seen = Date() }
                 // The plan's line comes a few frames after the email's.
@@ -415,12 +427,21 @@ final class GeminiAccount: ObservableObject {
                         guard permit.valid, attempt == mine else { return }
                         // Opening a browser is not proof OAuth finished. A
                         // shared keyring may already answer /usage elsewhere.
-                        guard let confirmed = signer.identity else {
+                        // Google's code, from this sign-in's own page, taken
+                        // by this CLI is: its prompt came after the code, with
+                        // no rejection (GeminiLogin.promptAfterCode). Antigravity
+                        // 1.6 shows no header with the account, and Connect
+                        // waited for one till it gave up. A code only written
+                        // to it is not: /usage may answer for a login another
+                        // run made usable meanwhile.
+                        let proven = signer.submittedCode && signer.codeError == nil && signer.promptAfterCode
+                        guard signer.identity != nil || proven else {
                             if closed { cancel(); return }
                             try? await Task.sleep(for: .milliseconds(250))
                             continue
                         }
-                        identity = confirmed
+                        // Without a header, its account is read afterwards (identify).
+                        identity = signer.identity
                         waiting = nil
                         keep(signedIn: true)
                         // Never label the login with the requested address.

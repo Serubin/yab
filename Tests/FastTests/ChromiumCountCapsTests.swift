@@ -30,6 +30,10 @@ struct ChromiumCountCapsTests {
         }
         #expect(ChromiumCursors.count <= ChromiumCursors.kept)
         #expect(ChromiumCursors.cursor("caps-test-0") == nil)
+        // The hand a page shows is known for one, though it is only a picture.
+        let hand = NSCursor(image: picture, hotSpot: .zero)
+        ChromiumCursors.keep(ChromiumCursors.handKey, hand)
+        #expect(ChromiumCursors.isHand(hand) && !ChromiumCursors.isHand(.arrow))
         #expect(ChromiumCursors.cursor("caps-test-\(ChromiumCursors.kept + 199)") != nil)
     }
 }

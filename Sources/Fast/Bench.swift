@@ -562,9 +562,10 @@ final class Bench {
         if let refusal = ContextConsent.preflight(request) { answer(["error": refusal]); return }
         let contextEpoch = ContextPrivacy.shared.epoch
         // A task's watcher gets its result after the task ends: the end
-        // closes the admission this answer would otherwise be held to.
-        let admission = ContextConsent.watching.contains(verb) ? nil
-            : (request["session"] as? String).flatMap { Agents.shared.session($0)?.admission }
+        // closes the admission this answer would otherwise be held to. So
+        // does what ended it: Yab let go of the task and said an error.
+        let admission = ContextConsent.holdsAnswer(verb)
+            ? (request["session"] as? String).flatMap { Agents.shared.session($0)?.admission } : nil
         let allowed = { ContextPrivacy.shared.current(contextEpoch) && (admission?.valid ?? true) }
         let originalAnswer = answer
         answer = { out in
@@ -8944,7 +8945,7 @@ final class Bench {
         case "import":
             importCommand(request, browser: browser, answer)
 
-        case "extensions", "ext-add", "ext-add-frozen", "ext-diagnostics", "ext-background", "ext-folder", "ext-press", "ext-withheld", "ext-remove", "ext-reload", "ext-page", "ext-popup", "ext-popout", "ext-side-panel", "ext-menu", "site-shot", "site-facts", "ext-pin", "ext-tip", "ext-commands", "ext-shot", "ext-answer", "ext-enable", "ext-scan", "ext-bring", "debugger", "ext-search-engines", "answer-links":
+        case "extensions", "ext-add", "ext-add-frozen", "ext-update-frozen", "ext-diagnostics", "ext-background", "ext-folder", "ext-press", "ext-withheld", "ext-remove", "ext-reload", "ext-page", "ext-popup", "ext-popout", "ext-side-panel", "ext-menu", "site-shot", "site-facts", "ext-pin", "ext-tip", "ext-commands", "ext-shot", "ext-answer", "ext-enable", "ext-scan", "ext-bring", "debugger", "ext-search-engines", "answer-links":
             guard #available(macOS 15.4, *) else {
                 answer(["error": "extensions need macOS 15.4"])
                 return
@@ -9315,6 +9316,19 @@ final class Bench {
             }
             let started = extensions.installFrozen(id, at: URL(fileURLWithPath: path), giving: Set(request["give"] as? [String] ?? []))
             answer(["started": started])
+        case "ext-update-frozen":
+            // The daily update with a package from disk in place of the
+            // store's: answered once the new version is up.
+            guard Store.testing, let id = request["id"] as? String, let path = request["path"] as? String else {
+                answer(["error": "ext-update-frozen needs a test session, id and path"]); return
+            }
+            Task { @MainActor in
+                do {
+                    try await extensions.updateFrozen(id, from: URL(fileURLWithPath: path))
+                    answer(["version": extensions.installed.first(where: { $0.id == id })?.version ?? "",
+                            "loaded": extensions.contexts[id] != nil])
+                } catch { answer(["error": String(describing: error)]) }
+            }
         case "ext-diagnostics":
             guard Store.testing, let id = request["id"] as? String else {
                 answer(["error": "ext-diagnostics needs a test session and id"]); return
@@ -9324,6 +9338,10 @@ final class Bench {
                     "install_error": extensions.installErrors[id] ?? "",
                     "installed": extensions.installed.contains(where: { $0.id == id }),
                     "loaded": extensions.contexts[id] != nil,
+                    // Loads of it in this run, and times WebKit's memory of
+                    // extensions' files was cleared (ExtensionFileCache).
+                    "loads": extensions.fileCache.loads[id] ?? 0,
+                    "file_clears": extensions.fileCache.clears,
                     "shim_popups": extensions.popupPaths[id] ?? [:],
                     "background_url": background?.url?.absoluteString ?? "",
                     "background_loading": background?.isLoading ?? false,

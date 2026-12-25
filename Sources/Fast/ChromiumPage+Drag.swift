@@ -213,6 +213,12 @@ enum ChromiumCursors {
         return cursor
     }
 
+    /// CEF's CT_HAND, the key the helper sends the pointing hand under. It is
+    /// a cursor made from a picture here, never equal to the system's.
+    static let handKey = "2"
+
+    static func isHand(_ cursor: NSCursor) -> Bool { known[handKey] === cursor }
+
     static func keep(_ key: String, _ cursor: NSCursor) {
         known[key] = cursor
         touch(key)

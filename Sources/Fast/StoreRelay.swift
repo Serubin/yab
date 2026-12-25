@@ -215,7 +215,11 @@ final class StoreRelay: NSObject, PageScriptReceiving {
       // other page. A custom property animates without changing any pixels.
       var discovery = document.createElement('style');
       discovery.textContent = '@keyframes yab-store-discovery { from { --yab-store-seen: 0; } to { --yab-store-seen: 1; } }' +
-        'button:not([data-yab]), [role="dialog"]:not([data-yab]) { animation-name: yab-store-discovery !important; animation-duration: 0.001s !important; animation-iteration-count: 1 !important; }';
+        'button:not([data-yab]), [role="dialog"]:not([data-yab]) { animation-name: yab-store-discovery !important; animation-duration: 0.001s !important; animation-iteration-count: 1 !important; }' +
+        // Google's header lays a "Choose Chrome" card over the install button,
+        // a frame it names "callout" in a bare box of its own. The box goes
+        // too: left empty, it would still take the button's clicks.
+        ':has(> iframe[name="callout"]) { display: none !important; }';
       window.addEventListener('animationstart', function (event) {
         if (event.animationName === 'yab-store-discovery') mend();
       }, true);

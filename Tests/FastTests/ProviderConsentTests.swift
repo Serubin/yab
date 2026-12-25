@@ -198,6 +198,11 @@ struct ProviderConsentTests {
         }
     }
 
+    @Test func whatEndsATaskStillAnswers() {
+        #expect(!ContextConsent.holdsAnswer("agent-detach") && !ContextConsent.holdsAnswer("agent-stop") && !ContextConsent.holdsAnswer("agent-wait"))
+        #expect(ContextConsent.holdsAnswer("agent-history") && ContextConsent.holdsAnswer("snapshot") && ContextConsent.holdsAnswer("text"))
+    }
+
     @Test func contextNavigationRejectsPrivilegedURLs() {
         for raw in ["file:///tmp/private", "data:text/html,<script>1</script>", "about:blank", "yab://you", "javascript:1", "https://user:password@example.test/"] {
             #expect(!ContextConsent.webReadURL(raw))

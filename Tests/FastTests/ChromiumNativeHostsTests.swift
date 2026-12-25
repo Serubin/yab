@@ -47,6 +47,25 @@ struct ChromiumNativeHostsTests {
         #expect(ChromiumNativeHosts.adopt(installed: [id], dataRoot: root.appendingPathComponent("foreign"), folders: [chrome], onePasswordHelper: nil).isEmpty)
     }
 
+    // Only an extension that may talk to an app has another browser's
+    // folder read for it.
+    @Test func hostsAreLookedForOnlyForExtensionsThatMayReachOne() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("reaches-hosts-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func package(_ name: String, _ manifest: [String: Any]) throws -> String {
+            let folder = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: manifest).write(to: folder.appendingPathComponent("manifest.json"))
+            return folder.path
+        }
+        let blocker = try package("blocker", ["permissions": ["storage", "declarativeNetRequest"]])
+        let manager = try package("manager", ["permissions": ["nativeMessaging", "storage"]])
+        let later = try package("later", ["permissions": ["storage"], "optional_permissions": ["nativeMessaging"]])
+        let found = ChromiumNativeHosts.reachingHosts(["blocker": blocker, "manager": manager, "later": later,
+                                                       "unknown": nil, "gone": root.appendingPathComponent("gone").path])
+        #expect(found == ["manager", "later", "unknown", "gone"])
+    }
+
     @Test func neverReplacesAHostPlacedByHand() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("native-hosts-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

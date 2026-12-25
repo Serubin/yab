@@ -192,9 +192,14 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         await withTaskGroup(of: Void.self) { group in
             for bridge in bridges {
                 group.addTask { @MainActor in
-                    do { try await bridge.synchronizeForSwitching() }
-                    catch { DebugLog.note("engine-switch-quit", ["error": String(describing: error)]) }
+                    do { try await bridge.synchronizeForSwitching(quitting: true) }
+                    catch {
+                        EngineSwitchQuit.mark("synchronize failed: \(error)")
+                        DebugLog.note("engine-switch-quit", ["error": String(describing: error)])
+                    }
+                    EngineSwitchQuit.mark("synchronized")
                     try? await bridge.saveNow()
+                    EngineSwitchQuit.mark("ledger saved")
                     bridge.carry?.saveNow()
                 }
             }
@@ -233,6 +238,11 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     private struct Framed { var site: String?; var engine: PageEngineKind; var hosts: [String] = [] }
     private var dirty = Set<String>()
     private var webKitChanged = false
+    /// How many times WebKit has said a cookie changed, and that count as each
+    /// host's WebKit cookies were last read. `webKitChanged` is let go once
+    /// the open hosts are due; this still tells for every other host.
+    private var webKitEdits = 0
+    private var webKitReadAt: [String: Int] = [:]
     private var paths: [String: Set<String>] = [:]
     private var settled: [String: (at: Date, engine: PageEngineKind?)] = [:]
     /// The engine each host's last first request was on.
@@ -329,6 +339,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
 
     /// WebKit says only that something changed, so the hosts its pages are on.
     func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+        webKitEdits += 1
         guard automaticSynchronization else { return }
         webKitChanged = true
         flushSoon(after: 2)
@@ -661,19 +672,26 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
     }
 
     /// An engine hands over, or the app quits: every host this run has used.
-    func synchronizeForSwitching() async throws {
+    func synchronizeForSwitching(quitting: Bool = false) async throws {
         startImport()
-        try await synchronize()
+        try await synchronize(quitting: quitting)
     }
 
-    func synchronize() async throws {
+    /// Whether WebKit may hold a newer cookie for this host than the last
+    /// read: never read in this run, any cookie changed there since, or it
+    /// has used the host. Doubt reads again: a skipped change is a lost sign-in.
+    private func webKitMayHaveChanged(_ host: String) -> Bool {
+        webKitReadAt[host] != webKitEdits || usedSince[.webKit]?.contains(host) == true || webKitHosts.contains(host)
+    }
+
+    func synchronize(quitting: Bool = false) async throws {
         var hosts: [String] = []
         for host in visited + framed where !hosts.contains(host) { hosts.append(host) }
         dirty.subtract(hosts)
         guard !hosts.isEmpty else { try await serial { [weak self] in try await self?.load() }.value; return }
         var last: Task<Void, Error>?
         var failure: Error?
-        for host in hosts { last = serial { [weak self] in try await self?.reconcile(host) } }
+        for host in hosts { last = serial { [weak self] in try await self?.reconcile(host, quitting: quitting) } }
         // Each waits for the one before; the last one's end is everyone's.
         do { try await last?.value } catch { failure = error }
         if let failure { throw failure }
@@ -830,14 +848,25 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
 
     /// Reads one host's cookies from both jars and settles them. Only what
     /// that host's addresses can see is compared, so nothing outside the read
-    /// looks deleted.
-    private func reconcile(_ host: String) async throws {
+    /// looks deleted. `quitting`: a host with nothing new on either side is
+    /// done once Chromium has answered. WebKit's network process has taken
+    /// seconds over one read, and Quit stood there for no cookie at all.
+    private func reconcile(_ host: String, quitting: Bool = false) async throws {
+        EngineSwitchQuit.mark("\(host): its turn")
         try await load()
         let (core, id) = try await endpoint()
+        EngineSwitchQuit.mark("\(host): helper page \(id)")
         let scope = book.scope(host: host, seen: paths[host] ?? [])
         importSkip.insert(host)
         var chromium = try await readChromium(core, id, scope)
+        EngineSwitchQuit.mark("\(host): Chromium read")
+        if quitting, !webKitMayHaveChanged(host), book.chromiumUnchanged(scope, chromium) {
+            EngineSwitchQuit.mark("\(host): nothing to carry")
+            return
+        }
+        let edits = webKitEdits
         var webKit = await readWebKit(scope)
+        EngineSwitchQuit.mark("\(host): WebKit read")
         guard !retired, !Task.isCancelled else { throw CancellationError() }
         var plan = ChromiumDRMCookieMerge.plan(webKit: webKit, chromium: chromium, previous: book.slice(scope),
                                                usedLast: settledBy[host] ?? activeEngine, fingerprint: { self.book.fingerprint($0) })
@@ -882,6 +911,7 @@ final class ChromiumDRMCookies: NSObject, WKHTTPCookieStoreObserver {
         // keychain after a crash: the kept copy follows now, not half a minute on.
         if endedSession { KeptCookies.keepSoon() }
         let changed = book.record(scope, webKit: webKit, chromium: chromium)
+        webKitReadAt[host] = edits
         settled[host] = (Date(), settledBy[host])
         reconciles += 1
         // Also what an earlier save failed to write.

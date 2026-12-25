@@ -101,6 +101,26 @@ struct ChromiumCachedMediaReport {
     }
 }
 
+/// Yab's handlers on macOS's media commands, there only while it has
+/// something to control. macOS gives the keys to an app for as long as its
+/// commands have handlers: turned off, or with Now Playing cleared, Yab still
+/// got every press, refused it, and the player used last never heard of it.
+struct ChromiumMediaKeys<Command> {
+    private var targets: [(command: Command, target: Any)] = []
+    var held: Bool { !targets.isEmpty }
+    /// `add` puts the handlers on, unless they are on already.
+    mutating func hold(_ add: () -> [(command: Command, target: Any)]) {
+        if !held { targets = add() }
+    }
+    /// True when there was something to give up.
+    mutating func release(_ remove: (Command, Any) -> Void) -> Bool {
+        guard held else { return false }
+        for (command, target) in targets { remove(command, target) }
+        targets = []
+        return true
+    }
+}
+
 /// The application owns Chromium's system session. Its concealed helper
 /// windows do not become the user's Now Playing application on macOS.
 @MainActor
@@ -108,10 +128,12 @@ final class ChromiumNowPlaying {
     static let shared = ChromiumNowPlaying()
     private weak var owner: ChromiumPage?
     private var report = ChromiumMediaReport()
-    private var installed = false
+    private var keys = ChromiumMediaKeys<MPRemoteCommand>()
     private let center = MPNowPlayingInfoCenter.default()
     private let admission = ChromiumNowPlayingAdmission()
     private var commandEpoch = UUID()
+    /// What macOS was last told it may send, for the trace.
+    private var offered: Set<String>?
     private var nativeToken: String?
     private var nativeTokens: [ObjectIdentifier: String] = [:]
     private var ownership = ChromiumPlaybackOwnership<ObjectIdentifier>()
@@ -140,9 +162,12 @@ final class ChromiumNowPlaying {
             nativeTokens[key] = token
         }
         // A page never heard (a muted preview, a session set up with nothing
-        // playing) doesn't become macOS's Now Playing, nor take it over.
-        let permitted = ownership.receive(key, playing: report.heard && (report.playing || report.audible),
-                                          metadataAllowed: report.heard && !page.privateMode && !report.hideMetadata,
+        // playing) doesn't become macOS's Now Playing, nor take it over. Nor
+        // does one whose sound can't be played or paused, a ping: it would
+        // hold the keys, paused, until its tab closed, and refuse them.
+        let usable = report.heard && page.media.takesKeys
+        let permitted = ownership.receive(key, playing: usable && (report.playing || report.audible),
+                                          metadataAllowed: usable && !page.privateMode && !report.hideMetadata,
                                           sessionChanged: sessionChanged)
         guard permitted else {
             if owner === page { clearOwner() }
@@ -183,6 +208,8 @@ final class ChromiumNowPlaying {
     }
 
     func ended(_ page: ChromiumPage) {
+        // Once at the end: from one tab to the next the keys stay Yab's.
+        defer { if owner == nil { giveUpKeys() } }
         let key = ObjectIdentifier(page)
         nativeTokens.removeValue(forKey: key)
         latest.removeValue(forKey: key)
@@ -195,7 +222,7 @@ final class ChromiumNowPlaying {
         }
         let heir = ownership.end(key)
         guard owner === page else { return }
-        clearOwner()
+        clearOwner(givingUp: false)
         // Another page still playing takes macOS's Now Playing over now, as
         // if it had just started, rather than leaving it blank until that
         // page happens to report again.
@@ -212,16 +239,23 @@ final class ChromiumNowPlaying {
         clearOwner()
     }
 
-    private func clearOwner() {
+    private func clearOwner(givingUp: Bool = true) {
         ownership.cede()
         owner = nil; nativeToken = nil; commandEpoch = UUID()
         admission.update([], epoch: commandEpoch)
+        offered = nil
         let commands = MPRemoteCommandCenter.shared()
         let controls: [MPRemoteCommand] = [commands.playCommand, commands.pauseCommand, commands.togglePlayPauseCommand,
             commands.nextTrackCommand, commands.previousTrackCommand, commands.changePlaybackPositionCommand]
         for command in controls { command.isEnabled = false }
         center.playbackState = .stopped
         center.nowPlayingInfo = nil
+        if givingUp { giveUpKeys() }
+    }
+
+    /// Nothing here for the keys: they go to the player used before Yab.
+    private func giveUpKeys() {
+        if keys.release({ $0.removeTarget($1) }) { Self.trace("keys given up") }
     }
 
     private func refreshCommands(_ page: ChromiumPage) {
@@ -238,24 +272,37 @@ final class ChromiumNowPlaying {
             (commands.togglePlayPauseCommand, "toggle"), (commands.nextTrackCommand, "next"),
             (commands.previousTrackCommand, "previous"), (commands.changePlaybackPositionCommand, "seekto")]
         for (command, action) in controls { command.isEnabled = allowed.contains(action) }
+        if allowed != offered {
+            offered = allowed
+            let takes = page.media.nativeSession.map { "\($0.actions.sorted())" } ?? "nothing"
+            Self.trace("offered to macOS: \(allowed.sorted()); the page's session takes \(takes), known=\(page.media.nativeSessionKnown)")
+        }
     }
 
     private func install() {
-        guard !installed else { return }
-        installed = true
+        keys.hold { handlers() }
+    }
+
+    private func handlers() -> [(command: MPRemoteCommand, target: Any)] {
         let commands = MPRemoteCommandCenter.shared()
+        var targets: [(command: MPRemoteCommand, target: Any)] = []
         for (command, action) in [(commands.playCommand, "play"), (commands.pauseCommand, "pause"),
                                    (commands.togglePlayPauseCommand, "toggle"),
                                    (commands.nextTrackCommand, "next"), (commands.previousTrackCommand, "previous")] {
             command.isEnabled = false
-            command.addTarget { [weak self, admission = self.admission] _ in
-                guard let epoch = admission.accepted(action) else { return .commandFailed }
+            let target = command.addTarget { [weak self, admission = self.admission] _ in
+                guard let epoch = admission.accepted(action) else {
+                    Self.trace("\(action) refused: the page's session doesn't take it")
+                    return .commandFailed
+                }
+                Self.trace("\(action) from macOS")
                 Task { @MainActor in self?.perform(action, epoch: epoch) }
                 return .success
             }
+            targets.append((command, target))
         }
         commands.changePlaybackPositionCommand.isEnabled = false
-        commands.changePlaybackPositionCommand.addTarget { [weak self, admission = self.admission] event in
+        let seek = commands.changePlaybackPositionCommand.addTarget { [weak self, admission = self.admission] event in
             guard let position = event as? MPChangePlaybackPositionCommandEvent,
                   position.positionTime.isFinite, position.positionTime >= 0,
                   let epoch = admission.accepted("seekto") else { return .commandFailed }
@@ -266,15 +313,30 @@ final class ChromiumNowPlaying {
             }
             return .success
         }
+        targets.append((commands.changePlaybackPositionCommand, seek))
+        return targets
     }
 
     private func perform(_ action: String, epoch: UUID) {
-        guard commandEpoch == epoch, admission.accepted(action) == epoch, let page = owner, let tab = page.navigationTab, tab.builtPage === page else { return }
+        guard commandEpoch == epoch, admission.accepted(action) == epoch, let page = owner, let tab = page.navigationTab, tab.builtPage === page else {
+            return Self.trace("\(action) dropped: another page or session has Now Playing since")
+        }
         if action == "next" || action == "previous" {
             tab.tuneWatch.skip(forward: action == "next")
             return
         }
         let play = action == "play" || (action == "toggle" && !report.playing && !report.audible)
-        tab.tuneWatch.want(playing: play)
+        Self.trace("\(action) asks for \(play ? "play" : "pause"); band playing=\(tab.tune.map { "\($0.playing)" } ?? "none")")
+        // macOS goes by the page's session, the band by what is heard. In a
+        // quiet stretch, or muted, the band already says Paused while the
+        // page plays on: asked through the band, a pause was no change to it
+        // and never reached the page.
+        if let tune = tab.tune, tune.playing != play { tab.tuneWatch.want(playing: play) } else { tab.tuneWatch.play(play) }
+    }
+
+    /// Where a media key's press got to, for a probe that sent one.
+    nonisolated static func trace(_ said: String) {
+        guard Store.testing else { return }
+        FileHandle.standardError.write(Data("YAB_MEDIA_COMMAND \(said)\n".utf8))
     }
 }

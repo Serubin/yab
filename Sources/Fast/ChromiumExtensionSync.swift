@@ -285,8 +285,10 @@ extension ChromiumExtensions {
     /// register 2358). While Chrome lists a page of it, the hook waits for a
     /// later pass, at the latest the next launch; set icons it misses until
     /// then still arrive from the hook put in over CDP when Yab reads it.
+    /// Nor under its popup: opened right after an install, Twos' went blank
+    /// as this reload took its page away.
     private func arm(_ row: Item) async {
-        guard let path = row.path, !row.hasOpenPages else { return }
+        guard let path = row.path, row.hookMayReload(popupUp: ChromiumPopupHost.shared.holdsPopup(of: row.id)) else { return }
         let roots = [Store.file("ChromiumPackages").path,
                      Store.file("Chromium").appendingPathComponent("space-" + profile).appendingPathComponent("Extensions").path]
         guard ChromiumStoreInstalls.armable(path, roots: roots),
@@ -582,7 +584,7 @@ extension ChromiumExtensions {
                     while converging { try await Task.sleep(for: .milliseconds(50)) }
                 }
                 if request["sweep"] as? Bool == true { await crossEach(request["force"] as? Bool == true ? Set(rows.map(\.id)) : nil) }
-                var out: [String: Any] = ["joined": joined != nil, "converging": converging, "rests": Extensions.restsForChromium,
+                var out: [String: Any] = ["joined": joined != nil, "converging": converging, "movingToStore": movingToStore, "rests": Extensions.restsForChromium,
                                           "pins": pinnedIDs, "unfetched": unfetched.sorted(), "asking": asking.sorted(),
                                           "items": items.map { ["id": $0.id, "name": $0.name, "state": $0.state, "version": $0.version] },
                                           "rows": rows.map { row -> [String: Any] in

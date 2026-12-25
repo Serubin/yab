@@ -589,10 +589,74 @@
       ports.set(id, record);
       port.onmessage = (event) => {
         if (ports.get(id) !== record) return;
-        say({ [worker ? "toPort" : "port"]: id, toOwner: record.peer?.owner,
-          ...pack(event.data, event.ports, record.peer || record.expected) });
+        const toOwner = record.peer?.owner;
+        queue(pack(event.data, event.ports, record.peer || record.expected),
+          (packet) => ({ [worker ? "toPort" : "port"]: id, toOwner, ...packet }));
       };
       return id;
+    };
+    // postMessage sends a structured clone, and runtime's JSON turns a Blob,
+    // a File, an ArrayBuffer or a typed array into {}. Tampermonkey posts
+    // its offscreen document a script's source as a Blob and waits for an
+    // object URL of it (offscreen.js, "objectURL"): the document threw on
+    // the {} and never answered, so no script could be saved ("Unable to
+    // parse this! :("). Their bytes go beside the data as base64, by path
+    // like a port's, and are made again where they arrive.
+    const views = ["Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+      "Uint32Array", "Float16Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "DataView"];
+    // By what it is, not only by what it calls itself: an object that only
+    // names itself a Blob (Symbol.toStringTag) goes as the plain object it is.
+    const kindOf = (value) => {
+      if (!value || typeof value !== "object") return null;
+      const tag = Object.prototype.toString.call(value).slice(8, -1);
+      if (tag === "Blob" || tag === "File") return value instanceof Blob ? tag : null;
+      if (tag === "ArrayBuffer") return value instanceof ArrayBuffer ? tag : null;
+      return ArrayBuffer.isView(value) && views.includes(tag) ? tag : null;
+    };
+    const toText = (bytes) => {
+      let text = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      return btoa(text);
+    };
+    const toBytes = (text) => {
+      const raw = atob(text), bytes = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      return bytes;
+    };
+    const remake = (about, text) => {
+      const bytes = toBytes(text);
+      if (about.kind === "Blob") return new Blob([bytes], { type: about.type });
+      if (about.kind === "File") return new File([bytes], about.name, { type: about.type, lastModified: about.lastModified });
+      if (about.kind === "ArrayBuffer") return bytes.buffer;
+      return new root[about.kind](bytes.buffer);
+    };
+    // A Blob's bytes are read a moment later, so what is posted after one
+    // waits its turn: messages arrive in the order they were posted. With
+    // nothing waiting, a message leaves at once, as before. A Blob that
+    // can't be read, or isn't read yet when the page goes, arrives as null
+    // and the rest of its message with it: the port in it still answers.
+    const held = [];
+    let draining = false;
+    const leave = (item) => {
+      item.packet.binRefs = item.packet.binRefs.filter((bin) => typeof bin[2] === "string");
+      say(item.shape(item.packet));
+    };
+    const drain = async () => {
+      draining = true;
+      while (held.length) {
+        const item = held[0];
+        await item.ready;
+        if (held[0] === item) { held.shift(); leave(item); }
+      }
+      draining = false;
+    };
+    const flush = () => { while (held.length) leave(held.shift()); };
+    const queue = (packet, shape) => {
+      const reading = packet.reading;
+      delete packet.reading;
+      if (!reading.length && !held.length) { say(shape(packet)); return; }
+      held.push({ packet, shape, ready: Promise.all(reading) });
+      if (!draining) drain();
     };
     // runtime messages cannot carry native ports. Move their ownership here,
     // then bridge them to real local MessageChannels in the receiving realm.
@@ -601,12 +665,25 @@
       const list = Array.isArray(transfer) ? transfer : (transfer && Array.isArray(transfer.transfer) ? transfer.transfer : []);
       let given = list.filter((port) => port instanceof MessagePort);
       if (new Set(given).size !== given.length) throw new DOMException("Duplicate MessagePort", "DataCloneError");
-      const references = [], walking = new Set();
+      const references = [], walking = new Set(), binaries = [], reading = [];
       const copy = (value, path) => {
         if (value instanceof MessagePort) {
           const index = given.indexOf(value);
           if (index < 0) throw new DOMException("MessagePort must be transferred", "DataCloneError");
           references.push([path, index]);
+          return null;
+        }
+        const kind = kindOf(value);
+        if (kind === "Blob" || kind === "File") {
+          const entry = [path, kind === "File" ? { kind, type: value.type, name: value.name, lastModified: value.lastModified }
+            : { kind, type: value.type }, null];
+          binaries.push(entry);
+          reading.push(value.arrayBuffer().then((buffer) => { entry[2] = toText(new Uint8Array(buffer)); }, () => {}));
+          return null;
+        }
+        if (kind) {
+          binaries.push([path, { kind }, toText(kind === "ArrayBuffer" ? new Uint8Array(value)
+            : new Uint8Array(value.buffer, value.byteOffset, value.byteLength))]);
           return null;
         }
         if (!value || typeof value !== "object" || (!Array.isArray(value) && Object.prototype.toString.call(value) !== "[object Object]")) return value;
@@ -624,11 +701,11 @@
       // the registry. Runtime's wire is JSON; the port itself moves natively.
       if (given.length) ({ given } = structuredClone({ data, given }, { transfer: given }));
       return { data: copied, ports: given.map((port) => keep(port, documentID + "#" + next++,
-        expected?.owner ? expected : null, expected)), portRefs: references };
+        expected?.owner ? expected : null, expected)), portRefs: references, binRefs: binaries, reading };
     };
     const read = (said, from) => {
-      const list = said.ports || [], refs = said.portRefs || [];
-      if (!Array.isArray(list) || !Array.isArray(refs) || new Set(list).size !== list.length ||
+      const list = said.ports || [], refs = said.portRefs || [], bins = said.binRefs || [];
+      if (!Array.isArray(list) || !Array.isArray(refs) || !Array.isArray(bins) || new Set(list).size !== list.length ||
           list.some((id) => typeof id !== "string" || !id.startsWith(from.owner + "#") || ports.has(id) || closed.has(id))) return null;
       // Validate before allocating endpoints or replacing data properties.
       for (const ref of refs) {
@@ -640,6 +717,25 @@
           value = value[key];
         }
       }
+      for (const bin of bins) {
+        if (!Array.isArray(bin) || bin.length !== 3 || !Array.isArray(bin[0]) || bin[0].some((key) => typeof key !== "string") ||
+            !bin[1] || typeof bin[1] !== "object" || typeof bin[2] !== "string" ||
+            !(bin[1].kind === "Blob" || bin[1].kind === "File" || bin[1].kind === "ArrayBuffer" || views.includes(bin[1].kind)) ||
+            ((bin[1].kind === "Blob" || bin[1].kind === "File") && typeof bin[1].type !== "string") ||
+            (bin[1].kind === "File" && (typeof bin[1].name !== "string" || typeof bin[1].lastModified !== "number"))) return null;
+        let value = said.data;
+        for (const key of bin[0]) {
+          if (!value || typeof value !== "object" || !Object.prototype.hasOwnProperty.call(value, key)) return null;
+          value = value[key];
+        }
+      }
+      // Two of them, or one and a port, at or under the same place: refused.
+      const places = refs.map((ref) => ref[0]).concat(bins.map((bin) => bin[0]));
+      if (bins.length && places.some((a, i) => places.some((b, j) => i !== j && a.length <= b.length &&
+          a.every((key, at) => key === b[at])))) return null;
+      let made;
+      // Bytes that aren't base64, or don't fit a typed array's elements: refused whole.
+      try { made = bins.map((bin) => remake(bin[1], bin[2])); } catch (e) { return null; }
       const transferred = list.map((id) => {
         const channel = new MessageChannel();
         keep(channel.port2, id, from);
@@ -655,6 +751,14 @@
           value: transferred[index], writable: true, enumerable: true, configurable: true,
         });
       }
+      bins.forEach(([path], index) => {
+        if (!path.length) { data = made[index]; return; }
+        let parent = data;
+        for (const key of path.slice(0, -1)) parent = parent[key];
+        Object.defineProperty(parent, path[path.length - 1], {
+          value: made[index], writable: true, enumerable: true, configurable: true,
+        });
+      });
       return { data, ports: transferred };
     };
     const retire = (from) => {
@@ -663,6 +767,7 @@
       for (const [id, record] of ports) if (record.peer && same(record.peer, from)) close(id);
     };
     say.pack = pack;
+    say.queue = queue;
     say.read = read;
     say.peer = peer;
     say.worker = { url: workerURL, worker: true };
@@ -672,7 +777,7 @@
         const old = clients.get(from.url);
         if (old && !same(old, from)) retire(old);
         clients.set(from.url, from);
-        for (const packet of waiting.get(from.url) || []) say({ to: from.url, toOwner: from.owner, ...packet });
+        for (const packet of waiting.get(from.url) || []) queue(packet, (ready) => ({ to: from.url, toOwner: from.owner, ...ready }));
         waiting.delete(from.url);
         return true;
       }
@@ -694,7 +799,7 @@
     };
     say.client = (url, data, transfer) => {
       const from = clients.get(url), packet = pack(data, transfer, from || { url, tab: -1 });
-      if (from) say({ to: url, toOwner: from.owner, ...packet });
+      if (from) queue(packet, (ready) => ({ to: url, toOwner: from.owner, ...ready }));
       else {
         if (!waiting.has(url)) waiting.set(url, []);
         waiting.get(url).push(packet);
@@ -730,6 +835,7 @@
     say.installClose();
     if (!worker && typeof root.addEventListener === "function") root.addEventListener("pagehide", (event) => {
       if (event.persisted) return;
+      flush();
       say({ goodbye: true });
       shutdown();
     });
@@ -829,7 +935,7 @@
     offscreen.then((yes) => { if (yes) attach(true); });
     const relay = (data, transfer) => {
       attach();
-      sendClients({ post: sendClients.pack(data, transfer, sendClients.worker) });
+      sendClients.queue(sendClients.pack(data, transfer, sendClients.worker), (packet) => ({ post: packet }));
     };
     const post = ServiceWorker.prototype.postMessage;
     put(ServiceWorker.prototype, "postMessage", function (data, transfer) {

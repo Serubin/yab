@@ -145,7 +145,7 @@ enum WelcomeVault: WelcomeChapter {
 
     static func arrive(_ moment: WelcomeMoment, _ stage: WelcomeStage) {
         // What is on this Mac, looked for again: an app installed meanwhile.
-        if stage.pretend.managers == nil { PasswordManagers.Connections.shared.lookAround() }
+        if stage.pretend.managers == nil { PasswordManagers.Connections.shared.lookAround(inBrowsers: true) }
     }
 
     static func press(_ button: WelcomeButton, _ moment: WelcomeMoment, _ stage: WelcomeStage) -> WelcomeTurn {

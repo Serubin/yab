@@ -403,11 +403,36 @@ class DiscardDone : public CefCompletionCallback {
     auto found = tabs.find(tab_);
     if (found == tabs.end() || !found->second.browser) { Reply(request_, nil, @"Tab closed"); return; }
     bool discarded = found->second.browser->GetHost()->IsPageDiscarded();
+    if (!discarded) {
+      Tab& t = found->second;
+      fprintf(stderr, "YabCore discard refused tab=%s visible=%d shown=%d cleared=%d pictures=%d frozen=%d\n", tab_.c_str(),
+              (int)t.visible, (int)ProducerShown(t), (int)t.viewCleared, t.capturing, (int)t.frozen);
+    }
     NativeDiscarded(&found->second, discarded);
     Reply(request_, @{@"discarded": @(discarded)});
   }
   IMPLEMENT_REFCOUNTING(DiscardDone);
 };
+static void DiscardTab(Tab& t, NSString* request) {
+  auto host = t.browser->GetHost();
+  // A picture in flight holds the page's hide (HoldHideForPicture), so the
+  // window is still shown and Chrome would refuse: the stage's picture of the
+  // tab just left is that, and the tab put to sleep then stayed awake. The
+  // discard follows the hide (FinishSnapshot).
+  if (!t.visible && t.capturing > 0 && ProducerShown(t)) {
+    if (t.discardAfterCapture) Reply(t.discardAfterCapture, @{@"discarded": @NO, @"refused": @"superseded"});
+    t.discardAfterCapture = request;
+    return;
+  }
+  // A hide on its way (HideClearing draws the window without the page for
+  // 200 ms before it hides it) leaves the page VISIBLE to Chrome, which
+  // refused the discard: put to sleep just after it was left, a tab stayed
+  // awake. A discarded page's window gives up its compositor (CEF 0117), so
+  // that empty last frame is no longer needed: the window hides now.
+  if (!t.visible && t.viewCleared && ProducerShown(t)) { ++t.visibleTurn; HideProducer(t); }
+  if (t.visible || !host->CanDiscardPage()) { Reply(request, @{@"discarded": @NO, @"refused": t.visible ? @"visible" : @"unavailable"}); return; }
+  host->DiscardPage(new DiscardDone(t.id, request));
+}
 #endif
 
 #if YABCORE_TEXT_INPUT
@@ -517,6 +542,37 @@ static void RetireNativeExtensionPopup(const std::string& token) {
 #if !defined(CEF_YAB_OPTIONS_CREATION_VERSION)
   popupOptionsAttempts.erase(token);
 #endif
+}
+static void PopupTrace(NSString* line);
+// Chrome tells of a popup's end through its host's page, and a popup whose
+// extension is unloaded under it (turned off, reloaded, updated) has let that
+// host go before its window closes (ExtensionPopup::OnExtensionUnloaded): no
+// word came, and Yab kept an empty white popover up for a popup that was gone.
+// The window closing is the word then, once, and only if Chrome's never came.
+static void NativePopupWindowClosed(const std::string& token, int number) {
+  auto shown = extensionPopups.find(token);
+  auto lease = nativePopupLeases.find(token);
+  if (shown == extensionPopups.end() || shown->second.first != number || lease == nativePopupLeases.end()) return;
+  const NativePopupLease source = lease->second;
+  RetireNativeExtensionPopup(token);
+  auto terminal = retiredNativePopups.find(token);
+  if (terminal != retiredNativePopups.end()) terminal->second.closedDelivered = true;
+  PopupTrace([NSString stringWithFormat:@"window %d closed with no word from Chrome, token %s", number, token.c_str()]);
+  auto owner = tabs.find(source.owner);
+  if (owner == tabs.end() || owner->second.internal) return;
+  Event(@"popup.layer", &owner->second, @{@"state": @"closed", @"token": @(token.c_str()),
+    @"extensionId": @(source.extension.c_str()), @"profile": @(owner->second.profile.c_str()),
+    @"closedReason": @"window-closed"});
+}
+// Asked as the window starts to close. Chrome's own word comes during that
+// close and carries its reason, so it goes first.
+static void NativePopupWindowClosing(int number) {
+  for (const auto& [token, entry] : extensionPopups) {
+    if (entry.first != number) continue;
+    const std::string closing = token;
+    dispatch_async(dispatch_get_main_queue(), ^{ NativePopupWindowClosed(closing, number); });
+    return;
+  }
 }
 static void NativeExtensionOwnerClosed(Tab* owner) {
   if (!owner) return;
@@ -1159,14 +1215,7 @@ static bool NativeHookRequest(Tab& t, NSString* method, NSDictionary* p, NSStrin
       // in Yab's window can still carry its creation-time visibility.
       if (!t.visible && t.externalPage) host->SetExternalPageVisibility(false);
 #endif
-      // A hide on its way (HideClearing draws the window without the page for
-      // 200 ms before it hides it) leaves the page VISIBLE to Chrome, which
-      // refused the discard: put to sleep just after it was left, a tab stayed
-      // awake. A discarded page's window gives up its compositor (CEF 0117), so
-      // that empty last frame is no longer needed: the window hides now.
-      if (!t.visible && t.viewCleared && !t.capturing && ProducerShown(t)) { ++t.visibleTurn; HideProducer(t); }
-      if (t.visible || !host->CanDiscardPage()) { Reply(request, @{@"discarded": @NO, @"refused": t.visible ? @"visible" : @"unavailable"}); return true; }
-      host->DiscardPage(new DiscardDone(t.id, request));
+      DiscardTab(t, request);
     } else if ([method isEqual:@"tab.restore"]) {
       // Native restore of the selected entry only; history is untouched.
       bool restored = host->RestoreDiscardedPage();

@@ -188,18 +188,15 @@ extension Bench {
             if request["cancel"] as? Bool == true { panel.cancel(nil) }
             answer(state); return true
         case "nav-save-panel":
-            // Drive the actual AppKit save sheet; never answer CEF directly.
+            // The actual AppKit save sheet, read or canceled; never answer CEF
+            // directly. Nothing here saves: macOS 27 throws "not implemented"
+            // from NSSavePanel.ok, which quits the app. A probe picks the
+            // folder and presses Return on the keyboard.
             guard let panel = page.window?.attachedSheet as? NSSavePanel,
                   !(panel is NSOpenPanel) else { answer(["shown": false]); return true }
             let state: [String: Any] = ["shown": true, "name": panel.nameFieldStringValue,
                                         "window": panel.windowNumber]
             if request["cancel"] as? Bool == true { panel.cancel(nil) }
-            else if let path = request["path"] as? String, path.hasPrefix("/") {
-                let url = URL(fileURLWithPath: path)
-                panel.directoryURL = url.deletingLastPathComponent()
-                panel.nameFieldStringValue = url.lastPathComponent
-                panel.ok(nil)
-            }
             answer(state); return true
         case "sys-cdp":
             // A raw DevTools command, for what a Mac can't be made to do from
