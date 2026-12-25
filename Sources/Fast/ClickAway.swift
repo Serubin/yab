@@ -24,6 +24,15 @@ final class ClickAway {
         self.away = away
     }
 
+    /// Whether a point on the screen is on one of the zones, or within
+    /// `slack` of it.
+    func holds(_ point: NSPoint, slack: CGFloat = 0) -> Bool {
+        zones.allObjects.contains { zone in
+            guard let window = zone.window else { return false }
+            return window.convertToScreen(zone.convert(zone.bounds, to: nil)).insetBy(dx: -slack, dy: -slack).contains(point)
+        }
+    }
+
     /// Listening only while the menu is up.
     func watch(_ up: Bool) {
         if up, clicks == nil {

@@ -660,6 +660,7 @@ extension Bench {
             answer(["session": id, "id": tab.id.uuidString])
             return
         case "drive": AgentFeed.shared.drive(tab)
+        case "take-over": browser.takeOver(tab)
         case "point": AgentFeed.shared.pointed(tab.page, at: CGPoint(x: 160, y: 120))
         case "stop-key":
             guard let window = tab.page.window else { answer(["error": "no page window"]); return }

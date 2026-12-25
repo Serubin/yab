@@ -2452,7 +2452,7 @@ struct ContentView: View {
            let tab = browser.active, let session = Agents.shared.session(tab.worker),
            session.state.live, !session.script, !AgentFeed.shared.driving.contains(tab.id),
            tab.handoff == nil {
-            AgentFeed.shared.drive(tab)
+            browser.takeOver(tab)
             return true
         }
         if Keymap.shared.matches(event, .agentStop), let tab = browser.active,

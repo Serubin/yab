@@ -43,6 +43,9 @@ struct PlanAccount: Codable, Identifiable, Equatable {
     /// An API key's last four letters: this account is that key, kept in
     /// the keychain under its id (AgentKey.secret).
     var tail: String?
+    /// When Claude was signed in for a year here: its token is in the
+    /// keychain (ClaudeYearToken), not in the account's folder.
+    var tokened: Date?
 
     var usual: Bool { id == cli }
     var keyed: Bool { tail != nil }
@@ -98,6 +101,8 @@ final class PlanAccounts: ObservableObject {
     /// leaves behind, and they keep the email after the token goes, so only
     /// the CLI saying signed in again, or a sign-in, takes one off.
     @Published private(set) var lost: Set<String> = []
+    /// When each was lost, to tell a sign-in made since in a terminal.
+    private var lostAt: [String: Date] = [:]
     /// The CLI an account is being added to, while its sign-in is open.
     @Published private(set) var adding: String?
     /// Where the add is, for its row's words.
@@ -151,6 +156,7 @@ final class PlanAccounts: ObservableObject {
            let saved = try? JSONDecoder().decode([String: PlanAccount].self, from: data) { usual = saved }
         signedOut = Set(settings.stringArray(forKey: "plans.signedOut") ?? [])
         lost = Set(settings.stringArray(forKey: "plans.lost") ?? [])
+        lostAt = settings.dictionary(forKey: "plans.lostAt") as? [String: Date] ?? [:]
         if let data = settings.data(forKey: "plans.heard"),
            let saved = try? JSONDecoder().decode([String: HeardPlan].self, from: data) { heardPlans = saved }
         for cli in AgentSetupModel.clis where cli != "gemini" && usual[cli] == nil { usual[cli] = PlanAccount(id: cli, cli: cli) }
@@ -162,6 +168,8 @@ final class PlanAccounts: ObservableObject {
         settings.set(try? JSONEncoder().encode(usual), forKey: "plans.usual")
         settings.set(Array(signedOut).sorted(), forKey: "plans.signedOut")
         settings.set(Array(lost).sorted(), forKey: "plans.lost")
+        lostAt = lostAt.filter { lost.contains($0.key) }
+        settings.set(lostAt, forKey: "plans.lostAt")
     }
 
     /// The CLI said this account is signed out: tasks stop starting on it,
@@ -175,10 +183,66 @@ final class PlanAccounts: ObservableObject {
         if let environment, let home = active.home, cli == "codex" || cli == "claude" {
             guard environment[cli == "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"] == home else { return false }
         }
+        if let environment, active.tokened != nil {
+            guard environment[Shell.claudeToken] == AgentKey.secret(ClaudeYearToken.item(id)) else { return false }
+        }
         lost.insert(id)
+        lostAt[id] = Date()
         signedOut.insert(id)
         save()
         return true
+    }
+
+    /// Whether a sign-in the provider turned away is still the one here.
+    /// One made since, in a terminal, takes the account back.
+    func stillLost(_ id: String?, saved: (URL?) -> Date? = PlanAccounts.savedAt) -> Bool {
+        guard let id, lost.contains(id), let account = account(id), account.cli == "claude", !account.keyed,
+              !(account.usual && AgentKey.claude() != nil) else { return false }
+        if account.tokened != nil { return true }
+        guard let when = lostAt[id] else { return false }
+        guard let at = saved(account.home.map { URL(fileURLWithPath: $0) }), at > when else { return true }
+        lost.remove(id)
+        signedOut.remove(id)
+        save()
+        return false
+    }
+
+    /// When Claude Code last wrote its sign-in for this config folder: the
+    /// file's or the keychain item's date, never what is in it.
+    nonisolated static func savedAt(_ home: URL?) -> Date? {
+        let file = (home ?? AgentSetup.home.appendingPathComponent(".claude")).appendingPathComponent(".credentials.json")
+        let written = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: keychainService(configDir: home?.path),
+            kSecMatchLimit as String: kSecMatchLimitOne, kSecReturnAttributes as String: true,
+            kSecUseAuthenticationContext as String: context,
+        ]
+        var found: CFTypeRef?
+        let kept = Keychain.copyMatching(query as CFDictionary, &found) == errSecSuccess
+            ? (found as? [String: Any])?[kSecAttrModificationDate as String] as? Date : nil
+        return [written, kept].compactMap { $0 }.max()
+    }
+
+    /// What a sign-in just made gave `candidate`: a year's token, kept in
+    /// the keychain, or nothing, the CLI having kept its own.
+    func took(_ token: String?, _ candidate: inout PlanAccount) {
+        candidate.tokened = nil
+        guard candidate.cli == "claude", let token else { return }
+        AgentKey.keep(ClaudeYearToken.item(candidate.id), key: token)
+        candidate.tokened = Date()
+    }
+
+    /// Disconnecting Claude: the years' tokens go from this Mac.
+    func dropTokens() {
+        for account in all("claude") where account.tokened != nil {
+            AgentKey.keep(ClaudeYearToken.item(account.id), key: nil)
+            var without = account
+            without.tokened = nil
+            put(without)
+        }
+        save()
     }
 
     private func saveQuotas() {
@@ -300,6 +364,8 @@ final class PlanAccounts: ObservableObject {
             env[Shell.claudeToken] = nil
             env[AgentKey.anthropic] = account.keyed ? secret?(account.id) : nil
         }
+        // Yab's own sign-in for a year, before a token the shell exports.
+        if account.tokened != nil, let token = secret?(ClaudeYearToken.item(account.id)) { env[Shell.claudeToken] = token }
         guard let home = account.home else { return env }
         env[account.cli == "codex" ? "CODEX_HOME" : "CLAUDE_CONFIG_DIR"] = home
         return env
@@ -933,8 +999,9 @@ final class PlanAccounts: ObservableObject {
     /// It never loads API-key secrets just to construct a subprocess env.
     static func read(_ account: PlanAccount, env: [String: String], revision: Int = 0,
                      keychain: @escaping @Sendable (String) -> Bool = PlanAccounts.inKeychain) async -> (signedIn: Bool, email: String?, plan: String?) {
+        if account.tokened != nil { return (await AgentKey.hasSecret(ClaudeYearToken.item(account.id)), account.email, account.plan) }
         // The environment its task would run in, as the launcher makes it.
-        await read(account.cli, env: environment(account, base: env, secret: nil), revision: revision, keychain: keychain)
+        return await read(account.cli, env: environment(account, base: env, secret: nil), revision: revision, keychain: keychain)
     }
 
     /// A JWT's middle part, its public claims.
@@ -974,6 +1041,9 @@ final class PlanAccounts: ObservableObject {
         guard permit.valid, code == 0 || code == 1 else { return nil }
         guard let status = try? JSONSerialization.jsonObject(with: Data(output.utf8)) as? [String: Any]
         else { return (code == 0, nil, nil) }
+        // A year's token doesn't say whose it is, and the folder may still
+        // name who was signed in there before.
+        if account.tokened != nil { return (status["loggedIn"] as? Bool ?? false, status["email"] as? String, status["subscriptionType"] as? String) }
         let folder = account.home.flatMap { AgentCarry.expandPath($0) } ?? AgentCarry.configDir(cli: "claude", env: env)
         let config = folder?.appendingPathComponent(".claude.json") ?? AgentSetup.claudeConfig
         let remembered = (try? Data(contentsOf: config))
@@ -1009,7 +1079,8 @@ final class PlanAccounts: ObservableObject {
         put(current)
         // Codex's `login status` reads its auth.json, which outlives a
         // revoked token: only a sign-in takes a lost Codex account back.
-        if who.signedIn, account.cli == "codex", lost.contains(account.id) {
+        // Claude's `auth status` is the same.
+        if who.signedIn, lost.contains(account.id), account.cli == "codex" || stillLost(account.id) {
         } else if who.signedIn { signedOut.remove(account.id); lost.remove(account.id) } else { signedOut.insert(account.id); lost.insert(account.id) }
         save()
     }
@@ -1024,14 +1095,25 @@ final class PlanAccounts: ObservableObject {
         let dropped = [id, candidate.id].compactMap { heardPlans.removeValue(forKey: $0) }
         if !dropped.isEmpty { saveHeard() }
         let previous = account(id)
-        let matching = candidate.email.flatMap { email in
+        // A year's token doesn't say whose it is: it takes the slot it was
+        // asked for, which no longer claims the earlier email.
+        let unnamed = candidate.tokened != nil && candidate.email == nil
+        let matching = unnamed ? previous.flatMap { $0.cli == candidate.cli && !$0.keyed ? $0 : nil } : candidate.email.flatMap { email in
             all(candidate.cli).first { $0.email?.lowercased() == email.lowercased() }
         }
         if var existing = matching ?? previous.flatMap({ $0.email == nil ? $0 : nil }) {
             identityChanges[existing.id, default: 0] += 1
             existing.home = candidate.home
-            existing.email = candidate.email ?? existing.email
-            existing.plan = candidate.plan ?? existing.plan
+            existing.email = unnamed ? nil : candidate.email ?? existing.email
+            existing.plan = unnamed ? nil : candidate.plan ?? existing.plan
+            if candidate.id != existing.id, existing.cli == "claude" {
+                let token = candidate.tokened == nil ? nil : AgentKey.secret(ClaudeYearToken.item(candidate.id))
+                if token != nil || existing.tokened != nil { AgentKey.keep(ClaudeYearToken.item(existing.id), key: token) }
+                if token != nil { AgentKey.keep(ClaudeYearToken.item(candidate.id), key: nil) }
+            } else if candidate.tokened == nil, existing.tokened != nil {
+                AgentKey.keep(ClaudeYearToken.item(existing.id), key: nil)
+            }
+            existing.tokened = candidate.tokened
             if heardPlans.removeValue(forKey: existing.id) != nil { saveHeard() }
             put(existing)
             signedOut.remove(existing.id); lost.remove(existing.id)
@@ -1057,6 +1139,7 @@ final class PlanAccounts: ObservableObject {
     func discardSignIn(_ candidate: PlanAccount, binary: String, base: [String: String], permit: ProviderLaunchPermit? = nil) async {
         guard permit?.valid ?? true else { return }
         await Self.forget(candidate, binary: binary, env: env(candidate, base: base), permit: permit)
+        if candidate.tokened != nil, account(candidate.id) == nil { AgentKey.keep(ClaudeYearToken.item(candidate.id), key: nil) }
     }
 
     // MARK: - adding and removing
@@ -1121,12 +1204,16 @@ final class PlanAccounts: ObservableObject {
             let id = cli + "." + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6)).lowercased()
             let home = Self.make(cli, id: id, env: found.env)
             var account = PlanAccount(id: id, cli: cli, home: home.path)
-            let env = env(account, base: found.env)
-            let end = await Agents.shared.connect(cli, binary: binary, env: env, in: browser, privately: true, permit: permit) { [weak self = self] page in
+            var env = env(account, base: found.env)
+            var token: String?
+            let end = await Agents.shared.connect(cli, binary: binary, env: env, in: browser, privately: true, permit: permit, year: { token = $0 }) { [weak self = self] page in
                 guard let self, self.adding == cli, self.step != .checking else { return }
                 self.step = Step(page)
             }
             guard permit.valid else { return }
+            var added = false
+            if end == .signedIn { took(token, &account); env = self.env(account, base: found.env) }
+            defer { if !added, account.tokened != nil { AgentKey.keep(ClaudeYearToken.item(id), key: nil) } }
             // Canceled: its folder goes, and nothing is said.
             guard end != .canceled else { return await Self.forget(account, binary: binary, env: env, permit: permit) }
             step = .checking
@@ -1145,6 +1232,7 @@ final class PlanAccounts: ObservableObject {
             account.email = who.email
             account.plan = who.plan
             extras.append(account)
+            added = true
             // Plans before keys: a key is billed per use.
             var ids = all(cli).map(\.id).filter { $0 != id }
             ids.insert(id, at: ids.firstIndex { self.account($0)?.keyed == true } ?? ids.endIndex)
@@ -1263,6 +1351,7 @@ final class PlanAccounts: ObservableObject {
         guard let account = extras.first(where: { $0.id == id }) else { return }
         identityChanges[id, default: 0] += 1
         if account.keyed { AgentKey.keep(id, key: nil) }
+        if account.tokened != nil { AgentKey.keep(ClaudeYearToken.item(id), key: nil) }
         extras.removeAll { $0.id == id }
         order.removeAll { $0 == id }
         quotas[id] = nil
@@ -1290,7 +1379,8 @@ final class PlanAccounts: ObservableObject {
     private static func forget(_ account: PlanAccount, binary: String, env: [String: String], permit: ProviderLaunchPermit? = nil) async {
         guard permit?.valid ?? true else { return }
         guard let home = account.home else { return }
-        if account.cli == "claude" { _ = await Shell.run(binary, ["auth", "logout"], env: env, permit: permit) }
+        // A year's token isn't in the folder, and isn't logout's to end.
+        if account.cli == "claude", account.tokened == nil { _ = await Shell.run(binary, ["auth", "logout"], env: env, permit: permit) }
         ProviderLaunchPermit.atomic {
             guard permit?.valid ?? true else { return }
             try? FileManager.default.removeItem(atPath: home)

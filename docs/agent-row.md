@@ -47,30 +47,41 @@ row goes in 0.15 s; what a routine found is in ⌘T's Now and its chat.
 
 ## Its panel
 
-A click grows a panel up out of the row, as ⌘K's list grows out of its pill
-(`AgentRowPanel`, the same glass, 36 pt lines): the agents' tabs
-themselves, each with its icon and title. Prototype:
-claude.ai/artifact/Xr9dU4dk5AnFY7ak1pxsoD (2026-10-20).
+Resting the pointer on the row turns it into the list of the agents' tabs, in
+the row's own place, 224 pt wide with the row's corners, and leaving puts the
+row back; a click keeps it up until a click elsewhere (`AgentRowPanel`).
+Prototype: 2labs canvas 3mwb5xg3s5, board C3 (2026-12-24). No headings and no
+search:
 
-- **Needs You** first: the tab, what it asks under its title, the hand.
-- **At Work**: each tab of an agent at work, its face and what it does.
-- **Earlier**: the rest, newest first, how long ago at the end ("4m",
-  "2h"). A site's several tabs are one line, "10 tabs · 4m", which opens
-  the newest.
+- what needs you first: the tab, what it asks under its title, the hand;
+- each tab of an agent at work, its face and what it does;
+- under a thin line, the rest, newest first, and how long ago. A site's
+  several tabs are one line, "10 tabs · 4m", which opens the newest.
 
-Search at its foot takes the keys as it comes up ("Search Agents' Tabs",
-by title or site); ↑↓ walk, Return opens, Escape or a click elsewhere puts
-it away. A right click on a line has Show Chat, Stop (not for an agent from
-the terminal) and Close. A cross in a line's upper right appears on hover
+It comes up under the pointer, so for its first 0.3 s a click does nothing.
+Clicked, it has the keys: ↑↓ walk, Return opens, Escape puts it away; brought
+by the pointer alone it leaves them with the page. A right click on a line
+has Show Chat, Stop (not for an agent from the terminal), Move to Today and a
+tab's own menu (pin, split, move, copy, share, close; no Rename, icons or
+Close Other Tabs, which need a row in the
+list); a site's several tabs have the acts that take them all. The agent's
+mark stands at a line's end; on hover it goes and a cross stands in its place,
 and closes that line's tabs, including all the tabs in a finished site
-group. It uses a sidebar tab's cross and square, inset equally from the
-line's top and end with concentric corners. A tab picked comes in front;
+group. It is a sidebar tab's cross and square, as far from the line's end. A tab picked comes in front;
 the row is that tab while you are on it, and the list stays as it was.
 
 A finished run behind the row leaves no unread tick on its tabs: nobody
 opens them there to read it, and an unread tab is never cleaned up (ten done
 Telegram checks of a voice agent stayed for good). They close after the
 usual wait (Settings › Agents, 15 minutes by default).
+
+## Taken over
+
+Take Over (the dock, ⌘., the Tabs menu, ⌘K) makes a tab the agent opened for
+itself yours (`Browser.takeOver`): it goes among Today's tabs and nothing
+closes it. The agent waits as its guest, so Hand Back gives it the page
+again and leaves the tab yours. A click or a key in the page only makes the
+agent wait, as before; the tab stays behind the row.
 
 ## Not yet
 
@@ -85,5 +96,5 @@ usual wait (Settings › Agents, 15 minutes by default).
 
 `{"do": "row-agents"}` on a test run: `on` turns it on or off, the answer
 has what the row shows and says, the workers, the tabs held and the panel's
-lines (`query` narrows them as its search does); `pick` opens a line by its title. `evals/agent-row/check.py`
+lines; `pick` opens a line by its title. `evals/agent-row/check.py`
 drives it with an attached agent and a stand-in Claude.

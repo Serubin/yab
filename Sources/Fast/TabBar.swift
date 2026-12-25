@@ -3048,10 +3048,13 @@ struct TabMenu: View {
     @ObservedObject var browser: Browser
     @ObservedObject var tab: Tab
     @ObservedObject private var windows = BrowserWindows.shared
+    /// An agent's tab, behind the agents' row: no row of its own to rename
+    /// it in or to hang the icons from, and no tabs around it to close.
+    var tucked = false
     let close: () -> Void
 
     var body: some View {
-        let group = browser.group(for: tab)
+        let group = tucked ? [tab] : browser.group(for: tab)
         let split = browser.pair(of: tab.id).flatMap { pair in
             group.allSatisfy { pair.contains($0.id) } ? pair : nil
         }
@@ -3080,6 +3083,9 @@ struct TabMenu: View {
 
     @ViewBuilder
     private var one: some View {
+        if tucked {
+            Button("Move to Today", mark: "yab.person.left") { browser.takeIn([tab]) }
+        }
         if let pair = browser.pair(of: tab.id) {
             Button("Separate", mark: "yab.split.slash") { browser.separate(pair) }
             // On screen, the halves change places, as View › Swap Halves.
@@ -3125,10 +3131,12 @@ struct TabMenu: View {
             PhoneSend(browser: browser, tab: tab)
         }.disabled(tab.isBlank)
         Divider()
-        Button("Rename…", mark: "pencil") { browser.beginTabEdit(tab) }
-            .shortcut(.rename).disabled(tab.isBlank || tab.pin != nil)
-        HomeEditItems(browser: browser, tab: tab)
-        ChangeIconItem(target: .tab(tab.id), mark: "face.smiling")
+        if !tucked {
+            Button("Rename…", mark: "pencil") { browser.beginTabEdit(tab) }
+                .shortcut(.rename).disabled(tab.isBlank || tab.pin != nil)
+            HomeEditItems(browser: browser, tab: tab)
+            ChangeIconItem(target: .tab(tab.id), mark: "face.smiling")
+        }
         RefreshIconItem(tab: tab)
         Button(browser.siteMuted(tab) ? "Unmute Site" : "Mute Site", mark: browser.siteMuted(tab) ? "speaker.wave.2" : "speaker.slash") { browser.toggleSiteMute(tab) }
             .disabled(!AudioWatch.canMute || tab.address?.scheme?.hasPrefix("http") != true)
@@ -3138,9 +3146,11 @@ struct TabMenu: View {
         if let pair = browser.pair(of: tab.id) {
             Button("Close Split", mark: "yab.tabs.x") { browser.close([pair.first, pair.second].compactMap { browser.tab(id: $0) }) }
         }
-        Button("Close Other Tabs", mark: "broom") { browser.closeOthers(but: [tab]) }
-            .shortcut(.closeOthers).disabled(browser.tabs.count < 2)
-        if tab.pin == nil, !tab.kept {
+        if !tucked {
+            Button("Close Other Tabs", mark: "broom") { browser.closeOthers(but: [tab]) }
+                .shortcut(.closeOthers).disabled(browser.tabs.count < 2)
+        }
+        if tab.pin == nil, !tab.kept, !tucked {
             Button(Shortcut.titles(sidebar: browser.prefs.sidebar)[.closeAfter]!, mark: "yab.tabs.down") { browser.closeAfter([tab]) }
                 .shortcut(.closeAfter).disabled(browser.sideCloseTargets([tab], before: false).isEmpty)
         } else if tab.kept {
@@ -3356,7 +3366,7 @@ struct TabMenu: View {
 
     @ViewBuilder
     private var allActions: some View {
-        if tab.agent != nil, !Agents.shared.sealed(tab) {
+        if tab.agent != nil, !tucked, !Agents.shared.sealed(tab) {
             Button("Keep Tab for Yourself", mark: "person") { browser.folderBook.keep([tab], in: browser) }
             Divider()
         }
@@ -3386,12 +3396,14 @@ struct TabMenu: View {
                     .shortcut(.keepTab)
                     .disabled(!tab.keepable || browser.blank)
             }
-            Button("Rename…", mark: "pencil") {
-                browser.beginTabEdit(tab)
+            if !tucked {
+                Button("Rename…", mark: "pencil") {
+                    browser.beginTabEdit(tab)
+                }
+                .shortcut(.rename)
+                // Its home, as Arc's Edit Pinned Page (PinnedHome.swift).
+                HomeEditItems(browser: browser, tab: tab)
             }
-            .shortcut(.rename)
-            // Its home, as Arc's Edit Pinned Page (PinnedHome.swift).
-            HomeEditItems(browser: browser, tab: tab)
             if tab.keepable { NestSend(browser: browser, tab: tab) }
         } else {
             Button("Change Letter", mark: "pencil") { browser.editLetter(tab) }
@@ -3532,11 +3544,13 @@ struct TabMenu: View {
             Button("Close Tab", mark: "yab.tab.x", action: close)
                 .shortcut(.closeTab)
         }
-        Button("Close Other Tabs", mark: "yab.tabs.x") { browser.closeOthers(but: [tab]) }
-            .shortcut(.closeOthers)
-            .disabled(browser.tabs.count < 2)
-        if tab.pin == nil, !tab.kept {
-            closeSides([tab])
+        if !tucked {
+            Button("Close Other Tabs", mark: "yab.tabs.x") { browser.closeOthers(but: [tab]) }
+                .shortcut(.closeOthers)
+                .disabled(browser.tabs.count < 2)
+            if tab.pin == nil, !tab.kept {
+                closeSides([tab])
+            }
         }
     }
 }
