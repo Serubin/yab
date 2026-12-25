@@ -661,6 +661,7 @@ static void CancelPending(int browser, NSString* reason) {
 static bool PushDoorEvent(Tab& tab, NSString* method, NSDictionary* params);
 static bool DevToolsMessage(CefRefPtr<CefBrowser> browser, NSDictionary* message);
 static void DevToolsClosed(const std::string& tab);
+static Tab* DevToolsOwner(const std::string& front);
 class Observer : public CefDevToolsMessageObserver {
  public:
   bool OnDevToolsMessage(CefRefPtr<CefBrowser> browser, const void* bytes, size_t size) override {
@@ -942,6 +943,7 @@ class Client : public CefClient, public CefLifeSpanHandler, public CefLoadHandle
     // popup delegate closes its unreserved Window without adding the view;
     // CreateBrowser then dereferences that view's missing widget.
     auto t = Find(b);
+    if (t && t->devToolsFrontend && !t->closing) t = DevToolsOwner(t->id);
     if (t && !t->internal && !t->closing && !t->devToolsFrontend)
       Event(@"page.devToolsCommand", t, @{@"action": @(action)});
     return true;

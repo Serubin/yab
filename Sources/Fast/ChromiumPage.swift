@@ -1001,7 +1001,7 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
                   browser.toolsFront === tab else { return }
             switch p["action"]?.string {
             case "toggle": browser.developerTools()
-            case "console": browser.openDevTools(.console)
+            case "console": browser.showConsole()
             case "inspect":
                 browser.openDevTools(.elements)
                 tab.chromiumDev?.action("elements.toggle-element-search")
