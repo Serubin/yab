@@ -30,6 +30,7 @@ spec.loader.exec_module(module)
 MAP = module.MAP_PATH
 FIXTURES = Path(__file__).with_name("fixtures") / "changelog"
 VERSION_SCRIPT = Path(__file__).with_name("upstream-version.py")
+WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "sync-upstream.yml"
 
 
 def utc(*parts):
@@ -395,6 +396,36 @@ class SyncUpstreamTest(unittest.TestCase):
         parents = self.s.git("rev-list", "--parents", "-n1", "refs/heads/canary", cwd=self.s.origin_git).split()
         self.assertEqual(len(parents), 3)
 
+    def test_no_mirror_leaves_main_alone_and_canary_still_merges(self):
+        before = self.s.ref("main")
+        self.s.upstream("VERSION", "0.2.0\n")
+        tip = self.s.upstream_tip()
+        done = self.s.sync("--no-mirror")
+        self.ok(done)
+        self.assertEqual(self.s.ref("main"), before)
+        self.assertNotIn("main:", done.stdout)
+        parents = self.s.git("rev-list", "--parents", "-n1", "refs/heads/canary", cwd=self.s.origin_git).split()
+        self.assertEqual(parents[2], tip)
+
+    def test_no_mirror_opens_no_main_pull_request_for_workflow_changes(self):
+        before = self.s.ref("main")
+        self.s.upstream(".github/workflows/ci.yml", "name: ci2\n")
+        self.ok(self.s.sync("--no-mirror"))
+        self.assertEqual(self.s.ref("main"), before)
+        self.assertEqual([p["base"] for p in self.s.prs()], ["canary"])
+
+    def test_no_mirror_ignores_a_diverged_main(self):
+        self.s.on_origin("main", "mirror-only.txt", "x\n")
+        self.s.upstream("Sources/a.txt", "two\n")
+        self.ok(self.s.sync("--no-mirror"))
+        self.assertEqual(self.s.calls(), [])
+
+    def test_no_mirror_does_not_fetch_main(self):
+        self.ok(self.s.sync("--no-mirror"))
+        fetches = [l for l in self.s.git_log.read_text().splitlines() if " fetch " in f" {l} " and "origin" in l]
+        self.assertTrue(fetches)
+        self.assertTrue(all("origin/main" not in l for l in fetches), fetches)
+
     def test_canary_clean_merge_pushes_with_upstream_as_second_parent(self):
         self.s.upstream("VERSION", "0.2.0\n")
         tip = self.s.upstream_tip()
@@ -536,6 +567,100 @@ class SyncUpstreamTest(unittest.TestCase):
 RELEASES = [("0.60.0", "208912312300"), ("0.61.0", "209001020000"), ("0.62.0", "209001040000"),
             ("0.63.0", "209001060000")]
 LATER = "2090-02-01T00:00:00Z"
+
+
+def mirror_script():
+    """The `run` script of the mirror job's first step, taken from the workflow as committed."""
+    lines = WORKFLOW.read_text().splitlines()
+    job = lines.index("  mirror:")
+    start = next(i for i in range(job, len(lines)) if lines[i] == "        run: |") + 1
+    body = []
+    for line in lines[start:]:
+        if line.strip() and not line.startswith(" " * 10):
+            break
+        body.append(line[10:])
+    return "\n".join(body) + "\n"
+
+
+class MirrorJobTest(unittest.TestCase):
+    KEY = "DUMMY-KEY-MUST-NEVER-APPEAR-4f2a9c"
+
+    def setUp(self):
+        self.s = Scratch(self)
+        self.runner = self.s.root / "runner"
+        self.runner.mkdir()
+        self.script = mirror_script()
+
+    def mirror(self, key=KEY):
+        """Run the job's script with both URLs rewritten to the scratch repos."""
+        rewrites = {"git@github.com:Serubin/yab.git": self.s.origin_git,
+                    "https://github.com/yetanotherbrowser/yab.git": self.s.upstream_git}
+        env = {k: v for k, v in self.s.env.items() if k not in ("GITHUB_OUTPUT",)} | {
+            "RUNNER_TEMP": str(self.runner), "MAIN_MIRROR_SSH_KEY": key,
+            "FORK_URL": "git@github.com:Serubin/yab.git",
+            "UPSTREAM_URL": "https://github.com/yetanotherbrowser/yab.git", "UPSTREAM_BRANCH": "main",
+            "GIT_CONFIG_COUNT": str(len(rewrites))}
+        for i, (url, path) in enumerate(rewrites.items()):
+            env |= {f"GIT_CONFIG_KEY_{i}": f"url.{path}.insteadOf", f"GIT_CONFIG_VALUE_{i}": url}
+        done = subprocess.run(["bash", "-c", self.script], cwd=self.s.root, env=env, capture_output=True, text=True)
+        self.assertNotIn(self.KEY, done.stdout + done.stderr)
+        summary = self.s.summary.read_text() if self.s.summary.exists() else ""
+        self.assertNotIn(self.KEY, summary)
+        return done
+
+    def test_fast_forwards_main(self):
+        self.s.upstream("Sources/a.txt", "two\n")
+        tip = self.s.upstream_tip()
+        done = self.mirror()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.s.ref("main"), tip)
+        self.assertIn("main: fast-forwarded to", self.s.summary.read_text())
+
+    def test_pushes_workflow_changes(self):
+        self.s.upstream(".github/workflows/ci.yml", "name: ci2\n")
+        tip = self.s.upstream_tip()
+        (self.s.origin_git / "allow-workflows").touch()
+        done = self.mirror()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.s.ref("main"), tip)
+
+    def test_up_to_date_does_nothing(self):
+        before = self.s.ref("main")
+        done = self.mirror()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(self.s.ref("main"), before)
+        self.assertIn("main: up to date", done.stdout)
+
+    def test_diverged_main_fails_and_stays(self):
+        mine = self.s.on_origin("main", "mirror-only.txt", "x\n")
+        self.s.upstream("Sources/a.txt", "two\n")
+        done = self.mirror()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("is not an ancestor of upstream's", done.stdout)
+        self.assertEqual(self.s.ref("main"), mine)
+
+    def test_missing_key_fails_before_touching_anything(self):
+        before = self.s.ref("main")
+        self.s.upstream("Sources/a.txt", "two\n")
+        done = self.mirror(key="")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("MAIN_MIRROR_SSH_KEY", done.stdout)
+        self.assertEqual(self.s.ref("main"), before)
+        self.assertEqual(list(self.runner.iterdir()), [])
+
+    def test_key_file_is_private_and_host_keys_are_pinned(self):
+        done = self.mirror()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        key = self.runner / "main-mirror" / "key"
+        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
+        self.assertEqual(key.read_text(), self.KEY + "\n")
+        hosts = (self.runner / "main-mirror" / "known_hosts").read_text().splitlines()
+        self.assertEqual([h.split()[:2] for h in hosts],
+                         [["github.com", t] for t in ("ssh-ed25519", "ecdsa-sha2-nistp256", "ssh-rsa")])
+        for needle in ("StrictHostKeyChecking=yes", "IdentitiesOnly=yes"):
+            self.assertIn(needle, self.script)
+        for banned in ("ssh-keyscan", "--force", "set -x"):
+            self.assertNotIn(banned, self.script)
 
 
 class VersionMapSyncTest(unittest.TestCase):

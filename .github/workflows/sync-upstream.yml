@@ -1,4 +1,4 @@
-# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and a pull request from upstream's own branch takes what the token can't push, with one call to the routine's fire URL per such pull request and head commit. It also maps new upstream versions to upstream commits in canary's scripts/fork/upstream-versions.txt.
+# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it (pushed by the mirror job with a write deploy key, which bypasses the Main mirror ruleset), canary merges it, and a pull request from upstream's own branch takes what the token can't push into canary, with one call to the routine's fire URL per such pull request and head commit. It also maps new upstream versions to upstream commits in canary's scripts/fork/upstream-versions.txt.
 # Half an hour later, a release of canary's released flavors (WebKit only today) whose newest release predates canary's upstream version (scripts/fork/upstream-version.py) or lacks the fork's changes since their last one.
 
 name: Sync upstream
@@ -46,13 +46,68 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           python3 -I scripts/fork/sync-upstream.py sync --repo "$REPO" --upstream-repo yetanotherbrowser/yab \
-            --upstream-url "$UPSTREAM_URL" --branch "$UPSTREAM_BRANCH" --merge-into canary
+            --upstream-url "$UPSTREAM_URL" --branch "$UPSTREAM_BRANCH" --merge-into canary --no-mirror
+
+  # The only job with main's deploy key: keep checkouts, actions and repository code out of it.
+  mirror:
+    name: Mirror upstream main
+    if: github.repository == 'Serubin/yab' && github.event.schedule != '30 * * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: main-mirror
+    permissions: {}
+    steps:
+      - name: Fast-forward main
+        env:
+          MAIN_MIRROR_SSH_KEY: ${{ secrets.MAIN_MIRROR_SSH_KEY }}
+          FORK_URL: git@github.com:Serubin/yab.git
+        run: |
+          set -euo pipefail
+          if [ -z "${MAIN_MIRROR_SSH_KEY:-}" ]; then
+            echo "::error::Set the main-mirror environment's MAIN_MIRROR_SSH_KEY secret."
+            exit 1
+          fi
+          umask 077
+          keys="$RUNNER_TEMP/main-mirror"
+          mkdir -p "$keys"
+          # printf is a builtin, so the key stays out of argv.
+          printf '%s\n' "$MAIN_MIRROR_SSH_KEY" > "$keys/key"
+          unset MAIN_MIRROR_SSH_KEY
+          # GitHub's published host keys: https://api.github.com/meta
+          cat > "$keys/known_hosts" <<'EOF'
+          github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+          github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
+          EOF
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i '$keys/key' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$keys/known_hosts' -o GlobalKnownHostsFile=/dev/null"
+
+          repo="$(mktemp -d "$RUNNER_TEMP/mirror.XXXXXX")"
+          git init -q --bare "$repo"
+          cd "$repo"
+          git fetch -q --no-tags "$FORK_URL" "+refs/heads/main:refs/mirror/fork"
+          git fetch -q --no-tags "$UPSTREAM_URL" "+refs/heads/$UPSTREAM_BRANCH:refs/mirror/upstream"
+          old="$(git rev-parse refs/mirror/fork)" tip="$(git rev-parse refs/mirror/upstream)"
+          if [ "$old" = "$tip" ]; then
+            echo "main: up to date" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$old" "$tip"; then
+            echo "::error::main (${old:0:12}) is not an ancestor of upstream's ${tip:0:12}; reset it by hand."
+            exit 1
+          fi
+          # Never force: the key's bypass also skips the ruleset's non-fast-forward rule.
+          git push "$FORK_URL" "$tip:refs/heads/main"
+          echo "main: fast-forwarded to ${tip:0:12}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/main-mirror"
 
   # The only job with the routine's token: keep checkouts, actions and repository code out of it.
   fire:
     name: Fire the sync routine
     needs: sync
-    # A sync that failed on one branch still fires for the other's pull request.
+    # A sync that failed after queueing canary's pull request still fires for it.
     if: ${{ !cancelled() && needs.sync.outputs.fire != '' && needs.sync.outputs.fire != '[]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

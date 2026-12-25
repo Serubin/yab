@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Sync upstream into the fork: fast-forward main, merge into canary, and open a pull request for what can't be pushed.
 
-usage: python3 -I scripts/fork/sync-upstream.py sync --repo OWNER/REPO --upstream-repo OWNER/REPO --upstream-url URL [--branch main] [--merge-into canary] [--review-path PATH ...] [--changelog URL|DIR] [--now ISO-8601]
+usage: python3 -I scripts/fork/sync-upstream.py sync --repo OWNER/REPO --upstream-repo OWNER/REPO --upstream-url URL [--branch main] [--merge-into canary] [--no-mirror] [--review-path PATH ...] [--changelog URL|DIR] [--now ISO-8601]
        python3 -I scripts/fork/sync-upstream.py versions --upstream-ref REF [--canary REV] [--changelog URL|DIR] [--now ISO-8601]
        python3 -I scripts/fork/sync-upstream.py mark-fired --repo OWNER/REPO --fired JSON
 """
@@ -319,6 +319,7 @@ class Sync:
         self.repo = opts.repo
         self.branch = opts.branch
         self.merge_into = opts.merge_into
+        self.mirror = not opts.no_mirror
         self.paths = REVIEW_PATHS + [p for p in opts.review_path or [] if p not in REVIEW_PATHS]
         self.head = f"{opts.upstream_repo.split('/')[0]}:{opts.branch}"
         self.upstream_url = opts.upstream_url
@@ -339,8 +340,11 @@ class Sync:
         git("-c", "http.https://github.com/.extraheader=", "fetch", "--no-tags", self.upstream_url,
             f"+refs/heads/{self.branch}:refs/remotes/upstream/{self.branch}")
         git("fetch", "--no-tags", "origin",
-            *(f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in (self.branch, self.merge_into)))
+            *(f"+refs/heads/{b}:refs/remotes/origin/{b}" for b in self.branches()))
         self.tip = git("rev-parse", f"refs/remotes/upstream/{self.branch}").stdout.strip()
+
+    def branches(self):
+        return (self.branch, self.merge_into) if self.mirror else (self.merge_into,)
 
     def short(self):
         return git("rev-parse", "--short", self.tip).stdout.strip()
@@ -559,7 +563,8 @@ class Sync:
         except SyncError as error:
             report(str(error))
             return 1
-        for branch, step in ((self.branch, self.sync_mirror), (self.merge_into, self.sync_merge)):
+        steps = ((self.branch, self.sync_mirror), (self.merge_into, self.sync_merge))
+        for branch, step in steps if self.mirror else steps[1:]:
             try:
                 step()
             except SyncError as error:
@@ -652,6 +657,8 @@ def main():
     sync.add_argument("--upstream-url", required=True)
     sync.add_argument("--branch", default="main")
     sync.add_argument("--merge-into", default="canary")
+    sync.add_argument("--no-mirror", action="store_true",
+                      help="leave --branch to the mirror job; only merge into --merge-into")
     sync.add_argument("--review-path", action="append",
                       help=f"also review changes under PATH, besides {' and '.join(REVIEW_PATHS)}")
     dry = commands.add_parser("versions")
