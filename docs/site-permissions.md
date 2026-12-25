@@ -40,8 +40,10 @@ has to reach Yab or it hangs.
 - **An answer not kept.** A Yes with Remember unticked, or a card that went away,
   answers only the request that asked. CEF's Accept and Deny write to Chromium's
   settings regardless, so `keep: false` forgets that write 400 ms later.
-- **Private windows.** `permission.set` writes nothing into a private profile, and
-  a card there neither reads nor leaves a remembered answer.
+- **Private windows.** A card there neither reads nor leaves a remembered answer.
+  `permission.set` writes only live camera and microphone visit grants into a
+  private profile's in-memory settings, so `navigator.permissions.query` and
+  `enumerateDevices` reflect the grant for that visit and clear when it ends.
 - **Origins.** Camera, microphone, location and notifications are kept per origin,
   scheme, host and port. A bare-host location key from before reads as https's and
   moves there, as the camera's did.

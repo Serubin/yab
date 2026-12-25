@@ -117,6 +117,7 @@ enum ChromiumPrivateProfiles {
         ChromiumDRMCookies.retirePrivate(value.profile)
         ChromiumDRMExtensionSession.retirePrivate(value.profile)
         ChromiumExtensions.retirePrivate(value.profile)
+        ChromiumPermissions.retirePrivate(value.profile)
         ChromiumProcess.shared.retirePrivateProfile(value.profile)
     }
 }

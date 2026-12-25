@@ -69,12 +69,13 @@ static void ForgetGrant(std::string tab, NSString* origin, std::vector<cef_conte
 }
 // Yab's decisions, written into a profile's own settings: entries of
 // {origin, top?, kind, value}, value "allow", "block" or "default".
+// A private profile accepts only in-memory camera and microphone visit grants;
+// nothing is written to disk or to any parent profile.
 static bool PermissionProfileRequest(NSString* method, NSDictionary* p, NSString* request) {
   if (![method isEqual:@"permission.set"]) return false;
   auto profile = profiles.find(Key(S(p, @"profile")));
   if (profile == profiles.end()) { Reply(request, nil, @"Unknown profile"); return true; }
-  // A private profile keeps nothing, Yab's answers included.
-  if (profile->second.privateMode) { Reply(request, @{@"written": @0}); return true; }
+  const bool privateMode = profile->second.privateMode;
   NSArray* entries = [p[@"entries"] isKindOfClass:NSArray.class] ? p[@"entries"] : @[];
   int written = 0;
   for (NSDictionary* entry in entries) {
@@ -82,6 +83,8 @@ static bool PermissionProfileRequest(NSString* method, NSDictionary* p, NSString
     auto type = GrantType(S(entry, @"kind"));
     NSString* origin = S(entry, @"origin"), * said = S(entry, @"value");
     if (!type || !origin.length) continue;
+    if (privateMode && *type != CEF_CONTENT_SETTING_TYPE_MEDIASTREAM_CAMERA &&
+        *type != CEF_CONTENT_SETTING_TYPE_MEDIASTREAM_MIC) continue;
     auto value = [said isEqual:@"allow"] ? CEF_CONTENT_SETTING_VALUE_ALLOW :
       [said isEqual:@"block"] ? CEF_CONTENT_SETTING_VALUE_BLOCK : CEF_CONTENT_SETTING_VALUE_DEFAULT;
     NSString* top = S(entry, @"top");
