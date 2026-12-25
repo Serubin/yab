@@ -415,7 +415,9 @@ struct AgentDock: View {
                     HStack(spacing: 6) {
                         if !session.script {
                             Button {
-                                driving ? feed.handBack(tab) : feed.drive(tab)
+                                if driving { feed.handBack(tab) }
+                                else if let browser = BrowserWindows.shared.owner(of: tab.id)?.browser { browser.takeOver(tab) }
+                                else { feed.drive(tab) }
                             } label: {
                                 HStack(spacing: 7) { // design: preserve the existing Take Over label-to-shortcut gap
                                     // The label crosses over rather than being swapped.
@@ -686,7 +688,7 @@ struct AgentCommands: View {
         let session = agents.session(tab?.worker)
         let driving = tab.map { feed.driving.contains($0.id) } ?? false
         PageActionCommand(browser: browser)
-        Button("Take Over from Agent") { if let tab { feed.drive(tab) } }
+        Button("Take Over from Agent") { if let tab { browser.takeOver(tab) } }
             .shortcut(.agentTakeWheel)
             .disabled(tab == nil || session?.state.live != true || session?.script == true || driving || tab?.handoff != nil)
         Button("Hand Back to Agent") { if let tab { feed.handBack(tab) } }

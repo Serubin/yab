@@ -102,6 +102,60 @@ struct PageShareTests {
         #expect(RelayGuard.share(main, on: tab) == nil)
     }
 
+    /// Daily's call on a Cal Video page: another site's frame, which the
+    /// page lets capture the screen. Your click stands behind its ask once
+    /// the engine says the page lets it, and never on the frame's own word.
+    @Test func aClickStandsBehindAFrameThePageLetsCaptureTheScreen() {
+        let browser = Browser(windowID: UUID())
+        let tab = Tab(shy: true, bench: true)
+        defer { tab.close() }
+        tab.setAddressOptimistically(URL(string: "https://app.example.com/video")!)
+        let call = PageFrame(isMain: false, url: nil, token: NSObject(), origin: PageOrigin(scheme: "https", host: "call.example.net", port: 443))
+
+        RelayGuard.felt(tab.page)
+        #expect(browser.shareHand(call, on: tab) == nil)
+        // Refused for the frame, the click is still there for the page.
+        let asked = browser.shareHand(call, on: tab, capture: true)
+        #expect(asked?.0 == .page)
+        #expect(asked?.1 == nil)
+        // One click, one question.
+        #expect(browser.shareHand(call, on: tab, capture: true) == nil)
+    }
+
+    private final class ShareMessages: NSObject, WKScriptMessageHandler {
+        var bodies: [[String: Any]] = []
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            MainActor.assumeIsolated { if let body = message.body as? [String: Any] { bodies.append(body) } }
+        }
+    }
+
+    /// The page raises the bridge's event itself and says it may capture.
+    /// The bridge answers for the engine, and WebKit has no permissions
+    /// policy to read, so Yab hears false.
+    @Test func thePageCantSayItMayCaptureTheScreen() async throws {
+        let config = WKWebViewConfiguration(), messages = ShareMessages()
+        config.websiteDataStore = .nonPersistent()
+        config.userContentController.add(messages, contentWorld: PageWorld.yab.contentWorld, name: ShareScript.name)
+        config.userContentController.addUserScript(WKUserScript(source: ShareScript.bridge, injectionTime: .atDocumentStart,
+                                                                forMainFrameOnly: false, in: PageWorld.yab.contentWorld))
+        defer { config.userContentController.removeScriptMessageHandler(forName: ShareScript.name, contentWorld: PageWorld.yab.contentWorld) }
+        let view = WKWebView(frame: .zero, configuration: config)
+        defer { view.stopLoading() }
+        view.loadHTMLString("<p>A call</p>", baseURL: URL(string: "https://seam.invalid"))
+        let target: any PageScriptTarget = view
+        for _ in 0..<300 where (try? await target.run("document.readyState", in: .yab)) as? String != "complete" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        _ = try await target.run("""
+        window.dispatchEvent(new CustomEvent('\(ShareScript.asked)', { detail: JSON.stringify({ kind: 'started', id: 'forged', capture: true }) }));
+        true
+        """)
+        for _ in 0..<150 where messages.bodies.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        let body = try #require(messages.bodies.first)
+        #expect(body["kind"] as? String == "started")
+        #expect(body["capture"] as? Bool == false)
+    }
+
     /// Slack's huddle window: an about:blank popup its opener fills. Share
     /// Screen is clicked there and the opener asks for the screen; the
     /// click counts, once, and the box comes over the window clicked.

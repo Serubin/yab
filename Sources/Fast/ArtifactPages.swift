@@ -457,9 +457,10 @@ final class ArtifactScheme: NSObject, WKURLSchemeHandler {
                 var body = file.path.hasPrefix(page.path + "/") ? try? Data(contentsOf: file) : nil
                 let type = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
                 if let found = body, type == "text/html" { body = ArtifactPages.served(found, title: title) }
+                let served = body
                 await MainActor.run {
                     guard !self.stopped.contains(id) else { self.stopped.remove(id); return }
-                    guard let body else {
+                    guard let body = served else {
                         task.didFailWithError(URLError(.fileDoesNotExist))
                         return
                     }

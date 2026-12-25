@@ -267,7 +267,7 @@ enum MenuCommands {
             when: { !$0.chatOpen && AIUse.chats }) { $0.moveChat(open: true) }
         add(.hideChat, "Hide Chat", symbol: "yab.chat.x", key: .closeChat, when: { $0.chatOpen }) { $0.hideChat() }
         add(.takeOverAgent, "Take Over from Agent", ["take over", "take over from agent"], symbol: "hand.raised", key: .agentTakeWheel,
-            when: { canTakeOver($0) }) { if let tab = $0.active { AgentFeed.shared.drive(tab) } }
+            when: { canTakeOver($0) }) { if let tab = $0.active { $0.takeOver(tab) } }
         add(.handBackAgent, "Hand Back to Agent", symbol: "arrow.uturn.backward", key: .agentHandBack,
             when: { $0.active.map { AgentFeed.shared.driving.contains($0.id) } == true }) {
             if let tab = $0.active { AgentFeed.shared.handBack(tab) }

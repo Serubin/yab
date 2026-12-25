@@ -974,15 +974,17 @@ final class AgentSetupModel: ObservableObject {
             if now { didConnect(cli); continue }
             if previous.usual { signedIn[cli] = false }
             var candidate = plans.prepareSignIn(cli, replacing: previous.id)
-            let env = plans.env(candidate, base: found.env)
+            var env = plans.env(candidate, base: found.env)
+            var token: String?
             flow = .signingIn(cli)
             page = .opening
             // Ten minutes at most (YAB_SIGNIN_LIMIT in a test world).
-            let end = await Agents.shared.connect(cli, binary: binary, env: env, in: browser, permit: permit) { [weak self] place in
+            let end = await Agents.shared.connect(cli, binary: binary, env: env, in: browser, permit: permit, year: { token = $0 }) { [weak self] place in
                 guard let self, current(), self.flow == .signingIn(cli) else { return }
                 self.page = place
             }
             guard current() else { return }
+            if end == .signedIn { plans.took(token, &candidate); env = plans.env(candidate, base: found.env) }
             if end != .signedIn { await plans.discardSignIn(candidate, binary: binary, base: found.env, permit: permit) }
             guard current() else { return }
             page = nil
@@ -1340,7 +1342,9 @@ final class AgentSetupModel: ObservableObject {
             let left = Self.clis.filter { connected($0) && !clis.contains($0) }
             await AgentSetup.remove(found, only: Set(clis + (left.isEmpty ? ["command"] : [])), disconnects: disconnects)
             guard attempt == mine, disconnects.values.allSatisfy({ $0.valid }) else { return }
-            // A key Yab connected goes with it; a plan's sign-in stays the CLI's.
+            // A key or a year's token Yab holds goes with it; a plan's
+            // sign-in stays the CLI's.
+            if clis.contains("claude") { _ = disconnects["claude"]?.commit { PlanAccounts.shared.dropTokens() } }
             let keyed = clis.filter { AgentKey.keyed($0) }
             for cli in keyed {
                 if cli == "claude" {

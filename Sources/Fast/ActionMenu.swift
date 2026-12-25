@@ -1172,6 +1172,8 @@ enum ActionMenu {
         let finish = done
         done = nil
         finish?()
+        // The agents' panel stays under a line's menu; the pointer elsewhere, it goes now.
+        AgentRowPanel.Model.shared.left()
         // The menu stays until its item has been performed, just after.
         DispatchQueue.main.async {
             if self.panel == nil {

@@ -555,7 +555,7 @@ final class NetLog: ObservableObject {
     nonisolated func hear(_ json: String) {
         Task.detached(priority: .utility) { [weak self] in
             guard let batch = NetBatch.parse(json) else { return }
-            await MainActor.run { self?.apply(batch) }
+            await MainActor.run { [weak self] in self?.apply(batch) }
         }
     }
 

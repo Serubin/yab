@@ -719,25 +719,25 @@ final class Bench {
         case "row-agents":
             // Agents in One Row (AgentRow): on or off as Settings ›
             // Experimental turns it, what the row says, who stands behind
-            // it, which tabs it holds out of the list, and its panel's lines
-            // (narrowed by `query`); `pick` opens a line by its title, as a
+            // it, which tabs it holds out of the list, and its panel's
+            // lines; `pick` opens a line by its title, as a
             // click would.
             if let on = request["on"] as? Bool { browser.prefs.agentRow = on }
-            // `panel` puts the panel up or away, as a click on the row does,
-            // its search holding `query`, for a picture of it.
+            // `panel` puts the panel up or away, as a click on the row does.
             if let up = request["panel"] as? Bool {
                 let panel = AgentRowPanel.Model.shared
                 panel.reset()
-                if up { panel.query = request["query"] as? String ?? "" }
+                if up { panel.held = true }
                 panel.up = up ? ObjectIdentifier(browser) : nil
             }
-            let lines = AgentRow.lines(in: browser, query: request["query"] as? String ?? "")
+            let lines = AgentRow.lines(in: browser)
             if let pick = request["pick"] as? String, let line = lines.first(where: { $0.title == pick }) {
                 AgentRow.open(line, in: browser)
             }
             DispatchQueue.main.async {
                 let shown = AgentRow.shown(in: browser)
-                answer(["on": AgentRow.on, "shown": shown?.id ?? "", "words": shown.map(AgentRow.words) ?? "",
+                answer(["on": AgentRow.on, "up": AgentRowPanel.Model.shared.up == ObjectIdentifier(browser), "kept": AgentRowPanel.Model.shared.held,
+                        "shown": shown?.id ?? "", "words": shown.map(AgentRow.words) ?? "",
                         "workers": AgentRow.workers(in: browser).map { ["name": $0.name, "words": $0.words, "busy": $0.busy, "tabs": $0.tabs.map(Bench.short)] as [String: Any] },
                         "held": browser.tabs.filter(AgentRow.holds).map(Bench.short),
                         "lines": lines.map { ["part": $0.part.title, "title": $0.title, "words": $0.words, "count": $0.count,

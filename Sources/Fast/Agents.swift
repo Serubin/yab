@@ -1429,7 +1429,10 @@ final class Agents: ObservableObject {
         session.account = launch.account?.id
         var env = launch.env
         // Signed in first, through a tab of ours if need be.
-        if await !signedIn(session, binary: binary, env: env) {
+        // A 401 on it stands until it is signed in anew: `auth status` says
+        // yes from what is saved, and every task ran into the same 401.
+        let saysYes = await signedIn(session, binary: binary, env: env)
+        if !saysYes || PlanAccounts.shared.stillLost(session.account) {
             guard session.state == .starting else { return }
             if Shell.blocked(binary) {
                 session.result = AgentSetupModel.blocked(session.cli)
@@ -4266,6 +4269,11 @@ final class Agents: ObservableObject {
         /// tab of yours in front, as Connect's is, since its own tabs sit
         /// in a folder nobody opens.
         var yours = false
+        /// `claude setup-token`'s terminal, and the token once it shows.
+        var terminal: TerminalEnd?
+        var token: String?
+        /// It ended well, but its screen held no token Yab knows.
+        var unread = false
         /// Its page in a tab of yours: closing that tab ends the sign-in.
         var watched: Bool { connect || yours }
 
@@ -4294,10 +4302,12 @@ final class Agents: ObservableObject {
         await plans.remember(previous, binary: binary, base: base, permit: permit)
         guard permit.valid, session.state == .signingIn, Self.mayPromptForSignIn(session) else { return nil }
         var candidate = plans.prepareSignIn(session.cli, replacing: previous.id)
-        let env = plans.env(candidate, base: base)
+        var env = plans.env(candidate, base: base)
+        var token: String?
         let end = await signIn(id: session.id, cli: session.cli, binary: binary, env: env, in: browser,
-                               privately: false, limit: .infinity, page: nil, permit: permit)
+                               privately: false, limit: .infinity, year: { token = $0 }, page: nil, permit: permit)
         guard permit.valid, session.state != .stopped else { return nil }
+        if end == .signedIn { plans.took(token, &candidate); env = plans.env(candidate, base: base) }
         let who = end == .signedIn ? await PlanAccounts.identify(candidate, binary: binary, env: env, permit: permit)
             : (signedIn: false, email: nil, plan: nil)
         guard permit.valid, session.state != .stopped else { return nil }
@@ -4338,7 +4348,7 @@ final class Agents: ObservableObject {
     /// `page` hears where the page is as that changes. It always ends: the
     /// tab closed, `limit` seconds gone by, Cancel, or Yab quitting.
     func connect(_ cli: String, binary: String, env: [String: String], in browser: Browser?, privately: Bool = false,
-                 limit: TimeInterval = 600, permit: ProviderLaunchPermit? = nil,
+                 limit: TimeInterval = 600, permit: ProviderLaunchPermit? = nil, year: (@MainActor (String) -> Void)? = nil,
                  page: @escaping @MainActor (SignInPage) -> Void = { _ in }) async -> SignInEnd {
         guard let permit = permit ?? ProviderConsent.shared.connectionPermit(cli) ?? ProviderConsent.shared.permit(cli), permit.valid else { return .canceled }
         // The native consent fixture is signed-in-only; never escape to a
@@ -4348,7 +4358,7 @@ final class Agents: ObservableObject {
         // A test world waits less than a person would be given.
         if Store.testing, let given = ProcessInfo.processInfo.environment["YAB_SIGNIN_LIMIT"].flatMap(Double.init) { limit = given }
         return await signIn(id: Agents.connectID(cli, privately: privately), cli: cli, binary: binary, env: env, in: browser,
-                            privately: privately, limit: limit, page: page, permit: permit)
+                            privately: privately, limit: limit, year: year, page: page, permit: permit)
     }
 
     /// Connect as it was asked for before it said how it ended: true once
@@ -4438,9 +4448,32 @@ final class Agents: ObservableObject {
         return (name, ours)
     }
 
+    /// Claude is signed in for a year (ClaudeYearToken), its token given to
+    /// `year`; where its CLI can't, the ordinary way, as every other agent.
     private func signIn(id: String, cli: String, binary: String, env: [String: String], in browser: Browser?, privately: Bool,
-                        limit: TimeInterval, page: (@MainActor (SignInPage) -> Void)?, permit: ProviderLaunchPermit) async -> SignInEnd {
-        guard permit.valid else { return .canceled }
+                        limit: TimeInterval, year: (@MainActor (String) -> Void)? = nil,
+                        page: (@MainActor (SignInPage) -> Void)?, permit: ProviderLaunchPermit) async -> SignInEnd {
+        guard cli == "claude", let year, let terminal = TerminalEnd() else {
+            return await signIn(id: id, cli: cli, binary: binary, env: env, in: browser, privately: privately, limit: limit,
+                                terminal: nil, page: page, permit: permit).end
+        }
+        defer { terminal.finish() }
+        let (end, login) = await signIn(id: id, cli: cli, binary: binary, env: env, in: browser, privately: privately, limit: limit,
+                                        terminal: terminal, page: page, permit: permit)
+        if end == .signedIn, let token = login?.token { year(token); return end }
+        // It never got as far as its page: the CLI has no such command, or
+        // may not use it here. Or it ended well and no token could be read.
+        guard end == .refused, login?.tab == nil || login?.unread == true, permit.valid else { return end }
+        var ordinary = env
+        ordinary[Shell.claudeToken] = nil
+        return await signIn(id: id, cli: cli, binary: binary, env: ordinary, in: browser, privately: privately, limit: limit,
+                            terminal: nil, page: page, permit: permit).end
+    }
+
+    private func signIn(id: String, cli: String, binary: String, env: [String: String], in browser: Browser?, privately: Bool,
+                        limit: TimeInterval, terminal: TerminalEnd?, page: (@MainActor (SignInPage) -> Void)?,
+                        permit: ProviderLaunchPermit) async -> (end: SignInEnd, login: Login?) {
+        guard permit.valid else { return (.canceled, nil) }
         // Asked again while one is under way: the new one goes on alone.
         if let old = logins[id] { end(old, .canceled) }
         watchQuit()
@@ -4473,7 +4506,8 @@ final class Agents: ObservableObject {
         }
         let process = Process()
         if cli == "cursor" { env = CursorRunner.environment(env); env["NO_OPEN_BROWSER"] = "1" }
-        Agents.throughShell(process, binary, (AgentPlan.of(cli) ?? .claude).signIn)
+        if terminal != nil { env = ClaudeYearToken.environment(env) }
+        Agents.throughShell(process, binary, terminal != nil ? ClaudeYearToken.command : (AgentPlan.of(cli) ?? .claude).signIn)
         process.environment = env
         // What it says is read, not dropped: the page's address is in it,
         // for Codex, which opens the Mac's own browser and never ours. Two
@@ -4483,12 +4517,17 @@ final class Agents: ObservableObject {
         process.standardError = errors
         // Its stdin stays open: Claude Code waits there for a pasted code.
         process.standardInput = Pipe()
+        terminal?.attach(process)
         let login = Login(id: id, cli: cli, process: process, privately: privately)
+        login.terminal = terminal
         login.browser = browser
         login.page = page
         login.limit = limit
         login.file = file
-        login.pipes = [out, errors]
+        login.pipes = terminal == nil ? [out, errors] : []
+        terminal?.read { [weak self, weak login] text in
+            DispatchQueue.main.async { MainActor.assumeIsolated { if let login { self?.drew(text, login) } } }
+        }
         for pipe in login.pipes {
             pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
                 let data = handle.availableData
@@ -4497,7 +4536,7 @@ final class Agents: ObservableObject {
                 DispatchQueue.main.async { MainActor.assumeIsolated { self?.heard(text, login) } }
             }
         }
-        return await withCheckedContinuation { (done: CheckedContinuation<SignInEnd, Never>) in
+        let end = await withCheckedContinuation { (done: CheckedContinuation<SignInEnd, Never>) in
             login.done = { done.resume(returning: $0) }
             process.terminationHandler = { ended in
                 let clean = ended.terminationReason == .exit && ended.terminationStatus == 0
@@ -4518,9 +4557,31 @@ final class Agents: ObservableObject {
             }
             logins[id] = login
             objectWillChange.send()
+            if terminal != nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + ClaudeYearToken.opens) { [weak self, weak login] in
+                    guard let self, let login, logins[login.id] === login, login.tab == nil, login.token == nil else { return }
+                    self.end(login, .refused)
+                }
+            }
             guard connect else { return }
             say(.opening, login)
             watch(login)
+        }
+        terminal?.finish()
+        return (end, login)
+    }
+
+    /// `claude setup-token`'s screen. Its page comes by its browser, never
+    /// from here, where a long address is drawn in pieces. The token shown,
+    /// it has a moment to leave by itself.
+    private func drew(_ text: String, _ login: Login) {
+        guard login.terminal != nil, login.heard.utf8.count < 1_000_000 else { return }
+        login.heard += text
+        guard login.token == nil, let token = ClaudeYearToken.token(in: login.heard) else { return }
+        login.token = token
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self, weak login] in
+            guard let self, let login, logins[login.id] === login else { return }
+            halt(login)
         }
     }
 
@@ -4685,7 +4746,16 @@ final class Agents: ObservableObject {
         }
         if logins[login.id] === login { logins[login.id] = nil }
         objectWillChange.send()
-        let end: SignInEnd = clean && !login.told ? .signedIn : login.ending ?? .refused
+        var end: SignInEnd = clean && !login.told ? .signedIn : login.ending ?? .refused
+        if let terminal = login.terminal {
+            login.heard += terminal.finish()
+            login.token = ClaudeYearToken.token(in: login.heard)
+            login.heard = ""
+            // The token is the yes: a page that shut itself on it, or Yab
+            // ending a CLI that stayed, takes nothing back. Cancel does.
+            login.unread = clean && !login.told && login.token == nil
+            end = login.ending == .canceled ? .canceled : login.token != nil ? .signedIn : login.ending ?? .refused
+        }
         let done = login.done
         login.done = nil
         login.page = nil
@@ -5316,9 +5386,13 @@ enum Shell {
     /// Starts a CLI that speaks JSON lines (through a shell, as
     /// Agents.throughShell), says these to it, and gives back the first
     /// line it answers that `answer` takes; nil at its end, or after
-    /// `limit` seconds. It goes as soon as it has answered.
+    /// `limit` seconds. Its input then ends and it leaves by itself: Claude
+    /// Code may be renewing its sign-in as it answers, a refresh token works
+    /// once, and one stopped between spending it and saving the next is
+    /// signed out (fixed on its side in 2.1.352). `leave`: how long it has,
+    /// a renewal's 25 seconds and a little over, before it is told to.
     static func talk(_ binary: String, _ args: [String], env: [String: String], in folder: URL, saying lines: [[String: Any]],
-                     limit: Double = 6, permit: ProviderLaunchPermit? = nil, answer: @escaping @Sendable ([String: Any]) -> Bool) async -> [String: Any]? {
+                     limit: Double = 6, leave: Double = 30, permit: ProviderLaunchPermit? = nil, answer: @escaping @Sendable ([String: Any]) -> Bool) async -> [String: Any]? {
         var said = Data()
         for line in lines {
             guard let data = try? JSONSerialization.data(withJSONObject: line) else { return nil }
@@ -5401,6 +5475,18 @@ enum Shell {
                     }
                 }
                 done.resume(returning: found)
+                if input >= 0 { Darwin.close(input); input = -1 }
+                // Read on to its end: a full or closed pipe would stop it too.
+                let gone = ProcessInfo.processInfo.systemUptime + max(0, leave)
+                while process.isRunning, ProcessInfo.processInfo.systemUptime < gone {
+                    var end = pollfd(fd: output, events: Int16(POLLIN), revents: 0)
+                    let ready = poll(&end, 1, 100)
+                    if ready < 0, errno != EINTR { break }
+                    guard ready > 0 else { continue }
+                    let count = bytes.withUnsafeMutableBytes { Darwin.read(output, $0.baseAddress, $0.count) }
+                    // Its output over, it may still have a moment's work.
+                    if count == 0 { usleep(50_000) }
+                }
             }
         }
     }
