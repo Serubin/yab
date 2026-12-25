@@ -1,4 +1,4 @@
-# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it, canary merges it, and a pull request from upstream's own branch takes what the token can't push, with one call to the routine's fire URL per such pull request and head commit. It also maps new upstream versions to upstream commits in canary's scripts/fork/upstream-versions.txt.
+# Hourly sync of upstream yetanotherbrowser/yab main: main mirrors it by fast-forward, and canary takes it only through pull requests from upstream's own branch, which GitHub merges for the bot when they're clean and the sync routine lands otherwise, with one call to the routine's fire URL per such pull request and head commit. New upstream versions in canary's scripts/fork/upstream-versions.txt land first, through a pull request GitHub commits and squashes.
 # Half an hour later, a release of canary's released flavors (WebKit only today) whose newest release predates canary's upstream version (scripts/fork/upstream-version.py) or lacks the fork's changes since their last one.
 
 name: Sync upstream
