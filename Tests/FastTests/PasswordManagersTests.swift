@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import Fast
 
@@ -183,6 +184,45 @@ struct PasswordManagersTests {
             #expect(AgentFiles.shared.signIns[key]?.user == "person@example.com")
             browser.prefs.usesYabPasswords = true
         }
+    }
+
+    // Launch and coming to the front look for managers' apps only: macOS 27
+    // asks the person, or says Yab was blocked, when another browser's folder
+    // is read. The welcome and Settings › Passwords read them.
+    @Test func onlyAPageAboutManagersReadsOtherBrowsers() async throws {
+        let files = FileManager.default
+        let top = files.temporaryDirectory.appendingPathComponent("pm-launch-" + UUID().uuidString)
+        defer { try? files.removeItem(at: top) }
+        try files.createDirectory(at: top.appendingPathComponent("Default/Extensions/\(M.nordPass)"), withIntermediateDirectories: true)
+        let chrome = Chromium.Source(name: "Chrome", folder: "Chrome", service: "", account: "", bundle: "test.chrome", dataRoot: top)
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let connections = M.Connections(browsers: { reads.withLock { $0 += 1 }; return [chrome] })
+        func settle() async throws { while connections.looking { try await Task.sleep(for: .milliseconds(5)) } }
+
+        connections.lookAround()
+        try await settle()
+        #expect(reads.withLock { $0 } == 0)
+        #expect(!connections.here.values.contains("In Chrome"))
+
+        // One asked for while another runs is still taken, browsers and all.
+        connections.lookAround()
+        connections.lookAround(inBrowsers: true)
+        connections.lookAround()
+        try await settle()
+        #expect(reads.withLock { $0 } == 1)
+        let seen = connections.here
+        #expect(seen[M.nordPass] == "In Chrome" || seen[M.nordPass] == M.appFound)
+
+        // The next look for apps keeps what was seen, and reads nothing.
+        connections.lookAround()
+        try await settle()
+        #expect(reads.withLock { $0 } == 1)
+        #expect(connections.here == seen)
+    }
+
+    @Test func aManagersAppComesBeforeItsExtensionElsewhere() {
+        #expect(M.here(apps: [M.onePassword], browsers: [M.onePassword: "Dia", M.bitwarden: "Arc"])
+            == [M.onePassword: M.appFound, M.bitwarden: "In Arc"])
     }
 
     @Test func unlockScriptsTakeThePasswordAsAnArgument() {

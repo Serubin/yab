@@ -19,7 +19,7 @@
 
 static int nativePastes = 0;
 static int inserted = 0, marked = 0, unmarked = 0, mouseEvents = 0, keyEvents = 0;
-static std::function<void()> onInsert, onKey;
+static std::function<void()> onInsert, onKey, onExit;
 static NSEvent* lastKey;
 @interface RenderWidgetHostViewCocoa : NSView
 @end
@@ -35,6 +35,7 @@ static NSEvent* lastKey;
 - (void)rightMouseDown:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseDown); ++mouseEvents; }
 - (void)rightMouseUp:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseUp); ++mouseEvents; }
 - (void)rightMouseDragged:(NSEvent*)event { assert(event.type == NSEventTypeRightMouseDragged); ++mouseEvents; }
+- (void)mouseExited:(NSEvent*)event { assert(event.type == NSEventTypeMouseExited); if (onExit) onExit(); }
 - (void)insertText:(id)text replacementRange:(NSRange)range {
   assert([text isKindOfClass:NSString.class]); ++inserted;
   if (onInsert) onInsert();
@@ -386,6 +387,21 @@ int main(int argc, char**) { @autoreleasepool {
   }
   page.externallyHosted = false; Send(page, @"mouseLeave");
   Check(replies == 1 && !error && page.browser->host->leaves == 1 && !commands, "live CEF mouseLeave delivered");
+  // Chromium's view as it treats an exit (RenderWidgetHostViewCocoa
+  // -mouseEvent:): a point outside it is ignored, and only the first ignored
+  // event becomes a leave. Page moves go through CDP and never reset that.
+  int viewLeaves = 0; bool viewIgnored = false;
+  onExit = [&] {
+    if (!pointerLockDelivering) { if (!viewIgnored) ++viewLeaves; viewIgnored = true; return; }
+    viewIgnored = false; ++viewLeaves;
+  };
+  page.externallyHosted = true;
+  for (int i = 1; i <= 3; ++i) {
+    Send(page, @"mouseMove");
+    Send(page, @"mouseLeave", false, @{@"x": @-5});
+    Check(replies == 1 && !error && viewLeaves == i && !commands, "every hosted mouseLeave reaches the page, not only the first");
+  }
+  onExit = nullptr; page.externallyHosted = false;
   onInsert = [] { tabs.erase("page"); };
   Send(tabs.at("page"), @"text");
   Check(replies == 1 && [error isEqual:@"Page input target is no longer live"] && !health && tabs.empty(),

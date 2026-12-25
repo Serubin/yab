@@ -980,6 +980,13 @@ final class Brim {
     /// Whether the page shows its pointing hand under the bench's pointer:
     /// the real cursor is wherever the Mac's pointer is.
     static var benchHand = false
+    /// The page shows the pointing hand under the pointer: WebKit's is the
+    /// system's own, Chromium's comes from its helper as a picture.
+    private static var hand: Bool {
+        guard benchPointer == nil else { return benchHand }
+        let shown = NSCursor.current
+        return shown == NSCursor.pointingHand || ChromiumCursors.isHand(shown)
+    }
     /// The window taken as the one in front, as a hand at its edge has it,
     /// on a Mac where something else keeps taking the focus from a probe.
     static var benchFront = false
@@ -1378,9 +1385,9 @@ final class Brim {
                 let edge = TopReach.at(top, width: frame.width)
                 let corner = TopReach.corner(top, clear: !browser.barShown && !browser.shelfShown)
                 let now = CACurrentMediaTime()
-                // WebKit sets the pointing hand over a link or a button.
+                // The page sets the pointing hand over a link or a button.
                 let hand = (edge || corner)
-                    && (Brim.benchPointer == nil ? NSCursor.current == NSCursor.pointingHand : Brim.benchHand)
+                    && Brim.hand
                 let rest = TopReach.rest(edge: edge, corner: corner, hand: hand, quiet: now < topQuiet || corner && now < cornerQuiet)
                 if held || rest == nil {
                     stripResting = nil
@@ -1452,10 +1459,10 @@ final class Brim {
                 } else if EdgeReach.wall(here, last: last, height: frame.height) {
                     past = true
                 }
-                // WebKit sets the pointing hand over a link or a button:
+                // The page sets the pointing hand over a link or a button:
                 // those keep their own hover just inside the edge.
                 let clear = over && here.x > EdgeReach.hoverReach
-                    && !(Brim.benchPointer == nil ? NSCursor.current == NSCursor.pointingHand : Brim.benchHand)
+                    && !Brim.hand
                 // Laid as a card, the page starts a backdrop's inset in.
                 let margin = browser.prefs.backdrop != .none && !full ? Backdrop.inset : 0
                 var edge = !away && EdgeReach.at(here, past: past, height: frame.height,
@@ -1587,7 +1594,8 @@ final class Brim {
         if #available(macOS 15.4, *), ExtensionPopup.shared.isShown { return "extension" }
         if ChromiumPopupHost.shared.isShown { return "extension" }
         let hanging = window?.childWindows?.first { child in
-            child.isVisible && (child is Tray || child is HoardStack || String(describing: type(of: child)).contains("Popover"))
+            if let stack = child as? HoardStack { return stack.holdsColumn }
+            return child.isVisible && (child is Tray || String(describing: type(of: child)).contains("Popover"))
         }
         return hanging.map { String(describing: type(of: $0)) }
     }

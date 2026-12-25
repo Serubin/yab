@@ -351,7 +351,21 @@ extension Browser {
         guard let question = tab.asks.first else { return }
         settle(question, question.kind == .alert ? .yes(nil) : .no)
         Asks.waiting.removeValue(forKey: question.id)?(false)
-        Self.atOnce { _ = tab.asks.removeFirst() }
+        Self.atOnce {
+            _ = tab.asks.removeFirst()
+            nextAsk(tab)
+        }
+    }
+
+    /// The question now first on the tab, where the tab is: up over a page
+    /// on screen, waiting on the tab behind. Going to a tab and leaving it
+    /// (asksFollow) move only the one in front, so one queued behind another
+    /// while the tab was behind still waited on it after its turn came, with
+    /// the tab in front: nothing on the page, and the page held for an answer.
+    private func nextAsk(_ tab: Tab) {
+        guard let next = tab.asks.first else { return }
+        let parked = !onScreen(tab.id) && !outside.contains { $0 === tab }
+        if next.parked != parked { tab.asks[0].parked = parked }
     }
 
     /// A native callback ended. Remove only its own card, including a parked
@@ -359,7 +373,10 @@ extension Browser {
     func withdrawAsk(_ id: UUID, on tab: Tab) {
         guard let index = tab.asks.firstIndex(where: { $0.id == id }) else { return }
         let question = tab.asks[index]
-        Self.atOnce { tab.asks.remove(at: index) }
+        Self.atOnce {
+            tab.asks.remove(at: index)
+            if index == 0 { nextAsk(tab) }
+        }
         _ = settle(question, .no)
         Asks.waiting.removeValue(forKey: id)?(false)
     }

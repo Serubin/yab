@@ -36,6 +36,11 @@ final class GeminiLogin {
     private var quitting: NSObjectProtocol?
     private var codeSent = false
     private var readingCode = false
+    /// The CLI's own prompt is on its screen now.
+    var showsPrompt: Bool { Self.showsPrompt(GeminiIdentity.plain(text)) }
+
+    /// The CLI's prompt came after Google's code went in, and no rejection.
+    private(set) var promptAfterCode = false
     var changed: (() -> Void)?
     private(set) var codeError: String?
     var submittedCode: Bool { codeSent }
@@ -45,7 +50,9 @@ final class GeminiLogin {
     nonisolated static let browserScript = GeminiSupport.launcherScript
 
     nonisolated static func hinted(_ url: URL, email: String?) -> URL {
-        guard let email, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        // Only Google's own page takes a hint; the CLI's is its own.
+        guard let email, url.host?.lowercased() == "accounts.google.com",
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         // Keep the CLI's encoded state, scope and redirect_uri intact.
         // Rebuilding queryItems loses the distinction between %2B and +.
         var query = (parts.percentEncodedQuery ?? "").split(separator: "&").map(String.init)
@@ -102,6 +109,8 @@ final class GeminiLogin {
                     // when initialize fails, never after an OAuth/logout error.
                     self.acp = nil
                     client.stop()
+                    // Its screen gets the whole wait to show Google's page.
+                    self.openingDeadline = Date().addingTimeInterval(15)
                     if let page = self.page { try? FileManager.default.removeItem(at: page) }
                     do { try self.startLegacy(binary: binary, env: env, cwd: prepared.cwd, permit: permit) }
                     catch { self.ended = true; self.startupError = error.localizedDescription }
@@ -137,8 +146,9 @@ final class GeminiLogin {
                 }
             }
         }
-        process.terminationHandler = { [weak self] _ in Task { @MainActor in
+        process.terminationHandler = { [weak self] ended in Task { @MainActor in
             guard let self, self.process === current else { return }
+            GeminiSignInLog.shared.append("Legacy sign-in ended (\(ended.terminationStatus))")
             self.ended = true
             if self.codeSent, self.identity == nil { self.codeError = Self.rejectedCode }
             self.changed?()
@@ -153,6 +163,13 @@ final class GeminiLogin {
         let plain = GeminiIdentity.plain(text)
         // The text was emptied when the code went in: what follows is the CLI's answer.
         if codeSent, codeError == nil, Self.rejectsCode(plain) { codeError = Self.rejectedCode }
+        // Its own screen once Google's code went in and was taken: the proof
+        // this sign-in finished, where 1.6 prints no account header. Never
+        // logged as it stands: the CLI echoes the code there.
+        if codeSent, !promptAfterCode, codeError == nil, Self.showsPrompt(plain) {
+            promptAfterCode = true
+            GeminiSignInLog.shared.append("Legacy sign-in: the CLI's prompt came after the code")
+        }
         defer { changed?() }
         // This is Yab's generated no-tools workspace, prepared above. Never
         // accept trust for a user's project or a directory printed by a page.
@@ -164,6 +181,7 @@ final class GeminiLogin {
         // method before it invokes the browser, even in an empty profile.
         if signingIn, !choseGoogle, Self.googleSelected(plain) {
             choseGoogle = true
+            GeminiSignInLog.shared.append("Legacy sign-in: chose Google")
             send("\r")
         }
         if let who = GeminiIdentity.read(text) {
@@ -182,9 +200,17 @@ final class GeminiLogin {
 
     private func send(_ words: String) { try? input.fileHandleForWriting.write(contentsOf: Data(words.utf8)) }
 
+    /// The CLI's own prompt: its agent and `/agents` from 1.6, "? for
+    /// shortcuts" before.
+    nonisolated static func showsPrompt(_ text: String) -> Bool {
+        text.contains("? for shortcuts") || text.range(of: #"(?m)\s/agents\s*$"#, options: .regularExpression) != nil
+    }
+
     nonisolated static func googleSelected(_ text: String) -> Bool {
         text.contains("Select login method:")
-            && text.range(of: #"(?m)^\s*[>❯›▸●]\s*(?:1\.\s+)?Google OAuth\s*$"#, options: .regularExpression) != nil
+            // "Google OAuth" before 1.6, "Continue with Google" from it.
+            && text.range(of: #"(?m)^\s*[>❯›▸●]\s*(?:1\.\s+)?(?:Google OAuth|Continue with Google)\s*$"#,
+                          options: .regularExpression) != nil
     }
 
     /// Only a URL captured from the CLI's browser launcher opens a tab.
@@ -224,6 +250,18 @@ final class GeminiLogin {
         guard url.scheme == "https", url.user == nil, url.password == nil, let host = url.host?.lowercased() else { return false }
         return host == "accounts.google.com" || host == "antigravity.google" || host.hasSuffix(".antigravity.google")
     }
+
+    /// Antigravity 1.6's own sign-in page, which it serves on this Mac and
+    /// which goes on to Google: its launcher is handed that, not Google's
+    /// address, and it was turned away, the sign-in waiting out its limit
+    /// for a page that had come. Only this Mac's loopback, the CLI's own
+    /// port and its onboarding path; nothing else of this Mac's.
+    nonisolated static func onboarding(_ url: URL) -> Bool {
+        guard url.scheme == "http", url.user == nil, url.password == nil, url.port != nil,
+              let host = url.host?.lowercased(), host == "127.0.0.1" || host == "localhost" || host == "::1" else { return false }
+        return url.path == "/onboarding"
+    }
+
 
     /// The last OAuth link on the CLI's screen: its OSC 8 hyperlink
     /// ("Click here to authenticate") carries the whole address, where the

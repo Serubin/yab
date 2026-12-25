@@ -101,6 +101,12 @@ static void FinishSnapshot(std::shared_ptr<PageSnapshot> capture,
 #if YABCORE_DISCARD
     if (!owner.capturing && owner.frozen && !owner.visible && owner.browser)
       owner.browser->GetHost()->SetPageFrozen(true);
+    // A discard held with the hide goes on; the tab shown again refuses it.
+    if (!owner.capturing && owner.discardAfterCapture) {
+      NSString* held = owner.discardAfterCapture;
+      owner.discardAfterCapture = nil;
+      DiscardTab(owner, held);
+    }
 #endif
   }
   Reply(capture->request, result, error);

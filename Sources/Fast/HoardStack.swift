@@ -259,6 +259,12 @@ final class HoardStack: NSPanel {
         return Dust.shared.play(rows: [DustRow(rect: rect, start: 0, fold: 0)], host: host, over: host, renaming: true)
     }
 
+    /// Whether a column out over the page stays for the cards: opened by a
+    /// click, or a file's menu up. Cards a hover brought up go with the
+    /// column (`waitForColumn`), so they must not keep it out themselves:
+    /// each waited for the other, a second long.
+    var holdsColumn: Bool { isVisible && !leaving && (held || ActionMenu.isOpen(in: self)) }
+
     /// Up alone by itself no longer: the pointer has it, or it goes.
     func release() {
         held = false

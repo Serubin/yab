@@ -184,6 +184,17 @@ struct ChromiumCookieBook {
         return made
     }
 
+    /// Whether Chromium holds for this scope just what the book last saw there.
+    mutating func chromiumUnchanged(_ scope: ChromiumCookieScope, _ chromium: [String: ChromiumDRMCookie]) -> Bool {
+        let held = slice(scope).chromium
+        guard held.count == chromium.count else { return false }
+        for (key, cookie) in chromium {
+            guard let was = ChromiumSwitchCookieLedger.whole(held[key]),
+                  ChromiumSwitchCookieLedger.whole(fingerprint(cookie)) == was else { return false }
+        }
+        return true
+    }
+
     /// What both jars hold now, in place of what the book held for this
     /// scope. True when that changed anything, so the ledger is saved only then.
     @discardableResult

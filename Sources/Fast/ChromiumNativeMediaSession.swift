@@ -59,6 +59,11 @@ struct ChromiumNativeMediaSession: Equatable {
         outputMuted = p["outputMuted"] == .bool(true)
     }
 
+    /// The page can be played or paused from outside it. Chromium offers
+    /// neither for a sound of a few seconds, a chat's ping: there is nothing
+    /// for a media key to do with it.
+    var controllable: Bool { !actions.isDisjoint(with: ["play", "pause"]) }
+
     var remoteCommands: Set<String> {
         var result = actions.intersection(["play", "pause", "next", "previous"])
         if actions.contains(playback == "playing" ? "pause" : "play") { result.insert("toggle") }
@@ -151,12 +156,20 @@ extension ChromiumPage {
     /// does not support it. Refusal must not fall through to DOM playback.
     func routeNativeMediaAction(_ action: String, value: Double? = nil) -> Bool {
         guard let session = media.nativeSession else { return media.nativeSessionKnown }
-        guard let params = session.parameters(action: action, seconds: value), let remote = remoteID else { return true }
+        guard let params = session.parameters(action: action, seconds: value), let remote = remoteID else {
+            ChromiumNowPlaying.trace("\(action) not sent: the session takes \(session.actions.sorted())")
+            return true
+        }
         Task { @MainActor [weak self] in
-            guard let self, self.remoteID == remote, self.media.nativeSession?.token == session.token else { return }
+            guard let self, self.remoteID == remote, self.media.nativeSession?.token == session.token else {
+                return ChromiumNowPlaying.trace("\(action) not sent: the page has another session")
+            }
             // The helper rechecks the exact native document and supported
             // action at dispatch. A stale refusal is not a page-load failure.
-            _ = try? await self.navigationRequest("media.session.action", params)
+            do {
+                _ = try await self.navigationRequest("media.session.action", params)
+                ChromiumNowPlaying.trace("\(action) sent to the page's session")
+            } catch { ChromiumNowPlaying.trace("\(action) refused by the helper: \(error)") }
         }
         return true
     }

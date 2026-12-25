@@ -12,6 +12,23 @@ enum ChromiumNativeHosts {
     static let onePasswordIDs: Set<String> = ["aeblfdkhhhdcdjpifhhbdiojplfjncoa", "khgocmkkpikpnmmkgmdnfckapcdkgfaf"]
     static let onePasswordHelper = URL(fileURLWithPath: "/Applications/1Password.app/Contents/Library/LoginItems/1Password Browser Helper.app/Contents/MacOS/1Password-BrowserSupport")
 
+    /// Chrome lets an extension reach a host only with this permission, in
+    /// its manifest or asked for later. Any other has no host to find, and no
+    /// other browser's folder is read for it: macOS 27 asks the person, or
+    /// says Yab was blocked, at such a read.
+    static func reachesHosts(_ manifest: [String: Any]) -> Bool {
+        ["permissions", "optional_permissions"].contains { (manifest[$0] as? [Any] ?? []).contains { $0 as? String == "nativeMessaging" } }
+    }
+
+    /// Those of `folders`, id to where Chrome loaded it from, that may reach
+    /// a host. One whose manifest can't be read counts: it isn't known not to.
+    static func reachingHosts(_ folders: [String: String?]) -> Set<String> {
+        Set(folders.filter { _, path in
+            guard let path, let manifest = try? ChromiumExtensionPackages.manifest(in: URL(fileURLWithPath: path)) else { return true }
+            return reachesHosts(manifest)
+        }.keys)
+    }
+
     /// Repair only our previously adopted Apple and 1Password entries before
     /// CEF starts its persisted workers: their wrappers name this app's path,
     /// and 1Password's of 0.46.24 and older still launches straight from
@@ -108,11 +125,16 @@ extension ChromiumExtensions {
     /// After the installed list changes, at most once per set.
     func adoptNativeHosts() {
         ChromiumExtensions.hearOnePassword()
-        let installed = Set(items.filter(\.enabled).map(\.id))
-        guard !installed.isEmpty, installed != hostsAdoptedFor else { return }
-        hostsAdoptedFor = installed
+        let on = items.filter(\.enabled)
+        // With its version: an update may begin to ask for hosts.
+        let set = Set(on.map { $0.id + "@" + $0.version })
+        guard !set.isEmpty, set != hostsAdoptedFor else { return }
+        hostsAdoptedFor = set
+        let folders = Dictionary(on.map { ($0.id, $0.path) }, uniquingKeysWith: { first, _ in first })
         let root = Store.file("Chromium")
         Task.detached(priority: .utility) {
+            let installed = ChromiumNativeHosts.reachingHosts(folders)
+            guard !installed.isEmpty else { return }
             ChromiumNativeHosts.adopt(installed: installed, dataRoot: root, folders: ChromiumNativeHosts.folders())
         }
     }

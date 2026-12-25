@@ -80,6 +80,27 @@ struct ChromiumStoreButtonTests {
         #expect(try await web.evaluateJavaScript("getComputedStyle(document.querySelector('[role=dialog]')).display") as? String == "none")
     }
 
+    /// The card as Google's header builds it (seen 2026-12-23): a bare
+    /// absolute box holding a frame named after its /widget/callout address.
+    @Test func theChromeCalloutNeverCoversTheInstallButton() async throws {
+        let web = try await fixture("<header id='bar'><h1>Extension</h1><button disabled>Add to Chrome</button></header>")
+        _ = try await web.evaluateJavaScript("""
+        const card=document.createElement('div');
+        card.id='card';
+        card.style.cssText='position:absolute;top:0;left:0;width:420px;height:280px;z-index:991';
+        const frame=document.createElement('iframe');
+        frame.name='callout';
+        frame.style.cssText='width:100%;height:100%';
+        card.append(frame);document.getElementById('bar').append(card);true;
+        """)
+        #expect(try await web.evaluateJavaScript("""
+        (()=>{const b=document.querySelector('button[data-yab=add]'),r=b.getBoundingClientRect();
+        return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})()
+        """) as? Bool == true)
+        #expect(try await web.evaluateJavaScript("getComputedStyle(document.getElementById('card')).display") as? String == "none")
+        #expect(try await web.evaluateJavaScript("getComputedStyle(document.getElementById('bar')).display !== 'none'") as? Bool == true)
+    }
+
     @Test func syntheticClicksCannotAskToInstallAndReinjectionIsIdempotent() async throws {
         let web = try await fixture("<header><button disabled>Add to Chrome</button></header>")
         _ = try await web.evaluateJavaScript(ChromiumStoreBridge.script)

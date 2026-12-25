@@ -112,7 +112,7 @@ enum AgentHistory {
             var sql: String
             var args: [String] = []
             if let words, !words.trimmingCharacters(in: .whitespaces).isEmpty {
-                let match = Diary.terms(words).map { "\"\($0.replacingOccurrences(of: "\"", with: ""))\"*" }.joined(separator: " ")
+                let match = Diary.terms(words).map(Diary.match).joined(separator: " AND ")
                 guard !match.isEmpty else { return }
                 sql = """
                 SELECT p.title, p.url, p.last FROM words w JOIN pages p ON p.key = w.key

@@ -310,6 +310,27 @@ struct ChromiumSwitchCookiesTests {
         #expect(book.ledger == fresh.ledger)
     }
 
+    @Test func quitSeesWhetherChromiumHasAnythingToCarry() {
+        var book = ChromiumCookieBook()
+        let scope = book.scope(host: "switch.test", seen: [])
+        // A host with no cookies, and none known, has nothing to carry.
+        let empty = book.chromiumUnchanged(scope, [:])
+        #expect(empty)
+        let held = cookie("sid", domain: "switch.test"), other = cookie("new", domain: "switch.test")
+        let unseen = book.chromiumUnchanged(scope, [held.key: held])
+        #expect(!unseen)
+        // One WebKit alone holds (Chromium refused it) is not Chromium's to carry.
+        book.record(scope, webKit: [held.key: held, other.key: other], chromium: [held.key: held])
+        let same = book.chromiumUnchanged(scope, [held.key: held])
+        #expect(same)
+        let edited = cookie("sid", "two", domain: "switch.test")
+        let changed = book.chromiumUnchanged(scope, [held.key: edited])
+        let signedOut = book.chromiumUnchanged(scope, [:])
+        let added = book.chromiumUnchanged(scope, [held.key: held, other.key: other])
+        let swapped = book.chromiumUnchanged(scope, [other.key: other])
+        #expect(!changed && !signedOut && !added && !swapped)
+    }
+
     @Test func aSessionCookieEndingIsAChange() {
         var book = ChromiumCookieBook()
         let scope = book.scope(host: "switch.test", seen: [])

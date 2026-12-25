@@ -7206,11 +7206,15 @@ final class Browser: NSObject, ObservableObject, Relaying {
             let login = Login(host: host, user: user, password: password, used: nil,
                               clear: clear, space: loginSpace(tab))
             let check = UUID()
-            let address = tab.address
+            // The page may move on while the saved logins are read, as a
+            // sign-in that lands and is sent on at once does: the question
+            // still stands on the same site. A new submission has its own
+            // check, and another site drops it.
+            let site = tab.address?.host().map { Vault.registrable($0) }
             tab.passwordOfferCheck = check
             let current: @MainActor @Sendable () -> Bool = { [weak self, weak tab] in
                 guard let self, let tab, self.tab(id: tab.id) === tab,
-                      tab.passwordOfferCheck == check, tab.address == address, !tab.shy,
+                      tab.passwordOfferCheck == check, tab.address?.host().map({ Vault.registrable($0) }) == site, !tab.shy,
                       !Vault.isNever(host),
                       frame != nil || (tab.address?.host()).map({ Vault.registrable($0) == Vault.registrable(host) }) == true,
                       self.prefs.passwordSource.saver == (apple ? PasswordManagers.apple : nil), self.prefs.savesPasswords,
@@ -7228,7 +7232,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
                 let decision = await PasswordSaveDecision.check(login, known: known,
                                                                apple: apple ? appleVault : nil)
                 guard let self, let tab, self.tab(id: tab.id) === tab,
-                      tab.passwordOfferCheck == check, tab.address == address, !tab.shy,
+                      tab.passwordOfferCheck == check, tab.address?.host().map({ Vault.registrable($0) }) == site, !tab.shy,
                       !Vault.isNever(host),
                       // FormRelay derived host from the submitting document's
                       // engine origin. An embedded sign-in owns its password;

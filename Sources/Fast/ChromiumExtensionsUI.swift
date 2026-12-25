@@ -92,6 +92,7 @@ extension ChromiumExtensions {
         let folders = ChromiumNativeHosts.folders()
         let id = candidate.id
         await Task.detached(priority: .userInitiated) {
+            guard !ChromiumNativeHosts.reachingHosts([id: folder.path]).isEmpty else { return }
             ChromiumNativeHosts.adopt(installed: [id], dataRoot: root, folders: folders)
         }.value
         if candidate.fromStore { try await put(folder, id: candidate.id) } else { try await load(folder: folder) }
@@ -163,6 +164,7 @@ extension ChromiumExtensions {
                 let id = item.id, root = Store.file("Chromium")
                 let folders = ChromiumNativeHosts.folders()
                 await Task.detached(priority: .userInitiated) {
+                    guard !ChromiumNativeHosts.reachingHosts([id: folder.path]).isEmpty else { return }
                     ChromiumNativeHosts.adopt(installed: [id], dataRoot: root, folders: folders)
                 }.value
                 try await self.put(folder, id: item.id)
