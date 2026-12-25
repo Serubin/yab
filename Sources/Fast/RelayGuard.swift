@@ -13,7 +13,9 @@ import WebKit
 //
 // - Acting for the site you're on, a share of the screen, a card or a
 //   password to keep, the site's badge: the main frame, or a frame of the
-//   same site as the page on top, and nothing else.
+//   same site as the page on top, and nothing else. A share of the screen
+//   also from another site's frame the page lets capture it, as Chrome
+//   lets it (shareFrame): a call embedded in the page, Daily's on cal.com.
 // - Serving one place: that origin only. The Web Store's button, Meet's
 //   switches, this Mac's own servers for Developer Mode, yab:// pages.
 // - What only a person may start, a share of the screen: a click or a key
@@ -94,6 +96,29 @@ enum RelayGuard {
         main || sameSite(scheme: scheme, host: host, as: top)
     }
 
+    /// A frame that may ask for the screen: the page's own, or another
+    /// site's that the page lets capture it, <iframe allow="display-capture">,
+    /// as Chrome lets it. `capture` is the engine's word on that, which the
+    /// share bridge reads in Yab's world and writes over anything the page
+    /// said (share-bridge.js); WebKit has no way to say, so there it is
+    /// false. A frame with no host, an opaque or a data: one, or one on a
+    /// page that has no web address yet still speaks for no one.
+    static func shareFrame(_ frame: PageFrame, of tab: Tab, capture: Bool) -> Bool {
+        shareFrame(main: frame.isMain, scheme: frame.origin.scheme, host: frame.origin.host, top: top(of: tab), capture: capture)
+    }
+
+    nonisolated static func shareFrame(main: Bool, scheme: String, host: String, top: URL?, capture: Bool) -> Bool {
+        if ownFrame(main: main, scheme: scheme, host: host, top: top) { return true }
+        guard capture, let top, let topScheme = top.scheme, let topHost = top.host() else { return false }
+        return web(scheme: scheme, host: host) && web(scheme: topScheme, host: topHost)
+    }
+
+    /// An http or https origin with a host.
+    nonisolated private static func web(scheme: String, host: String) -> Bool {
+        let scheme = scheme.lowercased()
+        return (scheme == "https" || scheme == "http") && !bare(host).isEmpty
+    }
+
     /// The same scheme and the same registrable domain: accounts.google.com
     /// on mail.google.com, not an ad's frame, and not a.github.io on
     /// b.github.io. An opaque frame, a sandbox's or a data: one, has no host
@@ -153,10 +178,10 @@ enum RelayGuard {
     // MARK: - sharing a screen
 
     /// A page's ask for the screen (Share.swift): from the page's own
-    /// frames, and only just after a click or a key of yours in its tab, or
-    /// Yab's Share pressed for it. Nil is no.
-    static func share(_ frame: PageFrame, on tab: Tab) -> Hand? {
-        guard ownFrame(frame, of: tab) else { return nil }
+    /// frames or one it lets capture it, and only just after a click or a
+    /// key of yours in its tab, or Yab's Share pressed for it. Nil is no.
+    static func share(_ frame: PageFrame, on tab: Tab, capture: Bool = false) -> Hand? {
+        guard shareFrame(frame, of: tab, capture: capture) else { return nil }
         return take(tab.builtPage)
     }
 

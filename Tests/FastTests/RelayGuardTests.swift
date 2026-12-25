@@ -30,6 +30,36 @@ struct RelayGuardTests {
         }
     }
 
+    // Daily's call in a Cal Video page: another site's frame, which the
+    // page lets capture the screen with <iframe allow="display-capture">.
+    static let calVideo = URL(string: "https://app.cal.com/video/abc")!
+
+    @Test func anotherSitesFrameMayAskForTheScreenWhenThePageLetsIt() {
+        #expect(RelayGuard.shareFrame(main: false, scheme: "https", host: "cal.daily.co", top: Self.calVideo, capture: true))
+        #expect(RelayGuard.shareFrame(main: false, scheme: "http", host: "127.0.0.1", top: URL(string: "http://localhost:8732/")!, capture: true))
+        // Without the page's word, as Chrome refuses it too.
+        #expect(!RelayGuard.shareFrame(main: false, scheme: "https", host: "cal.daily.co", top: Self.calVideo, capture: false))
+    }
+
+    @Test func theScreensRuleKeepsThePagesOwnFrames() {
+        for capture in [false, true] {
+            #expect(RelayGuard.shareFrame(main: true, scheme: "", host: "", top: nil, capture: capture))
+            #expect(RelayGuard.shareFrame(main: false, scheme: "https", host: "accounts.google.com", top: Self.mail, capture: capture))
+        }
+        for host in ["doubleclick.net", "google.com.evil.io"] {
+            #expect(!RelayGuard.shareFrame(main: false, scheme: "https", host: host, top: Self.mail, capture: false), "\(host)")
+        }
+    }
+
+    @Test func thePagesWordSpeaksForNoFrameWithoutAWebAddress() {
+        for (scheme, host) in [("", ""), ("data", ""), ("https", ""), ("file", ""), ("yab", "settings"), ("chrome-extension", "abcdefgh")] {
+            #expect(!RelayGuard.shareFrame(main: false, scheme: scheme, host: host, top: Self.calVideo, capture: true), "\(scheme)://\(host)")
+        }
+        for top in [nil, URL(string: "about:blank"), URL(fileURLWithPath: "/tmp/page.html"), URL(string: "yab://settings")] {
+            #expect(!RelayGuard.shareFrame(main: false, scheme: "https", host: "cal.daily.co", top: top, capture: true), "\(String(describing: top))")
+        }
+    }
+
     @Test func anOpaqueFrameIsNoOnes() {
         // A sandbox without allow-same-origin, a data: frame: no host at all.
         #expect(!RelayGuard.ownFrame(main: false, scheme: "", host: "", top: Self.mail))
