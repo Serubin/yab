@@ -336,8 +336,8 @@ final class ChromiumPage: YabTextCheckingView, PageHandle, PageAudioControl {
             OpenTrace.mark("chromium.endpoint")
             let core = try await ChromiumProcess.shared.connection()
             try await ChromiumPrivateProfiles.open(profile, privateMode: privateMode, core: core)
+            await ChromiumPermissions.opened(profile, privateMode: privateMode, core: core)
             if !privateMode {
-                await ChromiumPermissions.opened(profile, core: core)
                 // A clearing that failed is paid before any page of the profile.
                 await ChromiumClearingDebt.settle(profile, core: core)
             }

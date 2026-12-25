@@ -179,4 +179,85 @@ struct CaptureAskTests {
             #expect(tab.asks.isEmpty)
         }
     }
+
+    @Test func privateTabCaptureUsesVisitGrantWithoutReadingOrWritingStore() {
+        fixture { browser, _, origin in
+            let factory = PageEngineFactory(kinds: [.chromium]) { tab, _ in ChromiumPage(tab: tab) }
+            let tab = Tab(shy: true, bench: true, engine: .chromium, factory: factory)
+            tab.restore(url: URL(string: "https://\(origin.host)/record")!, title: "Record")
+            browser.outside.append(tab)
+            defer {
+                browser.dropAsks(tab)
+                tab.close()
+                ChromiumPrivateProfiles.release(tab)
+            }
+            guard let page = tab.page as? ChromiumPage else { Issue.record("Chromium page missing"); return }
+            let site = Browser.origin(scheme: origin.scheme, host: origin.host, port: origin.port)
+
+            // A regular-browsing grant in Store.settings must not auto-grant a private tab.
+            Store.settings.set(true, forKey: Browser.captureKey(site, .camera))
+            Store.settings.set(true, forKey: Browser.captureKey(site, .microphone))
+            var replies: [PagePermission] = []
+            browser.askCapture(page, origin, .cameraAndMicrophone) { replies.append($0) }
+            #expect(tab.asks.count == 1)
+            #expect(replies.isEmpty)
+
+            // Allowing in a private tab must not persist to Store.settings, and must
+            // expose an ephemeral visit grant for the private Chromium profile.
+            Store.settings.removeObject(forKey: Browser.captureKey(site, .camera))
+            Store.settings.removeObject(forKey: Browser.captureKey(site, .microphone))
+            browser.answer(tab, .yes(nil))
+            #expect(replies == [.grant])
+            #expect(tab.asks.isEmpty)
+            for type: PageCapture in [.camera, .microphone, .cameraAndMicrophone] {
+                #expect(Store.settings.object(forKey: Browser.captureKey(site, type)) == nil)
+            }
+            #expect(Browser.allowedThisVisit(tab, site, .cameraAndMicrophone) == true)
+            let grants = Browser.visitGrants(profile: page.profile)
+            #expect(grants.count == 1 && grants[0].site == site && grants[0].types == [.cameraAndMicrophone])
+            let goal = ChromiumPermissions.goal(page.profile, privateMode: true)
+            #expect(goal == [
+                "https://\(origin.host)|camera": "allow",
+                "https://\(origin.host)|microphone": "allow",
+            ])
+
+            // Repeat requests on the same visit grant without showing another card.
+            browser.askCapture(page, origin, .camera) { replies.append($0) }
+            #expect(tab.asks.isEmpty)
+            #expect(replies == [.grant, .grant])
+
+            // Leaving the site clears the private visit grant.
+            tab.restore(url: URL(string: "https://other-\(origin.host)/")!, title: "Other")
+            Browser.visitMoved(tab)
+            #expect(Browser.allowedThisVisit(tab, site, .camera) == nil)
+            #expect(Browser.visitGrants(profile: page.profile).isEmpty)
+        }
+    }
+
+    @Test func privateTabForgetCaptureLeavesPersistentStoreUntouched() {
+        fixture { browser, _, origin in
+            let factory = PageEngineFactory(kinds: [.chromium]) { tab, _ in ChromiumPage(tab: tab) }
+            let tab = Tab(shy: true, bench: true, engine: .chromium, factory: factory)
+            tab.restore(url: URL(string: "https://\(origin.host)/record")!, title: "Record")
+            browser.outside.append(tab)
+            defer {
+                browser.dropAsks(tab)
+                tab.close()
+                ChromiumPrivateProfiles.release(tab)
+            }
+            guard let page = tab.page as? ChromiumPage else { Issue.record("Chromium page missing"); return }
+            let site = Browser.origin(scheme: origin.scheme, host: origin.host, port: origin.port)
+
+            Store.settings.set(true, forKey: Browser.captureKey(site, .camera))
+            browser.askCapture(page, origin, .camera) { _ in }
+            browser.answer(tab, .yes(nil))
+            #expect(Browser.allowedThisVisit(tab, site, .camera) == true)
+            #expect(!Browser.visitGrants(profile: page.profile).isEmpty)
+
+            tab.forgetCapture()
+            #expect(Browser.allowedThisVisit(tab, site, .camera) == nil)
+            #expect(Browser.visitGrants(profile: page.profile).isEmpty)
+            #expect(Store.settings.object(forKey: Browser.captureKey(site, .camera)) as? Bool == true)
+        }
+    }
 }

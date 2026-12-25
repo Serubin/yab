@@ -497,6 +497,7 @@ extension Browser {
         let nativeLifetime = (webView as? ChromiumPage)?.questionRequests.presentingPermission
         guard nativeLifetime?.isActive != false else { decisionHandler(.deny); return }
         let owner = (webView as? any PageHandle).flatMap({ self.tab(owning: $0) })
+        let privateTab = owner?.shy == true || (webView as? ChromiumPage)?.privateMode == true
         let host = origin.host.isEmpty ? (owner?.address?.host() ?? "This page") : origin.host
         let site = origin.host.isEmpty
             ? Self.origin(of: owner?.address)
@@ -506,8 +507,14 @@ extension Browser {
         // Remembered for the site when the box was ticked, or allowed on
         // this visit: a call asks again for its microphone alone, its camera
         // alone, at every join and device change, and each was a new card.
-        if let remembered = Self.remembered(key, host: host, type) ?? Self.covered(site ?? host, host: host, type)
-            ?? owner.flatMap({ Self.allowedThisVisit($0, site ?? host, type) }) {
+        // A private tab neither reads nor writes remembered site grants.
+        let remembered: Bool? = if privateTab {
+            owner.flatMap { Self.allowedThisVisit($0, site ?? host, type) }
+        } else {
+            Self.remembered(key, host: host, type) ?? Self.covered(site ?? host, host: host, type)
+                ?? owner.flatMap({ Self.allowedThisVisit($0, site ?? host, type) })
+        }
+        if let remembered {
             guard remembered else {
                 decisionHandler(.deny)
                 return
@@ -604,11 +611,17 @@ extension Browser {
                 Asks.captures[question.id] = nil
                 guard !group.requests.isEmpty else { return }
                 if granted {
-                    // Persist each device, so both engines and new tabs read
-                    // the same site answer, including separately asked devices.
                     let kept = group.type
-                    for device in media where kept == .cameraAndMicrophone || (device == .video ? kept == .camera : kept == .microphone) {
-                        Store.settings.set(true, forKey: Self.captureKey(site ?? host, device == .video ? .camera : .microphone))
+                    if privateTab {
+                        // A private tab keeps capture grants only for this visit
+                        // in memory, never in Store.settings.
+                        Self.allowThisVisit(tab, site ?? host, kept)
+                    } else {
+                        // Persist each device, so both engines and new tabs read
+                        // the same site answer, including separately asked devices.
+                        for device in media where kept == .cameraAndMicrophone || (device == .video ? kept == .camera : kept == .microphone) {
+                            Store.settings.set(true, forKey: Self.captureKey(site ?? host, device == .video ? .camera : .microphone))
+                        }
                     }
                     group.finish(.grant)
                     self.allowed(question.id, on: tab)
@@ -695,52 +708,59 @@ extension Browser {
         }
     }
 
-    /// An Allow with the box unticked holds for the tab while it stays on
-    /// the site, as a Chromium browser's "Allow this time": closing the tab or leaving
-    /// the site asks again.
-    private struct Visit { weak var tab: Tab?; var site: String; var types: Set<PageCapture> }
-    private static var visits: [Tab.ID: Visit] = [:]
+    /// An Allow with the box unticked, or any Allow in a private tab, holds for
+    /// the tab while it stays on the page's origin, as a Chromium browser's
+    /// "Allow this time": closing the tab or leaving the site asks again.
+    private struct CaptureVisit { weak var tab: Tab?; var page: String; var grants: [String: Set<PageCapture>] }
+    private static var visits: [Tab.ID: CaptureVisit] = [:]
 
     static func allowThisVisit(_ tab: Tab, _ site: String, _ type: PageCapture) {
         visits = visits.filter { $0.value.tab.map { !$0.gone } ?? false }
-        var visit = visits[tab.id].flatMap { $0.site == site ? $0 : nil } ?? Visit(tab: tab, site: site, types: [])
-        visit.types.insert(type)
+        let page = origin(of: tab.address) ?? site
+        var visit = visits[tab.id].flatMap { $0.page == page ? $0 : nil } ?? CaptureVisit(tab: tab, page: page, grants: [:])
+        visit.grants[site, default: []].insert(type)
         visits[tab.id] = visit
         ChromiumPermissions.changed()
     }
 
     /// What Chromium holds of each live visit's yes, for the pages of one of
-    /// its profiles: Chrome keeps "Allow this time" in its own settings while
+    /// its profiles (including private profiles, strictly scoped to that
+    /// profile): Chrome keeps "Allow this time" in its own settings while
     /// it lasts, and its media code reads only those. Without it a call's
-    /// page that was given the microphone was still, to Chromium, a site
-    /// without it: enumerateDevices listed no speaker, and a speaker picked
-    /// with setSinkId or an AudioContext's sinkId was refused (register 2319).
+    /// page that was given the microphone or camera was still, to Chromium,
+    /// a site without it: permissions.query stayed "prompt", enumerateDevices
+    /// redacted device IDs and labels and listed no speaker, and setSinkId
+    /// was refused (register 2319).
     static func visitGrants(profile: String) -> [(site: String, types: Set<PageCapture>)] {
-        visits.values.compactMap { visit in
-            guard let tab = visit.tab, !tab.gone, !tab.shy, tab.engineKind == .chromium,
-                  origin(of: tab.address) == visit.site,
-                  ((tab.builtPage as? ChromiumPage)?.profile ?? tab.chromiumProfile) == profile else { return nil }
-            return (visit.site, visit.types)
+        visits.values.flatMap { visit -> [(site: String, types: Set<PageCapture>)] in
+            guard let tab = visit.tab, !tab.gone, tab.engineKind == .chromium,
+                  origin(of: tab.address) == visit.page,
+                  ((tab.builtPage as? ChromiumPage)?.profile ?? tab.chromiumProfile) == profile else { return [] }
+            return visit.grants.map { ($0.key, $0.value) }
         }
     }
 
     /// The tab closed or left the site: its visit's yes is over, here and in
     /// Chromium, as a Chromium browser's one-time grant ends.
     static func visitMoved(_ tab: Tab) {
-        guard let visit = visits[tab.id], tab.gone || origin(of: tab.address) != visit.site else { return }
+        guard let visit = visits[tab.id], tab.gone || origin(of: tab.address) != visit.page else { return }
         visits[tab.id] = nil
+        ChromiumPermissions.changed()
+    }
+
+    static func forgetVisit(_ tab: Tab) {
+        guard visits.removeValue(forKey: tab.id) != nil else { return }
         ChromiumPermissions.changed()
     }
 
     static func allowedThisVisit(_ tab: Tab, _ site: String, _ type: PageCapture) -> Bool? {
         guard let visit = visits[tab.id] else { return nil }
         // Gone to another site since: that yes is over.
-        if let now = origin(of: tab.address), now != site {
+        if let now = origin(of: tab.address), now != visit.page {
             visits[tab.id] = nil
             return nil
         }
-        guard visit.site == site else { return nil }
-        let types = visit.types
+        guard let types = visit.grants[site] else { return nil }
         let covered = types.contains(type) || types.contains(.cameraAndMicrophone)
             || (type == .cameraAndMicrophone && types.contains(.camera) && types.contains(.microphone))
         return covered ? true : nil
@@ -753,11 +773,12 @@ extension Browser {
     /// time": Chromium asks again for every connection a page opens (a
     /// watchPosition after a getCurrentPosition was a second card nobody
     /// expected, and the page timed out). WebKit asks once a document.
-    private static var locationVisits: [Tab.ID: Visit] = [:]
+    private struct LocationVisit { weak var tab: Tab?; var site: String }
+    private static var locationVisits: [Tab.ID: LocationVisit] = [:]
 
     static func allowLocationThisVisit(_ tab: Tab, _ site: String) {
         locationVisits = locationVisits.filter { $0.value.tab.map { !$0.gone } ?? false }
-        locationVisits[tab.id] = Visit(tab: tab, site: site, types: [])
+        locationVisits[tab.id] = LocationVisit(tab: tab, site: site)
     }
 
     static func allowedLocationThisVisit(_ tab: Tab, _ site: String) -> Bool {
@@ -2092,7 +2113,8 @@ extension Tab {
             builtPage?.setCameraCapture(.none)
             builtPage?.setMicrophoneCapture(.none)
         }
-        guard let host = address?.host() else { return }
+        Browser.forgetVisit(self)
+        guard !shy, let host = address?.host() else { return }
         let site = Browser.origin(of: address)
         for type in [PageCapture.camera, .microphone, .cameraAndMicrophone] {
             if let site { Store.settings.removeObject(forKey: Browser.captureKey(site, type)) }
