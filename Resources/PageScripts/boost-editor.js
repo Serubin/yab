@@ -137,9 +137,13 @@
     // A plain page's transparent body still needs a paper behind it.
     put(document.documentElement,'background-color',colors ? tint(paperColor(),look) : null);
     put(document.documentElement,'color-scheme',active && look.mode ? look.mode : null);
+    // The element's record keeps its last color move. Chromium points at a
+    // background's animation weakly, even after it ends, and ends the page's
+    // process (CHECK(animation), NeedsForcedUpdateForBackgroundPainter) when
+    // the background changes after that animation was collected.
     froms.forEach((from, e) => {
       const to = getComputedStyle(e);
-      animate(e,[from,{color:to.color,backgroundColor:to.backgroundColor,borderColor:to.borderTopColor}],
+      remember(e).move = animate(e,[from,{color:to.color,backgroundColor:to.backgroundColor,borderColor:to.borderTopColor}],
         {duration:motion==='peek'?120:motion==='scheme'?300:220,easing:'cubic-bezier(.2,.8,.2,1)'});
     });
     const selectors = new Set(active ? look.hidden.map(h=>h.selector) : []);

@@ -186,6 +186,22 @@ public enum Store {
         try? FileManager.default.moveItem(at: file, to: aside)
     }
 
+    /// What is in `file`, or nil. One that is there but can't be read (no
+    /// permission, a disk error) is not a missing one: it is set aside too,
+    /// or the next save would write an empty list over what it holds. A
+    /// folder in its place holds no list and can't be written over: it stays,
+    /// so that save fails and whoever hands data over keeps its own copy.
+    public static func contents(of file: URL) -> Data? {
+        do { return try Data(contentsOf: file) }
+        catch CocoaError.fileReadNoSuchFile { return nil }
+        catch {
+            var folder: ObjCBool = false
+            if FileManager.default.fileExists(atPath: file.path, isDirectory: &folder), folder.boolValue { return nil }
+            quarantine(file)
+            return nil
+        }
+    }
+
     /// Settings live apart too: a test that changes what the tabs wear or
     /// where the tabs go must not change yours.
     public static let settings: UserDefaults = {

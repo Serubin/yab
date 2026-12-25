@@ -58,6 +58,33 @@ struct GeminiAccountsTests {
         #expect(GeminiQuota.read(output.replacingOccurrences(of: "SUCCESS", with: "ERROR")) == nil)
     }
 
+    // Antigravity 1.6 hands an ACP sign-in its own page on this Mac, which
+    // draws nothing: told apart, to sign in through its screen instead, and
+    // never opened; nothing else of this Mac's is taken for it.
+    @Test func theCLIsOwnOnboardingPageIsKnownAndNeverOpened() throws {
+        func onboarding(_ s: String) -> Bool { URL(string: s).map(GeminiLogin.onboarding) ?? false }
+        func allowed(_ s: String) -> Bool { URL(string: s).map(GeminiLogin.allowed) ?? false }
+        #expect(onboarding("http://127.0.0.1:51960/onboarding?login=true&acpOnboarding=1"))
+        #expect(onboarding("http://localhost:51960/onboarding?login=true"))
+        #expect(!allowed("http://127.0.0.1:51960/onboarding?login=true&acpOnboarding=1"))
+        #expect(allowed("https://accounts.google.com/o/oauth2/auth?state=x"))
+        #expect(!onboarding("http://127.0.0.1/onboarding"))
+        #expect(!onboarding("http://127.0.0.1:51960/admin"))
+        #expect(!onboarding("http://192.168.1.2:51960/onboarding"))
+        #expect(!onboarding("http://example.com:80/onboarding"))
+        #expect(!onboarding("https://accounts.google.com/onboarding"))
+    }
+
+    // After Google's code, the CLI's own prompt is the proof its sign-in
+    // took: 1.6's agent line with /agents, or "? for shortcuts" before it.
+    @Test func theCLIsPromptAfterTheCodeIsKnown() {
+        #expect(GeminiLogin.showsPrompt("⣯  Signing in...\n⣷ yab  /agents\n"))
+        #expect(GeminiLogin.showsPrompt("Antigravity CLI 1.4.7\n old@example.com\n? for shortcuts\n"))
+        #expect(!GeminiLogin.showsPrompt("⣯  Signing in...\n"))
+        #expect(!GeminiLogin.showsPrompt("Got an error: token exchange failed\nSelect login method:\n > 1. Continue with Google\n"))
+        #expect(!GeminiLogin.showsPrompt("Run /agents/list for help"))
+    }
+
     @Test func hintPreservesTheCLIStateAndCallback() throws {
         let url = try #require(URL(string: "https://accounts.google.com/o/oauth2/auth?state=cli-state&redirect_uri=http%3A%2F%2Flocalhost%3A1234%2Fauth%2Fcallback&login_hint=old"))
         let hinted = GeminiLogin.hinted(url, email: "name+work@example.com")
@@ -191,6 +218,11 @@ struct GeminiAccountsTests {
     @Test func loginMethodRequiresTheSelectedGoogleOAuthRow() {
         let menu = "Select login method:\r\n > 1. Google OAuth\r\n   2. Use a Google Cloud project\r\n"
         #expect(GeminiLogin.googleSelected(menu))
+        // Antigravity 1.6's words for the same row.
+        let now = "Signing in... Select login method:\r\n > 1. Continue with Google\r\n   2. Use enterprise SSO\r\n"
+        #expect(GeminiLogin.googleSelected(now))
+        #expect(!GeminiLogin.googleSelected(now.replacingOccurrences(of: " > 1.", with: "   1.")
+            .replacingOccurrences(of: "   2.", with: " > 2.")))
         #expect(!GeminiLogin.googleSelected(menu.replacingOccurrences(of: "> 1.", with: "  1.")
             .replacingOccurrences(of: "  2.", with: "> 2.")))
         #expect(!GeminiLogin.googleSelected(" > 1. Google OAuth\r\n"))

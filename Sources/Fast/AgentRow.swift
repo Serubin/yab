@@ -8,10 +8,10 @@ import YabStore
 // stands for them: the agent's name while one works ("3 agents" while
 // several do), the tab itself with the hand when one needs you, and the
 // tab on its plate while you are on one of theirs. Nothing there while
-// none works. A click grows a panel out of it, as ⌘K's list grows out of
-// its pill: their tabs themselves, what asks first, then what works, then
-// the rest, with search at its foot. Your own tasks (⌘T, ⌘J, a chat) keep
-// their folders.
+// none works. Resting on it, the row itself becomes the list of their tabs,
+// what asks first, then what works, then the rest under a line; a click
+// keeps the list up and gives it the keys. Your own tasks (⌘T, ⌘J, a chat)
+// keep their folders.
 // docs/agent-row.md.
 
 @MainActor
@@ -153,30 +153,37 @@ struct AgentRowView: View {
                 Button { show() } label: { label(shown) }
                     .buttonStyle(.plain)
                     .focusable(false)
-                    .onHover { hovering = $0 }
-                    .keyTip(tip(shown), side: .above)
+                    .onHover { on in
+                        hovering = on
+                        panel.pointer(onRow: on, of: browser, inside: inside)
+                    }
                     .background { if let away { ClickZone(away: away) } }
                     .padding(.bottom, SideBar.gap)
                     .transition(.opacity)
                     .accessibilityLabel(tip(shown))
+                    // The list stands in its place.
+                    .opacity(open ? 0 : 1)
             }
         }
         .padding(.horizontal, SideBar.margin)
         .modifier(HoardHush(hoard: browser.hoard))
-        // Grown up out of the row, over the list: it takes no room of its own.
+        // The row grown into the list, from its own place up over the tabs:
+        // it takes no room of its own.
         .overlay(alignment: .bottom) {
             if open, shown != nil {
                 AgentRowPanel(browser: browser, open: openBinding, away: away)
                     .fixedSize(horizontal: false, vertical: true)
+                    .transition(still ? .opacity : .modifier(active: AgentRowGrowth(grown: 0), identity: AgentRowGrowth(grown: 1)))
                     .padding(.horizontal, SideBar.margin)
-                    .padding(.bottom, SideBar.row + SideBar.gap + 4)
-                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)))
+                    .padding(.bottom, SideBar.gap)
             }
         }
         .animation(still ? nil : .easeOut(duration: 0.15), value: shown?.id)
-        .animation(still ? nil : .easeOut(duration: 0.12), value: open)
+        .animation(still ? nil : .easeOut(duration: 0.16), value: open)
         .onAppear { if away == nil { away = ClickAway { AgentRowPanel.Model.shared.up = nil } } }
         .onChange(of: open) { _, up in away?.watch(up) }
+        // The row gone, its panel goes with it, not back with the next one.
+        .onChange(of: shown == nil) { _, gone in if gone, open { panel.up = nil } }
         .onDisappear { if open { panel.up = nil }; away?.watch(false) }
     }
 
@@ -244,18 +251,22 @@ struct AgentRowView: View {
         }
     }
 
+    /// A click brings the list at once and keeps it up, with the keys.
     private func show() {
-        if open { panel.up = nil; return }
-        panel.reset()
+        if !open { panel.reset() }
+        panel.held = true
         panel.up = ObjectIdentifier(browser)
     }
+
+    /// Whether the pointer is on the row or its panel now, or between them.
+    private func inside() -> Bool { away?.holds(NSEvent.mouseLocation, slack: 5) == true }
 }
 
-/// The row's panel, grown up out of it as ⌘K's list is out of its pill: the
-/// agents' tabs themselves, what asks first, then what works, then the rest
-/// newest first, one line for a site's several done tabs. Search at its
-/// foot takes the keys at once; ↑↓ walk, Return opens, Escape goes.
-/// A right click on a line has Show Chat, Stop and Close.
+/// The row's list, in the row's own place and with its corners: the agents'
+/// tabs themselves, what asks first, then what works, then under a line the
+/// rest newest first, one line for a site's several done tabs. Brought by the
+/// pointer alone it leaves the keys with the page; clicked, ↑↓ walk, Return
+/// opens, Escape goes. A right click on a line has a tab's own menu.
 struct AgentRowPanel: View {
     @ObservedObject var browser: Browser
     @Binding var open: Bool
@@ -264,91 +275,139 @@ struct AgentRowPanel: View {
     let away: ClickAway?
     @FocusState private var typing: Bool
     @State private var hovered: String?
+    @Environment(\.accessibilityReduceMotion) private var still
 
     static let row: CGFloat = 46
-    static let part: CGFloat = 26
+    /// The lines' inset from its edge, and the line over the finished ones.
+    static let inset: CGFloat = 4
+    static let seam: CGFloat = 9
+    /// Its corners are the row's, a line's lit ground concentric with them.
+    private static var corner: CGFloat { SideBar.radius }
 
     @MainActor
     final class Model: ObservableObject {
         static let shared = Model()
-        @Published var query = ""
         @Published var chosen = 0
         /// The window whose row it is up over, if any.
-        @Published var up: ObjectIdentifier?
-        func reset() { query = ""; chosen = 0 }
+        @Published var up: ObjectIdentifier? {
+            didSet {
+                if up == nil { held = false; due?.cancel(); due = nil }
+                else if up != oldValue { since = ProcessInfo.processInfo.systemUptime }
+            }
+        }
+        /// It comes up under the pointer, its bottom line where the row was:
+        /// a click meant for the row must not open or close that tab.
+        private var since: TimeInterval = 0
+        var fresh: Bool { ProcessInfo.processInfo.systemUptime - since < 0.3 }
+        /// Clicked, not only pointed at: it stays until a click elsewhere,
+        /// Escape or a pick, and has the keys.
+        @Published var held = false
+        func reset() { chosen = 0; held = false }
+
+        /// The pointer rests this long on the row before the panel comes, so
+        /// crossing it on the way to the foot brings nothing; and is this
+        /// long off both before it goes.
+        static let rest: TimeInterval = 0.12
+        static let leave: TimeInterval = 0.25
+        private var due: DispatchWorkItem?
+        private var inside: (() -> Bool)?
+        /// Hears the pointer go (AgentRowExit).
+        fileprivate weak var exit: AgentRowExit.Area?
+
+        func pointer(onRow on: Bool, of browser: Browser, inside: @escaping () -> Bool) {
+            self.inside = inside
+            guard on else { return left() }
+            let id = ObjectIdentifier(browser)
+            if up == id { due?.cancel(); due = nil; return }
+            // A tab carried across the row isn't a look at it.
+            after(Self.rest) { [weak self] in
+                guard let self, inside(), NSEvent.pressedMouseButtons == 0 else { return }
+                reset()
+                up = id
+            }
+        }
+
+        func pointer(onPanel on: Bool) {
+            if on { due?.cancel(); due = nil } else { left() }
+        }
+
+        /// Off the row or the panel. Where the pointer is then says whether
+        /// it left them, not which of the two was heard last. A line's menu
+        /// keeps the panel; it asks again as it closes (ActionMenu.close).
+        func left() {
+            guard !held else { return }
+            after(Self.leave) { [weak self] in
+                guard let self, up != nil, !held, !ActionMenu.isOpen else { return }
+                // Still over it (a line's menu closed): the next way out counts.
+                if inside?() == true { exit?.arm() } else { up = nil }
+            }
+        }
+
+        private func after(_ delay: TimeInterval, _ act: @escaping () -> Void) {
+            due?.cancel()
+            let work = DispatchWorkItem(block: act)
+            due = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
     }
 
     var body: some View {
-        let lines = AgentRow.lines(in: browser, query: model.query)
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollViewReader { reader in
-                ThreadScrollView(.vertical) { rows(lines).padding(.top, 4) }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(height(lines), Self.row * 7.5))
-                    .onChange(of: model.chosen) { _, chosen in
-                        if lines.indices.contains(chosen) { reader.scrollTo(lines[chosen].id) }
-                    }
-            }
-            Rectangle()
-                .fill(Omnibox.seam)
-                .frame(height: 1)
-                .padding(.top, 4)
-            TextField("", text: $model.query, prompt: Text("Search agents\u{2019} tabs\u{2026}").foregroundStyle(Palette.muted))
-                .textFieldStyle(.plain)
-                .font(.system(size: 13.5))
-                .foregroundStyle(Palette.ink)
-                .focused($typing)
-                .onChange(of: model.query) { _, _ in model.chosen = 0 }
-                .onKeyPress(.downArrow) { model.chosen = min(max(0, lines.count - 1), model.chosen + 1); return .handled }
-                .onKeyPress(.upArrow) { model.chosen = max(0, model.chosen - 1); return .handled }
-                .onKeyPress(.escape) { open = false; return .handled }
-                .onExitCommand { open = false }
-                .onSubmit { pick(lines) }
-                .frame(height: 20)
-                .padding(.horizontal, 16)
-                .frame(height: 48)
+        let lines = AgentRow.lines(in: browser)
+        ScrollViewReader { reader in
+            ThreadScrollView(.vertical) { rows(lines).padding(Self.inset) }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: min(height(lines), Self.row * 7.5))
+                .onChange(of: model.chosen) { _, chosen in
+                    if lines.indices.contains(chosen) { reader.scrollTo(lines[chosen].id) }
+                }
         }
         .frame(maxWidth: .infinity)
-        .background { FieldGlass(shape: RoundedRectangle(cornerRadius: FieldActionsPanel.corner, style: .continuous), lifted: true) }
+        .modifier(AgentRowGround())
         .background { if let away { ClickZone(away: away) } }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($typing)
+        .onKeyPress(.downArrow) { model.chosen = min(max(0, lines.count - 1), model.chosen + 1); return .handled }
+        .onKeyPress(.upArrow) { model.chosen = max(0, model.chosen - 1); return .handled }
+        .onKeyPress(.return) { pick(lines); return .handled }
+        .onKeyPress(.escape) { open = false; return .handled }
+        .onExitCommand { open = false }
         .onChange(of: lines.map(\.id)) { _, ids in
             model.chosen = min(model.chosen, max(0, ids.count - 1))
             if let hovered, !ids.contains(hovered) { self.hovered = nil }
         }
-        .onAppear { DispatchQueue.main.async { typing = true } }
+        .onHover { model.pointer(onPanel: $0) }
+        .background { AgentRowExit(model: model) }
+        .onAppear { if model.held { DispatchQueue.main.async { typing = true } } }
+        .onChange(of: model.held) { _, held in if held { typing = true } }
     }
 
     private func rows(_ lines: [AgentRow.Line]) -> some View {
         VStack(spacing: 0) {
-            if lines.isEmpty {
-                Text(model.query.isEmpty ? "No agents\u{2019} tabs" : "No tabs")
-                    .font(.system(size: 13.5))
-                    .foregroundStyle(Palette.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-                    .frame(height: Self.row)
-            }
             ForEach(Array(lines.enumerated()), id: \.element.id) { index, line in
-                if index == 0 || lines[index - 1].part != line.part {
-                    Text(line.part.title)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.muted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 8)
-                        .frame(height: Self.part, alignment: .bottom)
-                        .padding(.bottom, 2)
+                if seamed(lines, at: index) {
+                    Rectangle()
+                        .fill(Omnibox.seam)
+                        .frame(height: 1)
+                        .padding(.horizontal, 6)
+                        .frame(height: Self.seam)
                 }
                 row(line, index: index, lines: lines).id(line.id)
             }
         }
-        .padding(.horizontal, 8)
+    }
+
+    /// The finished ones start here, under what still works.
+    private func seamed(_ lines: [AgentRow.Line], at index: Int) -> Bool {
+        index > 0 && lines[index].part == .earlier && lines[index - 1].part != .earlier
     }
 
     private func row(_ line: AgentRow.Line, index: Int, lines: [AgentRow.Line]) -> some View {
         let plate = RowPlate.column
-        // The tab's own square, centered on the row's height and inset from
-        // its end as the row's corner is from the square's.
-        let inset = Radius.surface - plate.radius
+        // The tab's own square, as far from the line's end as in a tab's row.
+        let inset = plate.inset
+        let over = hovered == line.id
+        let lit = over || (hovered == nil && model.held && index == model.chosen)
         return HStack(spacing: 12) {
             Group {
                 if let tab = line.tab {
@@ -368,35 +427,47 @@ struct AgentRowPanel: View {
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            end(line)
         }
-        .padding(.leading, 8)
-        .padding(.trailing, line.tabs.isEmpty ? 8 : plate.side + inset + 4) // design: reserve the tab's close square at the right, centered; the leading edge holds only the site icon
+        // design: with the list's inset, its icon stands where the row's own does
+        .padding(.leading, SideBar.inner - Self.inset)
+        .padding(.trailing, plate.side + inset + 4) // design: room for the agent's mark or the cross, which share one place
         .frame(height: Self.row)
         .background {
-            if index == model.chosen {
-                RoundedRectangle(cornerRadius: Radius.surface, style: .continuous).fill(Omnibox.chosenFill)
+            if lit {
+                RoundedRectangle(cornerRadius: Self.corner - Self.inset, style: .continuous).fill(Omnibox.chosenFill) // design: concentric with the list's corners
             }
         }
         .contentShape(Rectangle())
         .onTapGesture {
+            // Meant for the row that was here a moment ago: it keeps the list up.
+            guard !model.fresh else { model.held = true; return }
             model.chosen = index
             pick(lines)
         }
         .steadyMenu(actions: true) { more(line) }
+        // The agent's mark and the cross share one place: under the pointer
+        // the mark goes and the cross is there.
+        .overlay(alignment: .trailing) {
+            end(line)
+                .frame(width: plate.side, height: plate.side)
+                .padding(.trailing, inset)
+                .opacity(over && !line.tabs.isEmpty ? 0 : 1)
+                .allowsHitTesting(false)
+        }
         .overlay(alignment: .trailing) {
             if !line.tabs.isEmpty {
-                AgentRowCross(plate: plate, label: closeLabel(line)) { close(line) }
+                AgentRowCross(plate: plate, label: closeLabel(line)) { if model.fresh { model.held = true } else { close(line) } }
                     .padding(.trailing, inset)
-                    .opacity(hovered == line.id ? 1 : 0)
-                    .allowsHitTesting(hovered == line.id)
-                    .accessibilityHidden(hovered != line.id)
+                    .opacity(over ? 1 : 0)
+                    .allowsHitTesting(over)
+                    .accessibilityHidden(!over)
             }
         }
         .onHover { on in
             if on { hovered = line.id; model.chosen = index }
             else if hovered == line.id { hovered = nil }
         }
+        .animation(still ? nil : .easeOut(duration: 0.12), value: over)
     }
 
     private func title(_ line: AgentRow.Line) -> some View {
@@ -431,7 +502,20 @@ struct AgentRowPanel: View {
         if line.session.state.live, line.session.agent != .external {
             Button(Folders.stopping(line.session), mark: "stop") { _ = agents.stop(id) }
         }
-        if !line.tabs.isEmpty {
+        if line.tabs.count == 1, let tab = line.tab {
+            Divider()
+            TabMenu(browser: browser, tab: tab, tucked: true, close: { browser.close(tab) })
+        } else if !line.tabs.isEmpty {
+            // A site's several: each act is for all of them, and says so.
+            let n = line.tabs.count
+            Divider()
+            Button("Move \(n) Tabs to Today", mark: "yab.person.left") { browser.takeIn(line.tabs) }
+            Button("Pin \(n) Tabs", mark: "pin") { browser.pin(line.tabs) }.disabled(browser.blank)
+            Button("Bookmark \(n) Tabs", mark: "yab.bookmark.plus") { browser.keep(line.tabs) }
+            Divider()
+            Button("Copy \(n) URLs", mark: "link") { browser.copyAddresses(line.tabs) }
+            Button("Copy \(n) Markdown Links", mark: "markdown") { browser.copyMarkdownLink(line.tabs) }
+            Divider()
             Button(closeLabel(line), mark: "yab.tabs.x") { close(line) }
         }
     }
@@ -452,13 +536,94 @@ struct AgentRowPanel: View {
     }
 
     private func height(_ lines: [AgentRow.Line]) -> CGFloat {
-        guard !lines.isEmpty else { return Self.row + 4 }
-        var total: CGFloat = 4
-        for (index, line) in lines.enumerated() {
-            if index == 0 || lines[index - 1].part != line.part { total += Self.part + 2 }
-            total += Self.row
+        let seams = lines.indices.filter { seamed(lines, at: $0) }.count
+        return 2 * Self.inset + CGFloat(lines.count) * Self.row + CGFloat(seams) * Self.seam
+    }
+}
+
+/// Hears the pointer leave the list. The list comes up under a pointer that
+/// may never move on it, and a hover that saw no way in reports no way out:
+/// this area takes the pointer to be inside from the start.
+private struct AgentRowExit: NSViewRepresentable {
+    let model: AgentRowPanel.Model
+
+    final class Area: NSView {
+        var gone: () -> Void = {}
+        private var area: NSTrackingArea?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if area == nil { arm() }
         }
-        return total
+
+        func arm() {
+            if let area { removeTrackingArea(area) }
+            let made = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect, .assumeInside], owner: self)
+            addTrackingArea(made)
+            area = made
+        }
+
+        override func mouseExited(with event: NSEvent) { gone() }
+    }
+
+    func makeNSView(context: Context) -> Area {
+        let area = Area()
+        area.gone = { [weak model] in model?.left() }
+        model.exit = area
+        return area
+    }
+
+    func updateNSView(_ area: Area, context: Context) {}
+}
+
+/// The list's glass, with the row's corners.
+private struct AgentRowGround: ViewModifier {
+    @Environment(\.agentRowGrown) private var grown
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: SideBar.radius, style: .continuous)
+        AgentRowReach(grown: grown, from: SideBar.row) { content }
+            .clipShape(shape)
+            .background { FieldGlass(shape: shape, lifted: true) }
+    }
+}
+
+/// How much of the list has come up out of the row, 0 to 1.
+private struct AgentRowGrowth: ViewModifier, Animatable {
+    var grown: CGFloat
+    var animatableData: CGFloat { get { grown } set { grown = newValue } }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.agentRowGrown, grown)
+            .opacity(min(1, grown * 2))
+    }
+}
+
+/// The list from its foot up, as tall as the row at first and as itself at
+/// last: its lines stand still while its top edge rises.
+private struct AgentRowReach: Layout {
+    let grown: CGFloat
+    let from: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let full = subviews.first?.sizeThatFits(proposal) ?? .zero
+        return CGSize(width: full.width, height: min(full.height, from + (full.height - from) * grown))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: CGPoint(x: bounds.minX, y: bounds.maxY), anchor: .bottomLeading,
+                              proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+private struct AgentRowGrownKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
+private extension EnvironmentValues {
+    var agentRowGrown: CGFloat {
+        get { self[AgentRowGrownKey.self] }
+        set { self[AgentRowGrownKey.self] = newValue }
     }
 }
 
@@ -530,24 +695,19 @@ extension AgentRow {
         }
     }
 
-    /// The panel's lines, narrowed to what `query` finds in a tab's title
-    /// or site: what asks, then what works, then the rest newest first.
-    static func lines(in browser: Browser, query: String = "") -> [Line] {
-        let words = query.trimmingCharacters(in: .whitespaces).lowercased()
-        func found(_ tab: Tab) -> Bool {
-            words.isEmpty || tab.label.lowercased().contains(words) || (tab.address?.host()?.lowercased().contains(words) ?? false)
-        }
+    /// The list's lines: what asks, then what works, then the rest newest
+    /// first.
+    static func lines(in browser: Browser) -> [Line] {
         var asks: [Line] = [], working: [Line] = [], earlier: [Line] = []
         var sites: [String: Int] = [:]
         for worker in workers(in: browser) {
             if worker.tabs.isEmpty {
-                let name = worker.name
-                if worker.busy, words.isEmpty || name.lowercased().contains(words) {
+                if worker.busy {
                     working.append(Line(part: .working, session: worker.session, tab: nil, tabs: [], words: worker.words))
                 }
                 continue
             }
-            for tab in worker.tabs where found(tab) {
+            for tab in worker.tabs {
                 if let ask = tab.handoff {
                     asks.append(Line(part: .asks, session: worker.session, tab: tab, tabs: [tab], words: ask))
                 } else if worker.busy {
@@ -586,5 +746,40 @@ extension AgentRow {
         case ..<86_400: return "\(Int(seconds / 3600))h ago"
         default: return "\(Int(seconds / 86_400))d ago"
         }
+    }
+}
+
+extension Browser {
+    /// An agent's tabs made yours: out from behind its row to where a new
+    /// tab of Today's goes, in their order, never closed with the agent's.
+    func takeIn(_ group: [Tab]) {
+        let theirs = group.filter { $0.agent != nil && !Agents.shared.sealed($0) }
+        guard !theirs.isEmpty else { return }
+        for tab in theirs.reversed() {
+            folderBook.keep(tab)
+            toToday(tab)
+        }
+        folderBook.refresh()
+        writeSession(now: true)
+    }
+
+    /// Take Over: the agent waits, and a tab it had opened for itself is
+    /// yours from here, among Today's, where nothing closes it. The agent
+    /// stays a guest in it, so Hand Back still gives it the page.
+    func takeOver(_ tab: Tab) {
+        AgentFeed.shared.drive(tab)
+        guard AgentFeed.shared.driving.contains(tab.id), tab.bench, let agent = tab.agent, !Agents.shared.sealed(tab) else { return }
+        // The guest first: with neither, the wheel would have nobody to go back to.
+        tab.guest = agent
+        tab.adopt()
+        tab.agent = nil
+        toToday(tab)
+        folderBook.refresh()
+        writeSession(now: true)
+    }
+
+    private func toToday(_ tab: Tab) {
+        guard tab.pin == nil, !tab.kept, tabs.contains(where: { $0 === tab }) else { return }
+        move(tab, to: min(keptEnd, tabs.count - 1))
     }
 }

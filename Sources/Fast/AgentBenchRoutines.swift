@@ -12,6 +12,7 @@ extension Bench {
         "agent-routines": { $0.handleAgentRoutines($1) },
         "agent-routine-remove": { $0.handleAgentRoutineRemove($1) },
         "agent-routine-run": { $0.handleAgentRoutineRun($1) },
+        "agent-routine-edit": { $0.handleAgentRoutineEdit($1) },
         "agent-routine-turn": { $0.handleAgentRoutineTurn($1) },
         "agent-routine-duplicate": { $0.handleAgentRoutineDuplicate($1) },
         "agent-routine-tick": { $0.handleAgentRoutineTick($1) },
@@ -112,6 +113,21 @@ extension Bench {
         }
         Routines.shared.turn(routine.id, on: request["on"] as? Bool ?? true)
         c.answer(["ok": true, "off": Routines.shared.all.first { $0.id == routine.id }?.off == true])
+    }
+
+    /// Its time, name or task, as its editor saves them (`yab every edit ID`).
+    func handleAgentRoutineEdit(_ c: AgentCall) {
+        let request = c.request
+        guard var routine = Routines.shared.all.first(where: { $0.id == (request["id"] as? String ?? "") }) else {
+            c.answer(["error": "no routine \(request["id"] as? String ?? "")"]); return
+        }
+        if let when = request["when"] as? String { routine.when = when }
+        if let prompt = request["prompt"] as? String { routine.prompt = prompt }
+        if let title = (request["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) { routine.title = title.isEmpty ? nil : title }
+        switch Routines.shared.put(routine) {
+        case .success(let made): c.answer(["ok": true, "id": made.id, "when": made.when, "name": made.name])
+        case .failure(let trouble): c.answer(["error": trouble.said])
+        }
     }
 
     /// Duplicate, as its menu does: the copy's id.

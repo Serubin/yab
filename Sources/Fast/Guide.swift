@@ -74,6 +74,10 @@ enum Guide {
     one call; pinned and kept tabs only when they named them (includePinned), which puts those to sleep in
     their places, as ⌘W does; up to 50 per call, never asked first.
     Yab's corner Undo and ⌘Z bring every one back where it was. The answer is plain words: "Closed 9 YouTube tabs."
+    Routines (Settings > AI > Routines, tasks on a schedule): native_context's routines lists them. routine.set
+    pauses or resumes one (on), and changes its time (when), name or task; stopRun ends the run going on now.
+    "Stop my weekly search" is on: false. New task words and routine.delete wait for the user's yes; the rest
+    is undone with native_undo. In a terminal: yab every list, pause, resume, edit, remove.
     Live Folders (Settings > Live Folders) keep a folder of a site's items with the space's sign-ins:
     settings.set.live-folders turns them on or off, live.add adds a source (GitHub, Linear, Notion,
     Drive, Figma, YouTube or a feed), live.follow_repo follows a repository's pull requests, live.set

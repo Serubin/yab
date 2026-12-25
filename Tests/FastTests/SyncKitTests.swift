@@ -301,6 +301,27 @@ struct SyncKitTests {
         #expect(again.record(Record.Key(collection: "test.mark", id: "1"))?["title"] == "T")
     }
 
+    /// Rows that can't be read (a damaged file, or one edited by something
+    /// other than Yab) take no place in what is pending: `limit` of them
+    /// first in the order once hid every change after them.
+    @Test func rowsThatCantBeReadTakeNoPlaceInWhatIsPending() throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("sync-\(UUID()).sqlite").path
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let j = try Journal(path: path, device: "a")
+        for n in 0..<5 { try j.change(Record.Key(collection: "a.unreadable", id: "\(n)"), ["title": "T"]) }
+        for n in 0..<3 { try j.change(Record.Key(collection: "b.mark", id: "\(n)"), ["title": "T"]) }
+        var other: OpaquePointer?
+        #expect(sqlite3_open(path, &other) == SQLITE_OK)
+        defer { sqlite3_close(other) }
+        // One of them in the middle of the readable ones too.
+        #expect(sqlite3_exec(other, "UPDATE records SET body = X'00' WHERE collection = 'a.unreadable' OR id = '1'", nil, nil, nil) == SQLITE_OK)
+        #expect(j.pendingCount == 8)
+        for limit in 1...9 {
+            #expect(j.pending(limit: limit).map(\.record.id) == Array(["0", "2"].prefix(limit)), "limit \(limit)")
+        }
+        #expect(j.pending(limit: 2, excluding: ["b.mark"]).isEmpty)
+    }
+
     @Test func aChangeHereBringsARecordRemovedElsewhereBackWhole() throws {
         kinds()
         let a = try Journal(path: nil, device: "a"), b = try Journal(path: nil, device: "b")

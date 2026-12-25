@@ -1172,7 +1172,7 @@ private struct PlanAccountRow: View {
         let plan = account.plan.map { PlanAccounts.tier(account.cli, $0) }
         // Your `claude setup-token` token comes before any sign-in: whose it
         // is, Claude Code doesn't say, so not an email it might not be.
-        let token = account.usual && account.cli == "claude" && (setup.found?.env[Shell.claudeToken]).map { !$0.isEmpty } == true
+        let token = account.tokened != nil && account.email == nil || account.usual && account.cli == "claude" && (setup.found?.env[Shell.claudeToken]).map { !$0.isEmpty } == true
         // A key of yours comes before both, and is billed per use.
         let who = keyed ? "API key, billed per use by \(AgentKey.provider(account.cli))"
             : token ? "Signed in with a setup token" : account.email ?? (account.usual ? "Signed in on this Mac" : "Another account")

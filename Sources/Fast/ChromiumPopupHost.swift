@@ -214,6 +214,12 @@ final class ChromiumPopupHost: NSObject, ObservableObject, NSPopoverDelegate {
         if let popup { placeProducer(popup, page: page) }
     }
 
+    /// A popup of this extension is up, or about to be: Chrome doesn't list
+    /// popups among an extension's open pages (ChromiumExtensionSync.arm).
+    func holdsPopup(of id: String) -> Bool {
+        [popup, pendingPopup].compactMap { $0 }.contains { $0.extensionID == id && !$0.closed }
+    }
+
     func nativeClosed(_ token: String) { if popup?.token == token || pendingPopup?.token == token { close() } }
 
     /// The extension opened its popup again while it showed (Bitwarden's

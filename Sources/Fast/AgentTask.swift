@@ -298,7 +298,7 @@ extension Agents {
             Decide where the work belongs. What is about this page itself (reading it, clicking or filling in it) \
             you do in that tab. What needs other pages (finding, comparing, looking things up) you do in tabs of \
             your own: open them with `open`, several at once when you compare. Do not use another user tab \
-            just because its URL or domain matches. \(Agents.closeTabsLine)
+            just because its URL or domain matches. \(Agents.closeTabsLine) \(Agents.routinesLine)
             \(Agents.boostHint)
             If you open tabs of your own, call `name` right away with two to four words for the task. \
             \(browser.prefs.agentsAsking == .bypass ? Agents.bypassLine : Agents.askFirstLine)
@@ -370,6 +370,8 @@ extension Agents {
     /// The user's tabs are theirs to close: only when they ask, through
     /// Yab's own action, so Undo brings them back (docs/agent-asks.md).
     static let closeTabsLine = "When the user asks you to close their tabs (all of a site's, the duplicates, the ones they haven't used in a week), find them in `native_context`'s tabs (`url`, `duplicateOf`, `lastUsed`) and close them with `native_apply` `tabs.close`, all in one call; pinned and kept ones only if they named those. Never ask first, whatever the count (up to 50 per call; split a larger set into calls): closing is undoable. Then answer in plain words, like “Closed 9 YouTube tabs.”, with no list and no Undo of your own: Yab's corner notice and ⌘Z bring them back. `close` is only for tabs you opened."
+    /// A routine is the user's; an agent lists and changes one when asked.
+    static let routinesLine = "When the user asks about their routines (tasks that run on a schedule), or to stop, pause, reschedule, rename, rewrite or delete one, find it in `native_context`'s `routines` by meaning, not exact words, and change it with `native_apply` `routine.set` or `routine.delete`, target kind `routine`. \u{201C}Stop\u{201D} means pause (`on` false), with `stopRun` when it is running now; delete only when they say delete. Ask which one only when two fit. Never send them to Settings for it."
     static let askFirstLine = "Before anything that pays, sends, books or deletes, stop and ask with `ask`, saying what would happen."
 
     /// A task in tabs of its own, as it is asked: your words, what it was
@@ -382,7 +384,7 @@ extension Agents {
         when the same URL or domain is already open. Only inspect or work in an existing user tab when \
         the user explicitly refers to it or gives it as the task's target; a site name or URL alone is \
         not that request. Do not search the user's tabs by domain to choose where to work: their pins \
-        and open tabs may hold unfinished work. \(Agents.closeTabsLine) Leave the user's other tabs as they are\(pointed ? ", except the ones named above: read them, and what is about them themselves (clicking or filling in them) do there" : "").
+        and open tabs may hold unfinished work. \(Agents.closeTabsLine) \(Agents.routinesLine) Leave the user's other tabs as they are\(pointed ? ", except the ones named above: read them, and what is about them themselves (clicking or filling in them) do there" : "").
         Right away, call `name` with two to four words for the task. Once you know how many places or steps it \
         takes, call `name` again with `progress` too, like "4 of 10", nothing longer, and again as that moves.
         If the words can be read two ways and that changes the answer, ask once, at the start, with `ask` and two \

@@ -348,11 +348,15 @@ struct PageShot {
     /// scroll the page reports while it is drawn is in the picture, not a
     /// reason to refuse it. A part of the page (rect) still is.
     var scrollMayMove = false
+    /// The caller scrolled the page there itself and asks the page, after the
+    /// picture, that it is still there (CapturePage). Yab's own copy of the
+    /// scroll is up to 100 ms behind and says nothing about this picture.
+    var placed = false
 
     /// Whether a picture taken while the page's reported scroll went from
     /// `before` to `after` still answers this shot.
     func keeps(scroll before: Double?, _ after: Double?) -> Bool {
-        before == after || (scrollMayMove && rect == nil)
+        before == after || placed || (scrollMayMove && rect == nil)
     }
 }
 

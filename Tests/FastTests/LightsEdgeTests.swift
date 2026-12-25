@@ -276,6 +276,49 @@ struct LightsEdgeTests {
         #expect(EdgeReach.rest(edge: true) == EdgeReach.edgeRest)
     }
 
+    // A hand stopping a few points short of the edge, over nothing the
+    // page takes a click on, still means the edge; once a rest has
+    // started, a little drift in keeps it going.
+    @Test func aRestNearTheEdgeIsForgiving() {
+        func at(_ x: CGFloat, _ y: CGFloat, clear: Bool = false, arming: Bool = false, margin: CGFloat = 0) -> Bool {
+            EdgeReach.at(CGPoint(x: x, y: y), past: false, height: Self.height, clear: clear, arming: arming, margin: margin)
+        }
+        // Below the corner, clear of page controls.
+        #expect(at(6, 300, clear: true))
+        #expect(at(EdgeReach.clearReach, 300, clear: true))
+        #expect(!at(EdgeReach.clearReach + 1, 300, clear: true))
+        // A pointing hand there keeps the page's hover.
+        #expect(!at(6, 300))
+        // The lights' corner never takes more than the outermost points.
+        #expect(!at(6, 24, clear: true))
+        // The backdrop's strip beside a page laid as a card is all edge,
+        // whatever the pointer shows, the lights' corner too.
+        #expect(at(7, 300, margin: Backdrop.inset))
+        #expect(EdgeReach.at(CGPoint(x: Backdrop.inset, y: 24), past: false, height: Self.height, margin: Backdrop.inset))
+        #expect(!EdgeReach.at(CGPoint(x: Backdrop.inset + 1, y: 300), past: false, height: Self.height, margin: Backdrop.inset))
+        // Drift while resting.
+        #expect(at(10, 300, arming: true))
+        #expect(at(10, 24, arming: true))
+        #expect(!at(EdgeReach.holdReach + 1, 300, arming: true))
+
+        var dwell = EdgeReach.Dwell()
+        #expect(dwell.remaining(rest: EdgeReach.rest(edge: at(3, 300)), now: 0) == EdgeReach.edgeRest)
+        let drifted = at(9, 300, arming: dwell.until != nil)
+        #expect(dwell.remaining(rest: EdgeReach.rest(edge: drifted), now: 0.1) != nil)
+        #expect(dwell.remaining(rest: EdgeReach.rest(edge: at(9, 300, arming: dwell.until != nil)), now: 0.35) == 0)
+    }
+
+    // A pointer stopped at the edge has said what it wants; one still
+    // moving there, or only passing, waits the whole rest.
+    @Test func aStopAtTheEdgeIsQuickerThanAPass() {
+        let rest = EdgeReach.edgeRest
+        #expect(EdgeReach.left(rest - 0.05, still: true) == rest - 0.05)
+        #expect(EdgeReach.left(rest - EdgeReach.stillRest, still: true) == 0)
+        #expect(EdgeReach.left(rest - EdgeReach.stillRest, still: false) == rest - EdgeReach.stillRest)
+        #expect(EdgeReach.left(nil, still: true) == nil)
+        #expect(EdgeReach.left(0, still: false) == 0)
+    }
+
     @Test func theColumnWaitsWithoutChangingTheStripOrMotion() {
         #expect(EdgeReach.edgeRest == 0.3)
         #expect(TopReach.edgeRest == 0.15)

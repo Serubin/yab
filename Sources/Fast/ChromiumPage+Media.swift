@@ -95,6 +95,9 @@ final class ChromiumMedia {
     /// The native session document it was heard in: another document of
     /// the tab starts unheard.
     fileprivate var heardDocument: String?
+    /// There is something for macOS's media keys to play or pause here. A
+    /// page without a native session takes them through its own elements.
+    var takesKeys: Bool { nativeSessionKnown ? nativeSession?.controllable == true : true }
     var captureStatus: PageCaptureStatus { PageCaptureStatus(camera: camera, microphone: microphone, screen: screen) }
     nonisolated init() {}
 }

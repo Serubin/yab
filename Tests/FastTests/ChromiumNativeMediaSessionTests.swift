@@ -213,6 +213,56 @@ struct ChromiumNativeMediaSessionTests {
         #expect(ownership.owner == nil)
     }
 
+    // MARK: macOS's media keys
+
+    @Test func aSoundThatCannotBePausedDoesNotHoldTheKeys() throws {
+        let media = ChromiumMedia()
+        #expect(media.takesKeys, "Without a native session the page's own elements take them")
+        media.nativeSessionKnown = true
+        #expect(!media.takesKeys)
+        // A chat's ping: Chromium has a session for it and no play or pause.
+        var ping = snapshot()
+        ping["actions"] = .array([])
+        media.nativeSession = try #require(ChromiumNativeMediaSession(ping, profile: "fixture-profile"))
+        #expect(!media.takesKeys)
+        // A paused video is still there for the key to resume.
+        var paused = snapshot()
+        paused["playback"] = .string("paused")
+        paused["actions"] = .array([.string("play")])
+        media.nativeSession = try #require(ChromiumNativeMediaSession(paused, profile: "fixture-profile"))
+        #expect(media.takesKeys)
+        #expect(media.nativeSession?.remoteCommands.contains("toggle") == true)
+    }
+
+    @Test func aPageThatBecomesPausableWhilePlayingTakesNowPlaying() {
+        var ownership = ChromiumPlaybackOwnership<Int>()
+        // As ChromiumNowPlaying reports it before its session has actions.
+        let before = ownership.receive(1, playing: false, metadataAllowed: false)
+        #expect(!before)
+        let after = ownership.receive(1, playing: true, metadataAllowed: true)
+        #expect(after)
+        let resting = ownership.receive(1, playing: false, metadataAllowed: true)
+        #expect(resting, "Paused, it keeps the keys")
+        let gone = ownership.receive(1, playing: false, metadataAllowed: false)
+        #expect(!gone && ownership.owner == nil)
+    }
+
+    @Test func theKeysHaveHandlersOnlyWhileHeld() {
+        var keys = ChromiumMediaKeys<String>()
+        var added = 0
+        var removed: [String] = []
+        func add() -> [(command: String, target: Any)] { added += 1; return [("play", added), ("pause", added)] }
+        let nothing = keys.release { command, _ in removed.append(command) }
+        #expect(!nothing && !keys.held)
+        keys.hold(add)
+        keys.hold(add)
+        #expect(added == 1 && keys.held)
+        let given = keys.release { command, target in removed.append("\(command)\(target)") }
+        #expect(given && !keys.held && removed == ["play1", "pause1"])
+        keys.hold(add)
+        #expect(added == 2 && keys.held)
+    }
+
     // MARK: next and previous
 
     @Test func theBandOffersOnlyWhatTheNativeSessionRegistered() throws {

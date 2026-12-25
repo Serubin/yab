@@ -325,6 +325,7 @@ struct SyncAccountEntryTests {
         }
 
         private static func inputFiles() throws -> [String: Data] {
+            guard FileManager.default.fileExists(atPath: Store.folder.path) else { return [:] }
             let names = try FileManager.default.contentsOfDirectory(atPath: Store.folder.path).filter {
                 $0 == "spaces.json" || $0 == "bookmarks.json" || ($0.hasPrefix("session") && $0.hasSuffix(".json"))
             }

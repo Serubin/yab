@@ -177,17 +177,26 @@ enum ManagerVaults {
                 guard let data = try? JSONEncoder().encode(arguments),
                       let literal = String(data: data, encoding: .utf8),
                       let isName = try? await page.run("window.__yabForms.prepareName(...\(literal))", in: .yab) as? Bool
-                else { done(.gone); return }
+                else { ApplePasswords.log.notice("fill: prepareName gave no answer"); done(.gone); return }
+                ApplePasswords.log.notice("fill: prepareName \(isName)")
                 if isName { pickedName = intent }
             }
-            guard current(), let secret = try? await selected.secret(login) else { done(.gone); return }
+            guard current(), let secret = try? await selected.secret(login) else {
+                ApplePasswords.log.notice("fill: no secret, still current \(current())")
+                done(.gone)
+                return
+            }
             // The manager may take a while (Touch ID, an app's approval):
             // the caret has to be where the login was matched still, the
             // same frame, or the page at the same origin, never wherever
             // it has gone since.
             let now = caret ? tab.fieldAddress : tab.address
             guard current(), sameOrigin(now, target), !caret || tab.fieldFrame?.token === frame?.token
-            else { done(.gone); return }
+            else {
+                ApplePasswords.log.notice("fill: field moved during the manager's question, current \(current())")
+                done(.gone)
+                return
+            }
             if login.provider == PasswordManagers.apple {
                 PasswordSaveDecision.remember(host: host, user: secret.user.isEmpty ? login.user : secret.user, password: secret.password)
             }

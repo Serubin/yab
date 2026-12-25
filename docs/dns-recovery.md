@@ -11,10 +11,13 @@ network policy, system configuration and extension proxy handling. WebKit's
 extension proxy implementation is separate (`ExtensionProxy.swift`). Nothing
 in this change changes resolver, proxy, certificate or address-family policy.
 
-ChromiumProcess deliberately passes `--disable-auto-reload`, to keep ordinary
-connection errors from producing hidden reload loops. That also stops Chrome's
-DNS recovery. The candidate adds three bounded retries of a failed HTTP(S)
-GET at 1, 5 and 60 seconds after successive DNS failures. It neither remembers
+ChromiumProcess passed `--disable-auto-reload` when this was written. Since
+2026-11-05 (4519c8610d) it does not: a failed page on screen is tried again by
+Chrome itself 1, 5 and 30 seconds after each failure, then ever more rarely
+(`NetErrorAutoReloader`), and `evals/golden/chromium_alpha_pages.py` holds it to
+that pace. The rest of this page is the candidate as it stood.
+
+It adds three bounded retries of a failed HTTP(S) GET at 1, 5 and 60 seconds after successive DNS failures. It neither remembers
 negative DNS answers nor flushes Chrome's cache. Non-DNS failures remain stopped.
 New accepted navigations, Stop, page retirement and helper loss cancel the
 pending retry; forms are excluded. The final delay allows Chrome's own negative

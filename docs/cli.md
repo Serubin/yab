@@ -90,10 +90,22 @@ yab every list
 
 Routines use this Mac's local time and run while Yab is open. If Yab was closed, a missed run
 happens once when it next opens. With an id from the list, use `every pause ID`, `every resume ID`,
-`every run ID` or `every remove ID`. Other schedules include `daily 9:00,18:00`, `monthly 1 9:00`,
+`every run ID`, `every remove ID` or `every edit ID --when "daily 9:00" --task "…" --name "…"` (any of
+the three). Other schedules include `daily 9:00,18:00`, `monthly 1 9:00`,
 `first monday 9:00`, `every 2 weeks mon 9:00` and `yearly oct 6 9:00`.
 
-9. Keep Yab available in the background:
+9. List and close tabs of the space on screen:
+
+```bash
+yab tabs list youtube
+yab tabs close 1a2b3c4d 5e6f7a8b
+```
+
+The close is `tabs.close`, the action agents use: ⌘Z in Yab brings the tabs back. A pinned or kept tab
+is refused without `--pinned`, which puts it to sleep in its place. `yab "close my YouTube tabs"` hands
+the choosing to an agent.
+
+10. Keep Yab available in the background:
 
 ```bash
 yab status

@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import OSLog
 import SwiftUI
 
 // Settings › Agents: Claude Code and Codex, connected to yab, and what they
@@ -917,10 +918,20 @@ final class AgentSetupModel: ObservableObject {
         for cli in clis {
             guard current(), let permit = permits[cli], let binary = Self.binary(cli, in: found) else { return }
             if cli == "gemini" {
+                // An Antigravity CLI from before ACP can't be checked or
+                // signed in from here: it opens its own screen, which needs
+                // a terminal, and every look waited out its limit.
+                let said = await Shell.timed(binary, ["--version"], env: found.env, limit: 10, permit: permit)
+                guard current() else { return }
+                Self.log.notice("gemini: \(binary, privacy: .public) says \(said.output.prefix(40), privacy: .public)")
+                if let version = Self.geminiVersion(said.output), Self.tooOld(version) {
+                    return fail(clis, Self.outdated(version), browser)
+                }
                 let account = GeminiAccount.shared
                 account.enabled = true
                 await account.look(fresh: true, permit: permit)
                 guard current() else { return }
+                Self.log.notice("gemini: looked, ready \(account.ready), said \(account.lastSaid ?? "-", privacy: .public)")
                 if !account.ready || account.choice.map({ $0.source != .mac }) == true {
                     flow = .signingIn(cli)
                     page = .yab
@@ -963,15 +974,17 @@ final class AgentSetupModel: ObservableObject {
             if now { didConnect(cli); continue }
             if previous.usual { signedIn[cli] = false }
             var candidate = plans.prepareSignIn(cli, replacing: previous.id)
-            let env = plans.env(candidate, base: found.env)
+            var env = plans.env(candidate, base: found.env)
+            var token: String?
             flow = .signingIn(cli)
             page = .opening
             // Ten minutes at most (YAB_SIGNIN_LIMIT in a test world).
-            let end = await Agents.shared.connect(cli, binary: binary, env: env, in: browser, permit: permit) { [weak self] place in
+            let end = await Agents.shared.connect(cli, binary: binary, env: env, in: browser, permit: permit, year: { token = $0 }) { [weak self] place in
                 guard let self, current(), self.flow == .signingIn(cli) else { return }
                 self.page = place
             }
             guard current() else { return }
+            if end == .signedIn { plans.took(token, &candidate); env = plans.env(candidate, base: found.env) }
             if end != .signedIn { await plans.discardSignIn(candidate, binary: binary, base: found.env, permit: permit) }
             guard current() else { return }
             page = nil
@@ -1122,6 +1135,7 @@ final class AgentSetupModel: ObservableObject {
         let found = await Shell.find(fresh: true)
         guard attempt == mine else { return }
         self.found = found
+        Self.log.notice("install \(cli, privacy: .public): found \(Self.binary(cli, in: found) ?? "nothing", privacy: .public), late \(found.late)")
         // Here already, pressed while Yab was still looking: connect it.
         if Self.binary(cli, in: found) != nil {
             picks = [cli]
@@ -1152,6 +1166,7 @@ final class AgentSetupModel: ObservableObject {
         }
         // Not from here: the command to paste, and a look every couple of
         // seconds until it is there.
+        Self.log.notice("install \(cli, privacy: .public): by hand in Terminal")
         installByHand = true
         slow = false
         NSPasteboard.general.clearContents()
@@ -1183,6 +1198,28 @@ final class AgentSetupModel: ObservableObject {
     }
 
     /// Where its installers put it, looked at without a shell.
+    /// The oldest Antigravity CLI Yab can drive: ACP, `-p` with JSON output,
+    /// and a sign-in without a terminal of its own.
+    nonisolated static let geminiOldest = [1, 4, 0]
+    /// Connect's steps, never a key, an address or a token.
+    nonisolated static let log = Logger(subsystem: "dev.serafim.fast", category: "AgentSetup")
+
+    /// The version `agy --version` says, its numbers only: "1.5.31".
+    nonisolated static func geminiVersion(_ output: String) -> [Int]? {
+        guard let range = output.range(of: #"\d+\.\d+(\.\d+)?"#, options: .regularExpression) else { return nil }
+        return output[range].split(separator: ".").compactMap { Int($0) }
+    }
+
+    nonisolated static func tooOld(_ version: [Int]) -> Bool {
+        for (have, need) in zip(version + [0, 0, 0], geminiOldest) where have != need { return have < need }
+        return false
+    }
+
+    nonisolated static func outdated(_ version: [Int]) -> String {
+        "Antigravity CLI \(version.map(String.init).joined(separator: ".")) is too old for Yab. "
+            + "Update it in Terminal with \(install("gemini")), then press Connect again."
+    }
+
     static func onDisk(_ cli: String) -> Bool {
         let home = AgentSetup.home.path
         let cli = cli == "gemini" ? "agy" : cli
@@ -1305,7 +1342,9 @@ final class AgentSetupModel: ObservableObject {
             let left = Self.clis.filter { connected($0) && !clis.contains($0) }
             await AgentSetup.remove(found, only: Set(clis + (left.isEmpty ? ["command"] : [])), disconnects: disconnects)
             guard attempt == mine, disconnects.values.allSatisfy({ $0.valid }) else { return }
-            // A key Yab connected goes with it; a plan's sign-in stays the CLI's.
+            // A key or a year's token Yab holds goes with it; a plan's
+            // sign-in stays the CLI's.
+            if clis.contains("claude") { _ = disconnects["claude"]?.commit { PlanAccounts.shared.dropTokens() } }
             let keyed = clis.filter { AgentKey.keyed($0) }
             for cli in keyed {
                 if cli == "claude" {

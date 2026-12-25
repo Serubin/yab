@@ -83,6 +83,10 @@ final class ChromiumExtensions: ObservableObject {
         var hasOpenPages: Bool {
             views?.contains { !["EXTENSION_SERVICE_WORKER_BACKGROUND", "EXTENSION_BACKGROUND_PAGE"].contains($0) } ?? false
         }
+        /// Whether it may be turned off and on for the action hook now: not
+        /// under a page of its own, nor under its popup, which Chrome's list
+        /// leaves out and which that reload closes.
+        func hookMayReload(popupUp: Bool) -> Bool { !hasOpenPages && !popupUp }
         var enabled: Bool { state == "ENABLED" }
         var storeRow: ChromiumStoreInstalls.Row { .init(id: id, version: version, location: location, path: path) }
         /// Its manifest's commands, each with the key Chrome gave it.
@@ -440,6 +444,7 @@ final class ChromiumExtensions: ObservableObject {
         let nativeRoot = Store.file("Chromium")
         let nativeFolders = ChromiumNativeHosts.folders()
         await Task.detached(priority: .userInitiated) {
+            guard !ChromiumNativeHosts.reachingHosts([id: folder.path]).isEmpty else { return }
             ChromiumNativeHosts.adopt(installed: [id], dataRoot: nativeRoot, folders: nativeFolders)
         }.value
         try await put(folder, id: id)

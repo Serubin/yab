@@ -32,6 +32,10 @@ final class ColumnGrip {
     var pressed: ((NSPoint) -> Void)?
     var released: (() -> Void)?
     var changed: ((ColumnGrip) -> Void)?
+    /// Every let-go of the button in the page's window, heard before the
+    /// drag it ends: the pointer is there now, though the page's tracking
+    /// area heard no move while the button was down (ColumnPage.point).
+    var letGo: ((NSEvent) -> Void)?
     private var monitor: Any?
     /// What it heard, for the bench.
     var heard: [String: Int] = [:]
@@ -111,6 +115,7 @@ final class ColumnGrip {
                 return event
             }
         case .leftMouseUp:
+            letGo?(event)
             let was = state
             guard was != .idle else { return event }
             now = point
@@ -180,7 +185,7 @@ final class ColumnHand: NSObject {
 
     // MARK: SideBar's drag state
 
-    private(set) var dragging: Tab.ID?
+    private(set) var dragging: Tab.ID? { didSet { letGo(oldValue != nil) } }
     private var from = 0
     private var travel: CGFloat = 0
     private var target = 0
@@ -188,14 +193,14 @@ final class ColumnHand: NSObject {
     private var landedFor = 0
     private var fromSlot = 0
     private var sinking: Tab.ID?
-    private(set) var pinDragging: Tab.ID?
+    private(set) var pinDragging: Tab.ID? { didSet { letGo(oldValue != nil) } }
     private var pinFrom = 0
     private var pinTravel: CGSize = .zero
     private var pinGoal = 0
     private var resting: Tab.ID?
     private var carry: Carry?
-    private var settling: Tab.ID?
-    private var herd: Herd?
+    private var settling: Tab.ID? { didSet { letGo(oldValue != nil) } }
+    private var herd: Herd? { didSet { letGo(oldValue != nil) } }
     private var decked: Tab.ID?
     private var torn: Tab.ID?
     private var herdKept = false
@@ -234,7 +239,7 @@ final class ColumnHand: NSObject {
     private var formingNest: Nest?
     private var formingPointerY: CGFloat?
     private var choicePreviousActive: Tab.ID?
-    private var carrying: NestCarry?
+    private var carrying: NestCarry? { didSet { letGo(oldValue != nil) } }
     private var nestTravel: CGFloat = 0
     private var pressedPin: Tab.ID?
     /// Where the press began and where the hand is, in the column's space
@@ -304,6 +309,16 @@ final class ColumnHand: NSObject {
         grip.changed = { [weak self] grip in self?.moved(grip) }
         grip.pressed = { [weak self] point in self?.press(point) }
         grip.released = { [weak self] in self?.unpress() }
+        grip.letGo = { [weak self] event in self?.page.point(event) }
+    }
+
+    /// The hand let go of the last thing it held: the row under the pointer
+    /// is the column's to say again (ColumnPage.point, which says none while
+    /// the hand holds). A settle or a drop that lays no rows afterwards left
+    /// the row under the pointer dark, its cross gone, until the pointer
+    /// moved (register 1239).
+    private func letGo(_ held: Bool) {
+        if held, !holding { page.point() }
     }
 
     deinit { scrollTimer?.invalidate() }

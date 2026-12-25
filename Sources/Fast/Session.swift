@@ -160,7 +160,7 @@ enum Session {
     private static func readFile(_ file: URL) -> Shape {
         // No row yet, a new space's or one an import is filling: none in
         // front, so what is put in it is not woken for it either.
-        guard let data = try? Data(contentsOf: file) else { return Shape(tabs: [], front: nil) }
+        guard let data = Store.contents(of: file) else { return Shape(tabs: [], front: nil) }
         guard let shape = try? JSONDecoder().decode(Shape.self, from: data) else {
             // A file that's there but won't decode is not the same as no
             // file: something wrote it, and overwriting it on the next save

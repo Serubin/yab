@@ -1423,12 +1423,43 @@ final class Extensions: NSObject, ObservableObject {
         await task.value
     }
 
+    /// What its extensions' files were as each last loaded, and WebKit's
+    /// memory of them cleared when they are others.
+    lazy var fileCache = ExtensionFileCache { [weak self] in await self?.forgetLoadedFiles() }
+
+    /// The memory cache alone, in every store pages load this sign-in's
+    /// extensions' files in: its own, and those of the private tabs open now
+    /// that were made with its controller (Settings, "Allow in private
+    /// tabs"). Nothing on disk, no cookies, no storage; open pages stay as
+    /// they are, playing or half filled in. The tabs of these stores lose
+    /// WebKit's page cache, so Back loads its page again.
+    ///
+    /// WebKit can't be asked for one extension's files alone: its records
+    /// leave out every origin but http, https and file
+    /// (WebsiteDataRecord::displayNameForOrigin), unless a private switch for
+    /// the whole app puts all of them in every list of sites' data.
+    private func forgetLoadedFiles() async {
+        var stores = [store]
+        for tab in BrowserWindows.shared.browsers.flatMap({ $0.tabs + $0.parkedTabs }) {
+            guard let made = tab.madeExtensionController, made === controller,
+                  !stores.contains(where: { $0 === tab.pageStore }) else { continue }
+            stores.append(tab.pageStore)
+        }
+        for store in stores {
+            await store.removeData(ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
+        }
+    }
+
     private func loadOnce(_ item: Installed) async -> Bool {
         do {
             // Made while the extension is read, not after it.
             let keeping = Task { await keepOneLoaded() }
             let found = try await read(item.id)
             await keeping.value
+            // Other files than it last ran, whatever changed them: WebKit
+            // lets go of the old ones first (ExtensionFileCache).
+            let folder = Extensions.folder(for: item.id)
+            let files = await fileCache.ready(item.id, in: folder)
             guard installed.contains(where: { $0.id == item.id && $0.enabled }) else { return false }
             // Updated for another sign-in while this one's list wasn't read:
             // the version its folder has now.
@@ -1479,6 +1510,7 @@ final class Extensions: NSObject, ObservableObject {
                 if signIn == nil { ExtensionRules.forget(item.id, owner: controller) }
                 throw error
             }
+            fileCache.loaded(item.id, files, in: folder)
             if starting.contains(item.id) { Startup.note("extension " + item.name, ms: (CACurrentMediaTime() - began) * 1000) }
             openTold(in: context)
             applyKeys(context)
@@ -2622,6 +2654,7 @@ final class Extensions: NSObject, ObservableObject {
         save()
         if !elsewhere {
             try? FileManager.default.removeItem(at: Extensions.folder(for: id))
+            try? FileManager.default.removeItem(at: ExtensionFiles.kept(id))
             if let native = ChromiumExtensionPackages.existingUnpacked(id) { try? FileManager.default.removeItem(at: native) }
         }
         forgetData(of: id, context: context)
@@ -3224,40 +3257,55 @@ final class Extensions: NSObject, ObservableObject {
               version != item.version
         else { return }
         do {
-            let zip = try Crx.verifiedZip(try await Crx.fetch(item.id), id: item.id)
-            let staged = Extensions.folder.appendingPathComponent(".staging-\(item.id)", isDirectory: true)
-            try Crx.unpack(zip, into: staged)
-            try ExtensionShims.prepare(staged, fresh: true)
-            let found = try await WKWebExtension(resourceBaseURL: staged)
-            // Everything it could do, sites included, against what it was
-            // allowed when it was added or last asked about.
-            let wants = Set(Extensions.grants(found, in: staged))
-            let more = wants.subtracting(item.permissions)
-            if !more.isEmpty {
-                guard await ask(Question(
-                    title: "\(item.name)’s update wants more",
-                    detail: "Until you say yes, the version you have keeps running. Updated, it could also:",
-                    lines: Extensions.describe(found, in: staged, only: more),
-                    icon: ExtensionIconShape.rounded(found.icon(for: CGSize(width: 64, height: 64))),
-                    yes: "Update", no: "Not Now", place: .plain
-                )) else {
-                    try? FileManager.default.removeItem(at: staged)
-                    return
-                }
-            }
-            for other in Extensions.all { other.unload(item.id) }
-            ExtensionShims.clearMenus(item.id)
-            let target = Extensions.folder(for: item.id)
-            try? FileManager.default.removeItem(at: target)
-            try FileManager.default.moveItem(at: staged, to: target)
-            let grants = Extensions.grants(found, in: target)
-            for other in Extensions.all where other.installed.contains(where: { $0.id == item.id }) {
-                await other.updated(item.id, version: found.version ?? version, grants: grants)
-            }
-            Extensions.updatedUnread(item.id, version: found.version ?? version, grants: grants)
+            try await take(try await Crx.fetch(item.id), version: version, for: item)
         } catch {
             NSLog("Extensions: update of %@ failed: %@", item.id, error.localizedDescription)
         }
+    }
+
+    /// Test-only: an update from a package on disk. Only the store's answer
+    /// and the download are left out; the signature is still checked.
+    func updateFrozen(_ id: String, from source: URL) async throws {
+        guard Store.testing, let item = installed.first(where: { $0.id == id }), item.fromStore, item.wants == nil
+        else { throw Crx.Refused.notAnID }
+        try await take(try Data(contentsOf: source), version: item.version, for: item)
+    }
+
+    /// An update's package, checked, asked about if it wants more, and
+    /// swapped in for every sign-in that has it. `version`: what the store
+    /// called it, for a package that doesn't say.
+    private func take(_ crx: Data, version: String, for item: Installed) async throws {
+        let zip = try Crx.verifiedZip(crx, id: item.id)
+        let staged = Extensions.folder.appendingPathComponent(".staging-\(item.id)", isDirectory: true)
+        try Crx.unpack(zip, into: staged)
+        try ExtensionShims.prepare(staged, fresh: true)
+        let found = try await WKWebExtension(resourceBaseURL: staged)
+        // Everything it could do, sites included, against what it was
+        // allowed when it was added or last asked about.
+        let wants = Set(Extensions.grants(found, in: staged))
+        let more = wants.subtracting(item.permissions)
+        if !more.isEmpty {
+            guard await ask(Question(
+                title: "\(item.name)’s update wants more",
+                detail: "Until you say yes, the version you have keeps running. Updated, it could also:",
+                lines: Extensions.describe(found, in: staged, only: more),
+                icon: ExtensionIconShape.rounded(found.icon(for: CGSize(width: 64, height: 64))),
+                yes: "Update", no: "Not Now", place: .plain
+            )) else {
+                try? FileManager.default.removeItem(at: staged)
+                return
+            }
+        }
+        for other in Extensions.all { other.unload(item.id) }
+        ExtensionShims.clearMenus(item.id)
+        let target = Extensions.folder(for: item.id)
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.moveItem(at: staged, to: target)
+        let grants = Extensions.grants(found, in: target)
+        for other in Extensions.all where other.installed.contains(where: { $0.id == item.id }) {
+            await other.updated(item.id, version: found.version ?? version, grants: grants)
+        }
+        Extensions.updatedUnread(item.id, version: found.version ?? version, grants: grants)
     }
 
     /// The copy an extension's popup page is loaded from, beside it.

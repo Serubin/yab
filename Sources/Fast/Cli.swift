@@ -61,12 +61,14 @@ enum Cli {
             // A routine only when what follows reads as one: "yab every
             // morning check my mail" is a task.
             let when = Routines.leading(rest) != nil
-            return fits(["list", "remove", "run", "pause", "resume"]) || when ? "every" : ""
+            return fits(["list", "remove", "run", "pause", "resume", "edit"]) || when ? "every" : ""
         case "mail": return rest.first?.lowercased() == "flush" || CliFiles.mailWords(words) ? first : ""
         // "yab files search lease"; "yab files from last week" is a task.
         case "files": return CliFiles.filesWords(words) ? first : ""
         // "yab settings show theme"; "yab settings make it dark" is a task.
         case "settings": return fits(CliSettings.verbs) ? first : ""
+        // "yab tabs close 1a2b3c4d"; "yab tabs close the old ones" is a task.
+        case "tabs": return CliTabs.fits(words) ? first : ""
         case "setup", "remove": return words.allSatisfy { ["claude", "codex", "cursor", "command"].contains($0.lowercased()) } ? first : ""
         default: return first
         }
@@ -139,6 +141,8 @@ enum Cli {
             CliFiles.run("files", rest)
         case "settings":
             CliSettings.run(rest)
+        case "tabs":
+            CliTabs.run(rest)
         case "-h", "--help", "help":
             print(usage)
             exit(0)
@@ -226,7 +230,10 @@ enum Cli {
           \(c) every list                    list routine ids and schedules
           \(c) every run ID                  run a routine now
           \(c) every pause ID                pause a routine; every resume ID enables it
+          \(c) every edit ID [--when "daily 9:00"] [--task "…"] [--name "…"]  change a routine
           \(c) every remove ID               remove a routine
+          \(c) tabs [list [WORDS]] [--json]  list the open tabs of the space on screen
+          \(c) tabs close ID... [--pinned]   close them; ⌘Z in Yab brings them back
           \(c) status [--json]               check whether Yab is running and what it is doing
           \(c) serve [--no-person]           keep Yab running in the background
           \(c) serve --stop                  stop Yab, including active tasks
@@ -490,6 +497,13 @@ enum Cli {
             _ = ask(["do": "agent-routine-turn", "id": words[1], "on": verb == "resume"])
             print(verb == "pause" ? "Paused: kept, not run." : "Resumed: it runs at its next time.")
             exit(0)
+        case "edit":
+            guard let edit = routineEdit(Array(words.dropFirst())) else {
+                fail("usage: \(AgentSetup.command) every edit ID [--when \"weekdays 9:00\"] [--task \"what to do\"] [--name \"title\"]", code: 2)
+            }
+            let got = ask(edit.merging(["do": "agent-routine-edit"]) { a, _ in a })
+            print("Changed: \(got["name"] ?? "") · \(got["when"] ?? "")")
+            exit(0)
         case "remove", "run":
             guard words.count > 1 else { fail("usage: \(AgentSetup.command) every \(verb) ID", code: 2) }
             let got = ask(["do": verb == "remove" ? "agent-routine-remove" : "agent-routine-run", "id": words[1]])
@@ -505,6 +519,19 @@ enum Cli {
             print("Routine \(got["id"] ?? "") set for \(got["when"] ?? when). It runs while Yab is open; what it finds comes to your new tab.")
             exit(0)
         }
+    }
+
+    /// The change `every edit` asks for, from the words after it; nil when
+    /// they name no routine, nothing to change, or a flag it doesn't have.
+    static func routineEdit(_ words: [String]) -> [String: String]? {
+        let keys = ["--when": "when", "--task": "prompt", "--name": "title"]
+        guard let id = words.first, !id.hasPrefix("-"), words.count >= 3, words.count % 2 == 1 else { return nil }
+        var out = ["id": id]
+        for at in stride(from: 1, to: words.count, by: 2) {
+            guard let key = keys[words[at]], out[key] == nil else { return nil }
+            out[key] = words[at + 1]
+        }
+        return out
     }
 
     private static func skills(_ args: [String]) -> Never {

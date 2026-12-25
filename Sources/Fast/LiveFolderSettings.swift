@@ -94,8 +94,10 @@ struct LiveFoldersSettings: View {
             }
         }
         .onAppear { reload() }
-        .onReceive(browser.changes(\.tabs)) { _ in DispatchQueue.main.async { reload() } }
-        .onReceive(browser.changes(\.spaceID)) { _ in DispatchQueue.main.async { reload() } }
+        // onAppear loads the current values. Each redraw subscribes to a new
+        // publisher that replays them, which would schedule another redraw.
+        .onReceive(browser.changes(\.tabs).dropFirst()) { _ in DispatchQueue.main.async { reload() } }
+        .onReceive(browser.changes(\.spaceID).dropFirst()) { _ in DispatchQueue.main.async { reload() } }
         .onReceive(folders.$empties) { _ in DispatchQueue.main.async { reload() } }
         .onReceive(live.$states) { _ in DispatchQueue.main.async { reload() } }
         .onReceive(NotificationCenter.default.publisher(for: Session.written)) { _ in reload() }

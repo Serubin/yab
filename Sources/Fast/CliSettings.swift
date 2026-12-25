@@ -177,7 +177,7 @@ enum CliSettings {
 
     private static func operation(of result: [String: Any]) -> String? { native(result)?["operationId"] as? String }
 
-    private static func native(_ result: [String: Any]) -> [String: Any]? {
+    static func native(_ result: [String: Any]) -> [String: Any]? {
         guard let data = CliExec.words(result).data(using: .utf8) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
     }

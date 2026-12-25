@@ -1310,6 +1310,10 @@ final class StageView: NSView {
         let turned = self.owner != nil && owner != self.owner
         let left = self.owner
         self.owner = owner
+        // Shown ahead of SwiftUI (`earlyChromium`), the stage still had the
+        // device of the tab it leaves: `settle` told the coming page to be
+        // that device, and nothing told it to stop.
+        if turned, let tab { device = tab.device }
         let old = wanted
         if old !== page { pinned = sidebarPin }
         // SwiftUI may deliver the same page again while it is waiting for

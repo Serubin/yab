@@ -127,6 +127,61 @@ struct ColumnPointedTests {
         }
     }
 
+    private final class EventSurface: NSView {
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseDragged(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {}
+    }
+
+    /// A row carried down the column and let go: the button comes up over
+    /// the row now standing there, the pointer still. That row lights, not
+    /// the one now standing where the press began (the last place the
+    /// page's tracking area heard the pointer move).
+    @Test func theRowLetGoUnderAStillPointerLights() throws {
+        try world { w in
+            let width = w.browser.prefs.sideWidth
+            w.browser.prefs.sideWidth = 240
+            defer { w.browser.prefs.sideWidth = width }
+            let page = w.page, browser = w.browser, window = w.window
+            @MainActor func lay() {
+                page.live(ColumnLayout.live(browser), head: ColumnLayout.head(browser),
+                          frame: .init(lead: ColumnLayout.lead(browser, pins: browser.pinCellCount), footRoom: 0, top: 36, foot: false),
+                          look: .init(tone: nil, scheme: .light, titleSize: 13, grain: 0))
+                page.layoutSubtreeIfNeeded()
+            }
+            @MainActor func send(_ type: NSEvent.EventType, _ point: CGPoint) throws {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: page.convert(point, to: nil), modifierFlags: [],
+                                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                            context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+                // A move reaches the page through its tracking area; the
+                // press, the drag and the let-go through the window.
+                if type == .mouseMoved { page.point(event) } else { NSApp.sendEvent(event) }
+            }
+            lay()
+            page.addSubview(EventSurface(frame: page.bounds), positioned: .above, relativeTo: nil)
+            let held = w.tabs[0]
+            let start = CGPoint(x: 120, y: try #require(page.rowMiddle(held.id.uuidString)))
+            let end = CGPoint(x: 120, y: try #require(page.rowMiddle(w.tabs[2].id.uuidString)))
+            try #require(end.y < page.rowsClip.maxY, "both rows in sight")
+            try send(.mouseMoved, start)
+            #expect(page.pointedID == held.id.uuidString)
+            try send(.leftMouseDown, start)
+            try send(.leftMouseDragged, end)
+            try #require(page.hand.dragging == held.id, "the row is in the hand")
+            try send(.leftMouseUp, end)
+            lay()
+            #expect(page.hand.dragging == nil)
+            @MainActor func row(at y: CGFloat) -> String? {
+                page.items.first { item in
+                    item.tab != nil && page.rowMiddle(item.id).map { abs($0 - y) < item.height / 2 } == true
+                }?.id
+            }
+            let under = try #require(row(at: end.y))
+            #expect(page.pointedID == under, "the row under the pointer where the button came up")
+            #expect(page.pointedID != row(at: start.y), "not the row where the press began")
+        }
+    }
+
     @Test(arguments: [Flank.left, .right])
     func aLayerHiddenColumnCannotOwnThePointer(flank: Flank) throws {
         try world { w in

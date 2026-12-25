@@ -70,12 +70,31 @@ struct HoardActionMenuTests {
         }
     }
 
+    /// Cards a hover brought up wait for the column to take them, so the
+    /// column may not wait for them; a click's cards and a menu keep it.
+    @Test func onlyHeldCardsOrTheirMenuKeepTheColumnOut() async throws {
+        try await world { stack, _, _, menu, _ in
+            #expect(stack.holdsColumn)
+            stack.floating = { true }
+            stack.release()
+            #expect(stack.isVisible && !stack.holdsColumn)
+            ActionMenu.show(menu, in: stack, at: NSPoint(x: -30_000, y: -30_000), up: false)
+            #expect(stack.holdsColumn)
+        }
+    }
+
     @Test func unrelatedMenuDoesNotHoldThisStack() async throws {
         try await world { stack, window, _, menu, closed in
             ActionMenu.show(menu, in: window, at: NSPoint(x: -30_000, y: -30_000), up: false)
             try #require(ActionMenu.isOpen(in: window) && !ActionMenu.isOpen(in: stack))
+            let released = ContinuousClock.now
             stack.release()
-            try await Task.sleep(for: .milliseconds(140))
+            // Held by the menu it would never go; how soon it goes is not
+            // this test's to say, a busy Mac fires the stack's timer late.
+            while closed.value == 0, ContinuousClock.now - released < .seconds(2) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            print("HOARD_MENU_CLOSED after=\(ContinuousClock.now - released) closed=\(closed.value) menu=\(ActionMenu.isOpen(in: window))")
             #expect(closed.value == 1)
             #expect(!stack.phase.out)
         }

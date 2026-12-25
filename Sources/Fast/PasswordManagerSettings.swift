@@ -79,7 +79,7 @@ struct PasswordManagersSection: View {
         } footer: {
             SettingsNote(note)
         }
-        .onAppear { connections.look(); connections.lookAround(); managers.refresh() }
+        .onAppear { connections.look(); connections.lookAround(inBrowsers: true); managers.refresh() }
     }
 }
 

@@ -117,7 +117,9 @@ final class ColumnPage: NSView {
     /// and after a wheel's step the row lit was the one the pointer had
     /// been on (register 1239, 6 people). One tracking area over the page,
     /// and the row worked out again from where the pointer is whenever the
-    /// pointer moves or the rows are laid, a scroll's step included.
+    /// pointer moves or the rows are laid, a scroll's step included, and
+    /// when the hand lets go (ColumnHand.letGo): where the button came up
+    /// is where the pointer is, though no move was heard while it was down.
     private(set) var pointedID: String?
     private let pointerWatch = PointerWatch()
     /// Where the pointer was last heard over the page, in the window; nil

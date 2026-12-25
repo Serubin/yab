@@ -548,14 +548,19 @@
   // What yab put in shows for a moment, a pale yellow that fades back
   // to the box's own ground, as Safari does: the one trace of a fill,
   // with nothing said. An animation of the box's own, so the page's
-  // styles are never touched.
+  // styles are never touched. Each box's last fade is kept for as long as
+  // the box is on the page: Chromium points at a background's animation
+  // weakly, even after it ends, and ends the page's process when the
+  // background changes after that animation was collected (boost-editor.js).
+  var glows = new Map();
   function glow(el) {
     if (!el.animate) return;
+    glows.forEach(function (_, e) { if (!e.isConnected) glows.delete(e); });
     try {
       var ground = getComputedStyle(el).backgroundColor;
       var tint = 'rgba(255, 204, 0, 0.24)';
-      el.animate([{ backgroundColor: tint }, { backgroundColor: tint, offset: 0.5 }, { backgroundColor: ground }],
-                 { duration: 1500, easing: 'ease-out' });
+      glows.set(el, el.animate([{ backgroundColor: tint }, { backgroundColor: tint, offset: 0.5 }, { backgroundColor: ground }],
+                               { duration: 1500, easing: 'ease-out' }));
     } catch (e) {}
   }
   // A menu: the option whose value or words are what is meant, "US",

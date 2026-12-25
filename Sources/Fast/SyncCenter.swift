@@ -1512,10 +1512,10 @@ final class SyncCenter: ObservableObject {
     private func takeWallet(_ records: [SyncKit.Record], contextEpoch: String = ContextPrivacy.shared.epoch) {
         guard SyncWallet.on, let seal else { return }
         walletEpoch += 1
-        walletQueue.async {
+        walletQueue.async { [weak self] in
             // Nothing written in and nothing here newer: nothing to read back.
             guard SyncWallet.write(records, seal: seal, contextEpoch: contextEpoch) else { return }
-            DispatchQueue.main.async { [weak self] in self?.changed(SyncWallet.login) }
+            DispatchQueue.main.async { self?.changed(SyncWallet.login) }
         }
     }
 

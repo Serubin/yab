@@ -393,6 +393,42 @@ extension PasswordAutofillTests {
         }
     }
 
+    // Filled from a password manager's row, emptied by hand, and picked
+    // again: the manager's Touch ID can blur the page before the fill.
+    @Test @MainActor func aClearedPasswordFillsAgainFromAPickedRow() async throws {
+        let (web, messages) = try await Self.page(Self.signIn)
+        for blur in [false, true] {
+            let focus = try await Self.focus("pass", in: web, messages: messages)
+            let document = try #require(focus["document"] as? String)
+            let field = try #require(focus["field"] as? String)
+            #expect(await Self.inYab("window.__yabForms.prepareName('pick','\(document)','\(field)') === false", web: web))
+            if blur { _ = try await web.evaluateJavaScript("document.activeElement.blur(); true") }
+            #expect(await Self.fill(web, focus: [:], password: "secret"))
+            #expect(try await web.evaluateJavaScript("document.getElementById('pass').value") as? String == "secret")
+            _ = try await web.evaluateJavaScript("""
+            (() => { const pass = document.getElementById('pass'); pass.focus(); pass.select();
+            document.execCommand('delete'); pass.blur(); })(); true
+            """)
+            #expect(try await web.evaluateJavaScript("document.getElementById('pass').value") as? String == "")
+        }
+    }
+
+    // With no frames drawn (a covered window, right after Touch ID), a
+    // password deleted is still told at once, so its list comes back.
+    @Test @MainActor func anEmptiedPasswordIsToldWithoutAFrame() async throws {
+        let (web, messages) = try await Self.page(Self.signIn)
+        let focus = try await Self.focus("pass", in: web, messages: messages)
+        #expect(await Self.fill(web, focus: focus))
+        _ = try await web.evaluateJavaScript("window.requestAnimationFrame = function () { return 0 }; true", in: nil, in: Web.world)
+        messages.focus = nil
+        _ = try await web.evaluateJavaScript("""
+        (() => { const pass = document.getElementById('pass'); pass.select(); document.execCommand('delete'); })(); true
+        """)
+        for _ in 0..<40 where messages.focus == nil { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(messages.focus?["empty"] as? Bool == true)
+        #expect(messages.focus?["secret"] as? Bool == true)
+    }
+
     @Test @MainActor func unrelatedDOMChangesDoNotScanTheDocument() async throws {
         let (web, _) = try await Self.page("<main id='feed'></main>", first: """
         window.formScans = 0;

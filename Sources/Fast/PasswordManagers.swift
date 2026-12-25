@@ -168,17 +168,17 @@ enum PasswordManagers {
         return Connections.shared.here[provider.id]
     }
 
-    /// Each manager's app on this Mac, else its extension in another
-    /// browser, in found()'s words. LaunchServices and other browsers'
-    /// folders: never on the main thread.
-    nonisolated static func lookAround(in sources: [Chromium.Source]) -> [String: String] {
-        var out: [String: String] = [:]
-        var rest: [String] = []
-        for provider in providers where provider.id != apple {
-            if appHere(provider) { out[provider.id] = appFound } else { rest.append(provider.id) }
-        }
-        for (id, browser) in inBrowsers(rest, in: sources) { out[id] = "In \(browser)" }
-        return out
+    /// The managers whose app is on this Mac, asked of LaunchServices and
+    /// the Applications folders, never of another app's data: safe at launch,
+    /// though never on the main thread.
+    nonisolated static func appsHere() -> Set<String> {
+        Set(providers.filter { $0.id != apple && appHere($0) }.map(\.id))
+    }
+
+    /// What is on this Mac in found()'s words: a manager's app, else its
+    /// extension in another browser (`browsers`, id to the browser's name).
+    nonisolated static func here(apps: Set<String>, browsers: [String: String]) -> [String: String] {
+        browsers.mapValues { "In \($0)" }.merging(apps.map { ($0, appFound) }) { _, app in app }
     }
 
     /// The first of these browsers holding each extension in a profile:
@@ -487,11 +487,16 @@ extension PasswordManagers {
         /// Managers on this Mac outside Yab, by id: "App on this Mac" or
         /// "In Arc" (lookAround). Read by found(), filled off the main thread.
         @Published private(set) var here: [String: String] = [:]
-        private var looking = false
-        private var lookAgain = false
+        /// What other browsers were seen to hold the last time they were read.
+        private var inBrowsers: [String: String] = [:]
+        private(set) var looking = false
+        /// A look asked for while one runs, and whether it reads browsers.
+        private var lookAgain: Bool?
+        private let browsers: @Sendable () -> [Chromium.Source]
         private var watching: [AnyCancellable] = []
 
-        init() {
+        init(browsers: @escaping @Sendable () -> [Chromium.Source] = { PasswordManagers.browsersHere }) {
+            self.browsers = browsers
             let data = Store.settings.data(forKey: Self.key)
             list = (data.flatMap { try? JSONDecoder().decode([Connection].self, from: $0) } ?? [])
                 .filter { PasswordManagers.provider($0.provider) != nil }
@@ -503,8 +508,9 @@ extension PasswordManagers {
         func connection(_ id: String) -> Connection? { list.first { $0.provider == canonical(id) } }
 
         /// Looks again when an extension comes or goes and when Yab comes
-        /// back to the front (an app installed meanwhile), besides
-        /// Settings › Passwords opening.
+        /// back to the front (an app installed meanwhile): for apps only.
+        /// This runs at every launch, and macOS asks the person, or tells
+        /// them Yab was blocked, when another browser's folder is read.
         private func watch() {
             lookAround()
             watching = [
@@ -516,20 +522,28 @@ extension PasswordManagers {
         }
 
         /// What is on this Mac outside Yab, looked for off the main thread;
-        /// a call while one runs looks once more after it.
-        func lookAround() {
-            if looking { lookAgain = true; return }
+        /// a call while one runs looks once more after it. `inBrowsers` reads
+        /// other browsers' folders too, so only where the person came to see
+        /// their managers: the welcome and Settings › Passwords. Any other
+        /// look keeps what was last seen there.
+        func lookAround(inBrowsers reads: Bool = false) {
+            if looking { lookAgain = lookAgain == true || reads; return }
             looking = true
+            let browsers = self.browsers
             Task.detached(priority: .userInitiated) { [weak self] in
-                let found = PasswordManagers.lookAround(in: PasswordManagers.browsersHere)
-                await self?.landed(found)
+                let apps = PasswordManagers.appsHere()
+                let rest = PasswordManagers.providers.map(\.id).filter { $0 != PasswordManagers.apple && !apps.contains($0) }
+                let seen = reads ? PasswordManagers.inBrowsers(rest, in: browsers()) : nil
+                await self?.landed(apps, seen)
             }
         }
 
-        private func landed(_ found: [String: String]) {
+        private func landed(_ apps: Set<String>, _ seen: [String: String]?) {
+            if let seen { inBrowsers = seen }
+            let found = PasswordManagers.here(apps: apps, browsers: inBrowsers)
             if found != here { here = found }
             looking = false
-            if lookAgain { lookAgain = false; lookAround() }
+            if let reads = lookAgain { lookAgain = nil; lookAround(inBrowsers: reads) }
         }
 
         /// Which unlock passwords are there, read without their values.

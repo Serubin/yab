@@ -75,7 +75,7 @@ final class Bench {
     nonisolated static let unattended: Set<String> = [
         "agent-attach", "agent-caps", "agents", "agent-run", "agent-wait", "agent-stop", "agent-steer", "agent-queue",
         "agent-reply", "agent-browse", "agent-memory-read", "agent-memory-search", "agent-routines", "agent-routine-add",
-        "agent-routine-remove", "agent-routine-run", "app-status", "app-quit", "app-serve", "app-import",
+        "agent-routine-remove", "agent-routine-run", "agent-routine-turn", "agent-routine-edit", "app-status", "app-quit", "app-serve", "app-import",
     ]
     /// What a caller that isn't Yab may ask: whether one is running, and which.
     nonisolated static let anyone: Set<String> = ["app-status"]
@@ -562,9 +562,10 @@ final class Bench {
         if let refusal = ContextConsent.preflight(request) { answer(["error": refusal]); return }
         let contextEpoch = ContextPrivacy.shared.epoch
         // A task's watcher gets its result after the task ends: the end
-        // closes the admission this answer would otherwise be held to.
-        let admission = ContextConsent.watching.contains(verb) ? nil
-            : (request["session"] as? String).flatMap { Agents.shared.session($0)?.admission }
+        // closes the admission this answer would otherwise be held to. So
+        // does what ended it: Yab let go of the task and said an error.
+        let admission = ContextConsent.holdsAnswer(verb)
+            ? (request["session"] as? String).flatMap { Agents.shared.session($0)?.admission } : nil
         let allowed = { ContextPrivacy.shared.current(contextEpoch) && (admission?.valid ?? true) }
         let originalAnswer = answer
         answer = { out in
@@ -718,25 +719,25 @@ final class Bench {
         case "row-agents":
             // Agents in One Row (AgentRow): on or off as Settings ›
             // Experimental turns it, what the row says, who stands behind
-            // it, which tabs it holds out of the list, and its panel's lines
-            // (narrowed by `query`); `pick` opens a line by its title, as a
+            // it, which tabs it holds out of the list, and its panel's
+            // lines; `pick` opens a line by its title, as a
             // click would.
             if let on = request["on"] as? Bool { browser.prefs.agentRow = on }
-            // `panel` puts the panel up or away, as a click on the row does,
-            // its search holding `query`, for a picture of it.
+            // `panel` puts the panel up or away, as a click on the row does.
             if let up = request["panel"] as? Bool {
                 let panel = AgentRowPanel.Model.shared
                 panel.reset()
-                if up { panel.query = request["query"] as? String ?? "" }
+                if up { panel.held = true }
                 panel.up = up ? ObjectIdentifier(browser) : nil
             }
-            let lines = AgentRow.lines(in: browser, query: request["query"] as? String ?? "")
+            let lines = AgentRow.lines(in: browser)
             if let pick = request["pick"] as? String, let line = lines.first(where: { $0.title == pick }) {
                 AgentRow.open(line, in: browser)
             }
             DispatchQueue.main.async {
                 let shown = AgentRow.shown(in: browser)
-                answer(["on": AgentRow.on, "shown": shown?.id ?? "", "words": shown.map(AgentRow.words) ?? "",
+                answer(["on": AgentRow.on, "up": AgentRowPanel.Model.shared.up == ObjectIdentifier(browser), "kept": AgentRowPanel.Model.shared.held,
+                        "shown": shown?.id ?? "", "words": shown.map(AgentRow.words) ?? "",
                         "workers": AgentRow.workers(in: browser).map { ["name": $0.name, "words": $0.words, "busy": $0.busy, "tabs": $0.tabs.map(Bench.short)] as [String: Any] },
                         "held": browser.tabs.filter(AgentRow.holds).map(Bench.short),
                         "lines": lines.map { ["part": $0.part.title, "title": $0.title, "words": $0.words, "count": $0.count,
@@ -8944,7 +8945,7 @@ final class Bench {
         case "import":
             importCommand(request, browser: browser, answer)
 
-        case "extensions", "ext-add", "ext-add-frozen", "ext-diagnostics", "ext-background", "ext-folder", "ext-press", "ext-withheld", "ext-remove", "ext-reload", "ext-page", "ext-popup", "ext-popout", "ext-side-panel", "ext-menu", "site-shot", "site-facts", "ext-pin", "ext-tip", "ext-commands", "ext-shot", "ext-answer", "ext-enable", "ext-scan", "ext-bring", "debugger", "ext-search-engines", "answer-links":
+        case "extensions", "ext-add", "ext-add-frozen", "ext-update-frozen", "ext-diagnostics", "ext-background", "ext-folder", "ext-press", "ext-withheld", "ext-remove", "ext-reload", "ext-page", "ext-popup", "ext-popout", "ext-side-panel", "ext-menu", "site-shot", "site-facts", "ext-pin", "ext-tip", "ext-commands", "ext-shot", "ext-answer", "ext-enable", "ext-scan", "ext-bring", "debugger", "ext-search-engines", "answer-links":
             guard #available(macOS 15.4, *) else {
                 answer(["error": "extensions need macOS 15.4"])
                 return
@@ -9315,6 +9316,19 @@ final class Bench {
             }
             let started = extensions.installFrozen(id, at: URL(fileURLWithPath: path), giving: Set(request["give"] as? [String] ?? []))
             answer(["started": started])
+        case "ext-update-frozen":
+            // The daily update with a package from disk in place of the
+            // store's: answered once the new version is up.
+            guard Store.testing, let id = request["id"] as? String, let path = request["path"] as? String else {
+                answer(["error": "ext-update-frozen needs a test session, id and path"]); return
+            }
+            Task { @MainActor in
+                do {
+                    try await extensions.updateFrozen(id, from: URL(fileURLWithPath: path))
+                    answer(["version": extensions.installed.first(where: { $0.id == id })?.version ?? "",
+                            "loaded": extensions.contexts[id] != nil])
+                } catch { answer(["error": String(describing: error)]) }
+            }
         case "ext-diagnostics":
             guard Store.testing, let id = request["id"] as? String else {
                 answer(["error": "ext-diagnostics needs a test session and id"]); return
@@ -9324,6 +9338,10 @@ final class Bench {
                     "install_error": extensions.installErrors[id] ?? "",
                     "installed": extensions.installed.contains(where: { $0.id == id }),
                     "loaded": extensions.contexts[id] != nil,
+                    // Loads of it in this run, and times WebKit's memory of
+                    // extensions' files was cleared (ExtensionFileCache).
+                    "loads": extensions.fileCache.loads[id] ?? 0,
+                    "file_clears": extensions.fileCache.clears,
                     "shim_popups": extensions.popupPaths[id] ?? [:],
                     "background_url": background?.url?.absoluteString ?? "",
                     "background_loading": background?.isLoading ?? false,

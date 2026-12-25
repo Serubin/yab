@@ -602,6 +602,13 @@ enum ContextConsent {
     /// admission, still answers them with its result.
     static let watching: Set<String> = ["agent-wait"]
 
+    /// Verbs that end the task they name. They are let in as any other, but
+    /// what they did closed the task's admission by the time they answer.
+    static let ending: Set<String> = ["agent-detach", "agent-stop"]
+
+    /// Whether a verb's answer is held to its task still being admitted.
+    static func holdsAnswer(_ verb: String) -> Bool { !watching.contains(verb) && !ending.contains(verb) }
+
     nonisolated static let unavailable = "This task is no longer available."
 
     /// Pure metadata check before any tab lookup, cookies, JS or remote reader.

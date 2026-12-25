@@ -38,6 +38,10 @@ extension Bench {
         // outside NSMenu.items. It is the last row on editable field menus.
         let systemAutofill = request["openSystemAutofill"] as? Bool == true
         let path = request["path"] as? String
+        // How tall the menu was with that row in it ("height" of an earlier
+        // answer): ↑ goes to the last row there is, so it waits for this one.
+        let grown = request["grown"] as? Double ?? 0
+        var heights: [[Double]] = []
         let hold = min(3, max(0, request["hold"] as? Double ?? 0))
         let started = CACurrentMediaTime()
         Self.pageMenuTyped = nil
@@ -51,7 +55,22 @@ extension Bench {
                     if now - started > 6 { timer.invalidate(); answer(["error": "no menu opened"]) }
                     return
                 }
+                if Self.pageMenuTyped == nil, let tall = menus.map({ Double($0.bounds.height) }).max() {
+                    heights.append([((now - started) * 1000).rounded(), tall])
+                }
                 if systemAutofill, Self.pageMenuTyped == nil {
+                    if (heights.last?[1] ?? 0) < grown - 1 {
+                        guard now - started > 6 else { return }
+                        timer.invalidate()
+                        let owner = window.firstResponder.map { String(describing: type(of: $0)) } ?? "none"
+                        if let path { _ = Self.picture(menus, over: window, to: path) }
+                        Self.pageMenu?.cancelTracking()
+                        Self.pageMenu = nil
+                        let grew = heights.map { "\(Int($0[0])) ms \($0[1])" }.joined(separator: ", ")
+                        answer(["error": "the menu never grew to \(grown), its height with AutoFill: \(grew); "
+                            + "key=\(window.isKeyWindow) active=\(NSApp.isActive) responder=\(owner)"])
+                        return
+                    }
                     Self.pageMenuTyped = now
                     Self.press(String(UnicodeScalar(NSUpArrowFunctionKey)!), code: 126)
                     Self.press(String(UnicodeScalar(NSRightArrowFunctionKey)!), code: 124)
@@ -74,7 +93,7 @@ extension Bench {
                 if let typed = Self.pageMenuTyped, now - typed < 0.6 { return }
                 if now - started < hold { return }
                 timer.invalidate()
-                var out: [String: Any] = ["menus": menus.count]
+                var out: [String: Any] = ["menus": menus.count, "height": heights.last?[1] ?? 0, "heights": heights]
                 if let menu = Self.pageMenu { out["items"] = Self.rows(menu) }
                 if let path { out["saved"] = Self.picture(menus, over: window, to: path) }
                 let menu = Self.pageMenu
