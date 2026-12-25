@@ -201,12 +201,15 @@ enum ExtensionFetch {
                 end()
                 return ["error": failure.localizedDescription]
             }
-            let chunk = buffer.prefix(Self.piece)
-            buffer.removeFirst(chunk.count)
+            let cut = buffer.index(buffer.startIndex, offsetBy: min(buffer.count, Self.piece))
+            let chunk = buffer[..<cut].base64EncodedString()
+            // Not removeFirst: on Data it only moves the start along, and the
+            // bytes already handed over stay in memory until the request ends.
+            buffer.removeSubrange(..<cut)
             if task?.state == .suspended, buffer.count < Self.most { task?.resume() }
             let done = finished && buffer.isEmpty && failure == nil
             if done { end() }
-            return ["chunk": Data(chunk).base64EncodedString(), "done": done]
+            return ["chunk": chunk, "done": done]
         }
 
         private func wake() {

@@ -1,19 +1,40 @@
 import AppKit
+import Darwin
 import Foundation
 import Network
 import Testing
 import WebKit
 @testable import Fast
 
+private func processFootprint() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    let status = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return status == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+}
+
 /// Real HTTP on an owned loopback port, with one bounded unfinished body.
 private final class LifetimeFetchSite: @unchecked Sendable {
     static let host = "127.0.0.1"
     static let body = Data(repeating: 0x5a, count: 65_536)
+    static let drainChunk = Data(repeating: 0x5a, count: 1 << 20)
+    static let drainChunks = 260
+    static let drainChunkFrame: Data = {
+        var frame = Data("100000\r\n".utf8)
+        frame.append(drainChunk)
+        frame.append(Data("\r\n".utf8))
+        return frame
+    }()
     private let listener: NWListener
     private let queue = DispatchQueue(label: "extension-fetch-lifetime-http")
     private var connections: [ObjectIdentifier: NWConnection] = [:]
     private var stopped = false
-    var url: URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)/stream")! }
+    func url(path: String = "/stream") -> URL { URL(string: "http://127.0.0.1:\(listener.port!.rawValue)\(path)")! }
+    var url: URL { url(path: "/stream") }
     init() throws {
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -51,6 +72,15 @@ private final class LifetimeFetchSite: @unchecked Sendable {
             guard lines.contains(where: { $0.lowercased().hasPrefix("cookie:") && $0.contains("lifetime=fixture") }) else {
                 self.finish(connection); return
             }
+            let target = lines.first?.split(separator: " ").dropFirst().first.map(String.init) ?? "/stream"
+            if target == "/drain" {
+                let headers = Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nX-Lifetime-Fixture: stream\r\nTransfer-Encoding: chunked\r\n\r\n".utf8)
+                connection.send(content: headers, completion: .contentProcessed { [weak self] error in
+                    guard let self, error == nil, !self.stopped else { self?.finish(connection); return }
+                    self.sendDrainChunk(connection, remaining: Self.drainChunks)
+                })
+                return
+            }
             var response = Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nX-Lifetime-Fixture: stream\r\nTransfer-Encoding: chunked\r\n\r\n10000\r\n".utf8)
             response.append(Self.body); response.append(Data("\r\n".utf8))
             // No terminating zero chunk or FIN: the client must cancel it.
@@ -59,6 +89,18 @@ private final class LifetimeFetchSite: @unchecked Sendable {
             })
             self.untilCancelled(connection)
         }
+    }
+    private func sendDrainChunk(_ connection: NWConnection, remaining: Int) {
+        guard !stopped else { finish(connection); return }
+        guard remaining > 0 else {
+            // Leave the chunked stream open so Request stays alive during footprint measurement.
+            untilCancelled(connection)
+            return
+        }
+        connection.send(content: Self.drainChunkFrame, completion: .contentProcessed { [weak self] error in
+            guard let self, error == nil, !self.stopped else { self?.finish(connection); return }
+            self.sendDrainChunk(connection, remaining: remaining - 1)
+        })
     }
     private func untilCancelled(_ connection: NWConnection) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] _, _, complete, error in
@@ -123,8 +165,8 @@ struct ExtensionFetchLifetimeTests {
             try #require(target.contexts[id]?.isLoaded == true)
             return id
         }
-        func start(_ context: WKWebExtensionContext) async throws -> String {
-            let reply = try #require(try await ExtensionFetch.run("sitefetch.start", [["url": url.absoluteString]], context: context) as? [String: Any])
+        func start(_ context: WKWebExtensionContext, path: String = "/stream", settle: Bool = true) async throws -> String {
+            let reply = try #require(try await ExtensionFetch.run("sitefetch.start", [["url": site.url(path: path).absoluteString]], context: context) as? [String: Any])
             print("fetch lifetime loopback start reply:", reply)
             let id = try #require(reply["id"] as? String)
             tokens.append(id)
@@ -132,7 +174,7 @@ struct ExtensionFetchLifetimeTests {
             let headers = try #require(reply["headers"] as? [[String]])
             try #require(headers.contains { $0.count == 2 && $0[0].lowercased() == "x-lifetime-fixture" && $0[1] == "stream" })
             // The header callback and body callback are separate delegate turns.
-            try await Task.sleep(for: .milliseconds(100))
+            if settle { try await Task.sleep(for: .milliseconds(100)) }
             return id
         }
 
@@ -244,6 +286,35 @@ struct ExtensionFetchLifetimeTests {
             #expect(siblingContext.isLoaded && replacement.isLoaded)
             // The foreign request was independently valid before its own unload.
             #expect(foreignToken != replacementToken)
+        }
+    }
+
+    @Test func streamedBodyLeavesTheReceiveBufferStorage() async throws {
+        try await withFixture { fixture in
+            let id = try await fixture.admit()
+            let context = try #require(fixture.owner.contexts[id])
+            let token = try await fixture.start(context, path: "/drain", settle: false)
+            let target = LifetimeFetchSite.drainChunks * LifetimeFetchSite.drainChunk.count
+            let warmup = 10 * LifetimeFetchSite.drainChunk.count
+            var received = 0
+            var before = 0
+            while received < target {
+                let reply = try await fixture.read(token, using: context)
+                try #require(reply["done"] as? Bool == false)
+                let encoded = try #require(reply["chunk"] as? String)
+                let decodedCount = try autoreleasepool { () -> Int in
+                    let chunk = try #require(Data(base64Encoded: encoded))
+                    return chunk.count
+                }
+                try #require(decodedCount > 0)
+                received += decodedCount
+                if before == 0, received >= warmup { before = processFootprint() }
+            }
+            let grown = processFootprint() - before
+            print("EXTENSION_FETCH_DRAIN measured_mb=\((received - warmup) / 1_000_000) footprint_growth_mb=\(grown / 1_000_000)")
+            #expect(received == target)
+            #expect(grown < 128 * 1024 * 1024, "Streamed chunks stayed in the receive buffer's storage")
+            _ = try? await ExtensionFetch.run("sitefetch.cancel", [token], context: context)
         }
     }
 }
