@@ -6910,6 +6910,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
             HideDust.play(on: tab.webKitOnly("WebKit native page lifecycle", build: false), css: rect) { tab.applyVeils(css) }
         }
         tab.onPickEnd = { [weak self] _ in self?.veiling = false }
+        tab.onHighlightLink = { [weak self] tab in
+            guard let self else { return }
+            // A small window's page says it in its own corner.
+            let small = LinkWindow.all.first { $0.tab === tab }?.bar.toaster
+            HighlightLink.copy(from: tab, saying: small ?? self.toaster)
+        }
         tab.onImageAct = { [weak self] tab, act, url, foreground in self?.imageAct(act, url, in: tab, foreground: foreground) }
         tab.onCapturePage = { [weak self] tab in
             self?.focus(tab)
@@ -8982,6 +8988,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             Unbreak.shared.reloaded(tab, in: self)
             // Mail's page is drawn from this Mac: its reload is a look at Gmail.
             if tab.showsMail { MailCenter.shared.now("reload", pressed: true) }
+            tab.askKeychainAgain()
             tab.reload()
             unstick(tab, reload: true)
         }
@@ -8992,6 +8999,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         if !tab.isBlank { reloads += 1 }
         Unbreak.shared.reloaded(tab, in: self)
         if tab.showsMail { MailCenter.shared.now("reload", pressed: true) }
+        tab.askKeychainAgain()
         tab.hardReload()
         unstick(tab, reload: true)
     }
