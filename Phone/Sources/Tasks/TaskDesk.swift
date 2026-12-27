@@ -170,7 +170,7 @@ final class TaskDesk {
     /// lisbon or a flight. Other words have no stand-in task.
     @discardableResult
     func send(words: String) -> TaskRun.ID? {
-        guard let app else { return nil }
+        guard let app, app.aiEnabled else { return nil }
         if !app.isFixture {
             guard let liveBackend else {
                 // Yab closed on the Mac it would go to: a task can't wait
@@ -212,7 +212,7 @@ final class TaskDesk {
     /// Sends a known task: "Sending to your Mac" until the Mac takes it; the
     /// Mac asleep, it waits at once.
     func send(_ id: TaskDefinition.ID, words: String) {
-        guard let app, app.isFixture else { return }
+        guard let app, app.aiEnabled, app.isFixture else { return }
         guard canRun else { app.say("Tasks on your Mac aren’t available yet", glyph: .macbook); return }
         if let run = app.tasks.run(id), run.status != .done, run.status != .stopped { return }
         app.tasks.remove(id)
@@ -359,7 +359,7 @@ final class TaskDesk {
     /// The code from Messages, to the Mac. The sheet goes back into the line
     /// once the boxes have shown it full (0.45 s).
     func giveCode(_ id: TaskRun.ID, code: String) {
-        guard let app else { return }
+        guard let app, app.aiEnabled else { return }
         guard app.tasks.run(id)?.status == .code else { return }
         refused.remove(id)
         backend.giveCode(id, code: code)
@@ -375,7 +375,7 @@ final class TaskDesk {
     /// Face ID, then the signature for this exact request; the panel says
     /// Signed and the sheet goes back into the line, which says Paying.
     func approve(_ id: TaskRun.ID) async {
-        guard app?.tasks.run(id)?.status == .yes, let request = yeses[id], faceID == nil, !signing else { return }
+        guard app?.aiEnabled == true, app?.tasks.run(id)?.status == .yes, let request = yeses[id], faceID == nil, !signing else { return }
         // One signature at a time: the system's panel leaves faceID nil while it looks.
         signing = true
         let revision = approvalRevision
@@ -419,7 +419,7 @@ final class TaskDesk {
     private(set) var later: Set<TaskRun.ID> = []
 
     func retry(_ id: TaskRun.ID) {
-        guard let app else { return }
+        guard let app, app.aiEnabled else { return }
         failures[id] = nil
         app.tasks.update(id) { $0.failure = nil }
         words { app.tasks.set(id, status: .running) }
@@ -432,10 +432,25 @@ final class TaskDesk {
         backend.stop(id)
     }
 
+    /// Only this app's fixture worker is owned here. Real sends are scoped
+    /// and cancelled by SyncBridge, without stopping the Mac's other work.
+    func disableAI() {
+        approvalRevision += 1
+        for watch in sendingWatch.values { watch.cancel() }
+        sendingWatch.removeAll()
+        if let app, app.isFixture {
+            for run in app.tasks.runs where run.status != .done && run.status != .stopped {
+                backend.stop(run.id)
+            }
+        }
+        faceID = nil
+        closeSheet()
+    }
+
     /// More words while it works: they go to the Mac; nothing on screen
     /// answers them, so a toast says where they went.
     func tell(_ id: TaskRun.ID, _ words: String) {
-        guard let app, app.isFixture else { return }
+        guard let app, app.aiEnabled, app.isFixture else { return }
         backend.tell(id, words)
         app.say("Told it on your Mac", glyph: .macbook)
     }
@@ -611,7 +626,7 @@ final class TaskDesk {
     /// the yes grows out of the line; Retry runs it again from where it
     /// stopped; anything else opens its chat out of the line.
     func tapNow(_ item: NowItem, action: String?, from frame: CGRect) {
-        guard let app else { return }
+        guard let app, app.aiEnabled else { return }
         guard let id = item.taskID else { return }
         if !app.isFixture {
             guard app.sync.visibleLiveTask(id) != nil else { return }
@@ -666,7 +681,7 @@ final class TaskDesk {
 
     /// A task's chat, grown out of `origin`; done and opened, it is seen.
     func openChat(_ id: TaskRun.ID, from origin: ChatOrigin) {
-        guard let app else { return }
+        guard let app, app.aiEnabled else { return }
         if !app.isFixture {
             guard app.sync.visibleLiveTask(id) != nil else { return }
             seen(id)
@@ -759,7 +774,7 @@ final class TaskDesk {
     /// Yab opened from the Live Activity: the Island grows the task's chat,
     /// or the sheet it needs (a code, a yes) out of the button tapped.
     func openFromActivity(_ id: TaskRun.ID, action: String?) {
-        guard let app else { return }
+        guard let app, app.aiEnabled else { return }
         guard let run = app.tasks.run(id) else { return }
         let button = TaskActivityLayout.buttonRect(action: action, screen: Self.screen)
         let from = Origin(rect: button ?? Self.islandRect, radius: button == nil ? Metrics.Island.radius : Metrics.LiveActivity.button / 2 + 3)

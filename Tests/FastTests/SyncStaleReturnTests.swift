@@ -482,7 +482,8 @@ struct SyncStaleReturnTests {
         try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
         // Remove the obstruction before World's kept session is restored.
         defer { try? FileManager.default.removeItem(at: destination) }
-        #expect(SharedPins.handBack(to: Space.firstID))
+        // Personal's row can't be read, so nothing is handed to it yet.
+        #expect(!SharedPins.handBack(to: Space.firstID))
         #expect(Session.read(space: Space.pinsID).tabs.map(\.id) == [pin.id],
                 "a failed destination cannot publish an empty pending source to sync")
         Session.settle()

@@ -231,65 +231,94 @@ final class ChromiumProcess {
                 started.child.terminate()
                 await Task.detached { started.child.waitUntilExit() }.value
             }
-            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("yc-" + UUID().uuidString.prefix(8))
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
-                                                   attributes: [.posixPermissions: 0o700])
-            directory = dir
-            let socket = dir.appendingPathComponent("core.sock").path
-            // SwiftPM's synchronous AppKit host is outside an app bundle.
-            // Tests point to the exact CEF app assembled in this farm job.
-            let testApp = Store.unitTests ? ProcessInfo.processInfo.environment["YAB_TEST_CEF_APP"] : nil
-            let app = testApp.map { URL(fileURLWithPath: $0) } ?? Bundle.main.bundleURL
-            let helper = app.appendingPathComponent("Contents/Frameworks/YabCore.app/Contents/MacOS/YabCore")
-            guard FileManager.default.isExecutableFile(atPath: helper.path) else {
-                throw YabCoreError.transport("This dev app has no YabCore helper. Build with YAB_CEF=1.")
-            }
-            let child = Process()
-            child.executableURL = helper
-            let exit = try Self.configure(child, socket: socket)
-            let preparedPeer: NativePeerIdentity.PreparedLaunch?
-            if let diagnostic = originalCallerDiagnostic {
-                child.arguments?.append("--observe-original-caller")
-                if diagnostic.deadline { child.arguments?.append("--original-caller-deadline-gate") }
-                switch NativePeerIdentity.prepareDiagnosticLaunchResult(child) {
-                case .prepared(let prepared): preparedPeer = prepared
-                case .helperImageRefused:
-                    diagnostic.helperImageRefused = true
-                    throw YabCoreError.transport("Original diagnostic exact helper image refused")
-                case .unavailable: throw YabCoreError.transport("Original diagnostic static helper preparation unavailable")
-                }
-            } else { preparedPeer = NativePeerIdentity.prepareLaunch(child) }
-            OpenTrace.mark("chromium.helper.run")
-            try child.runValidated()
-            exit.launched(pid: child.processIdentifier)
-            let originalPeer = preparedPeer?.captureLaunched() // Actual same child, before the first await.
-            process = child
-            processExit = exit
-            originalCallerDiagnostic?.process = child
-            originalCallerDiagnostic?.witness = originalPeer
-            do {
-                if originalCallerDiagnostic != nil && originalPeer == nil {
-                    throw YabCoreError.transport("Original diagnostic child birth witness unavailable")
-                }
-                let until = Date().addingTimeInterval(Self.startAllowance)
-                while !FileManager.default.fileExists(atPath: socket) {
-                    guard child.isRunning, Date() < until else { throw YabCoreError.transport("YabCore did not start") }
-                    try await Task.sleep(nanoseconds: 5_000_000)
-                }
-                OpenTrace.mark("chromium.helper.socket")
-                let core = try await YabCoreClient.connect(path: socket, originalLaunch: originalPeer)
-                OpenTrace.mark("chromium.helper.hello")
-                await adopt(core, token: token)
-                originalCallerDiagnostic?.client = core
-                return core
-            } catch {
-                if child.isRunning { child.terminate() }
-                throw error
+            do { return try await launch(token: token) }
+            catch {
+                guard await startsAgain() else { throw error }
+                return try await launch(token: token)
             }
         }
         starting = task
         do { let core = try await task.value; starting = nil; return core }
         catch { starting = nil; exited(endedBy: nil, starting: true); throw error }
+    }
+
+    /// A helper that crashed before it was ready gets one more start, for the
+    /// pages waiting on it: macOS can free memory on a thread of its own while
+    /// the engine is still being loaded, and that ends the helper at random.
+    /// One that refused to start (its own exit) is not asked again.
+    private func startsAgain() async -> Bool {
+        guard let exit = processExit, let ended = await exit.end(within: .seconds(2)),
+              Self.crashedStarting(ended), mayRecover() else { return false }
+        let pid = process?.processIdentifier
+        LaunchJournal.record("core.start.again", child: pid)
+        Self.noteLoss(exit, pid: pid, endedBy: nil, starting: true, recovering: true)
+        process = nil
+        processExit = nil
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+        directory = nil
+        return true
+    }
+    /// SIGTERM and SIGKILL are someone ending it (Yab itself, macOS, the person).
+    nonisolated static func crashedStarting(_ end: ChildExit.End) -> Bool {
+        end.reason == .uncaughtSignal && end.status != SIGTERM && end.status != SIGKILL
+    }
+
+    private func launch(token: UUID) async throws -> YabCoreClient {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("yc-" + UUID().uuidString.prefix(8))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                               attributes: [.posixPermissions: 0o700])
+        directory = dir
+        let socket = dir.appendingPathComponent("core.sock").path
+        // SwiftPM's synchronous AppKit host is outside an app bundle.
+        // Tests point to the exact CEF app assembled in this farm job.
+        let testApp = Store.unitTests ? ProcessInfo.processInfo.environment["YAB_TEST_CEF_APP"] : nil
+        let app = testApp.map { URL(fileURLWithPath: $0) } ?? Bundle.main.bundleURL
+        let helper = app.appendingPathComponent("Contents/Frameworks/YabCore.app/Contents/MacOS/YabCore")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            throw YabCoreError.transport("This dev app has no YabCore helper. Build with YAB_CEF=1.")
+        }
+        let child = Process()
+        child.executableURL = helper
+        let exit = try Self.configure(child, socket: socket)
+        let preparedPeer: NativePeerIdentity.PreparedLaunch?
+        if let diagnostic = originalCallerDiagnostic {
+            child.arguments?.append("--observe-original-caller")
+            if diagnostic.deadline { child.arguments?.append("--original-caller-deadline-gate") }
+            switch NativePeerIdentity.prepareDiagnosticLaunchResult(child) {
+            case .prepared(let prepared): preparedPeer = prepared
+            case .helperImageRefused:
+                diagnostic.helperImageRefused = true
+                throw YabCoreError.transport("Original diagnostic exact helper image refused")
+            case .unavailable: throw YabCoreError.transport("Original diagnostic static helper preparation unavailable")
+            }
+        } else { preparedPeer = NativePeerIdentity.prepareLaunch(child) }
+        OpenTrace.mark("chromium.helper.run")
+        try child.runValidated()
+        exit.launched(pid: child.processIdentifier)
+        let originalPeer = preparedPeer?.captureLaunched() // Actual same child, before the first await.
+        process = child
+        processExit = exit
+        originalCallerDiagnostic?.process = child
+        originalCallerDiagnostic?.witness = originalPeer
+        do {
+            if originalCallerDiagnostic != nil && originalPeer == nil {
+                throw YabCoreError.transport("Original diagnostic child birth witness unavailable")
+            }
+            let until = Date().addingTimeInterval(Self.startAllowance)
+            while !FileManager.default.fileExists(atPath: socket) {
+                guard child.isRunning, Date() < until else { throw YabCoreError.transport("YabCore did not start") }
+                try await Task.sleep(nanoseconds: 5_000_000)
+            }
+            OpenTrace.mark("chromium.helper.socket")
+            let core = try await YabCoreClient.connect(path: socket, originalLaunch: originalPeer)
+            OpenTrace.mark("chromium.helper.hello")
+            await adopt(core, token: token)
+            originalCallerDiagnostic?.client = core
+            return core
+        } catch {
+            if child.isRunning { child.terminate() }
+            throw error
+        }
     }
 
     func attach(_ page: ChromiumPage, id: String) {

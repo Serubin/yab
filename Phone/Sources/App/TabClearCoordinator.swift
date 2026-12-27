@@ -2,9 +2,9 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// Today's cleanup. Automatic cleanup is conservative: the shared Mac
-/// authority protocol is separate, and Off never makes an old synced tab
-/// local-only. A person's Clear is the Mac's (TabClearPolicy.protectManual).
+/// Today's cleanup, of this iPhone's own tabs, in sync or not. The automatic
+/// one takes tabs left for 12 hours (TabClearPolicy.protect); a person's
+/// Clear is the Mac's (TabClearPolicy.protectManual).
 @MainActor
 @Observable
 final class TabClearCoordinator {
@@ -34,6 +34,10 @@ final class TabClearCoordinator {
     @ObservationIgnored private var automaticWake: Task<Void, Never>?
     @ObservationIgnored private var automaticRunning = false
     @ObservationIgnored private var automaticDeferred: Set<Tab.ID> = []
+    /// A run that took nothing isn't tried again before this (uptime), unless
+    /// Yab comes back or another tab comes in front.
+    @ObservationIgnored private var automaticQuiet: TimeInterval = 0
+    static let automaticRetry: TimeInterval = 60
     @ObservationIgnored private var foreground = true
     @ObservationIgnored private var selected: Tab.ID?
     @ObservationIgnored var clock: () -> TabClearPolicy.Clock = { .now }
@@ -45,12 +49,8 @@ final class TabClearCoordinator {
     #endif
 
     init(app: AppModel) { self.app = app; disk = TabActivityProfile(profile: app.profile) }
-    private var localAuthority: Bool {
-        guard let app else { return false }
-        return app.sync.engine == nil && app.sync.phase == .off && (app.isFixture || app.profile?.dataStoreID != nil)
-    }
     func inserted(_ tab: Tab, in space: Space) {
-        let entry = TabClearPolicy.Activity(space: space.id, address: tab.url, last: clock(), localOnly: localAuthority)
+        let entry = TabClearPolicy.Activity(space: space.id, address: tab.url, last: clock())
         if space.isPrivate { privateActivity[tab.id] = entry }
         else { disk.put(entry, for: tab, space: space); persist() }
     }
@@ -58,8 +58,7 @@ final class TabClearCoordinator {
         guard foreground, let app, app.browser.tab?.id == id, let tab = app.browser.tab(id),
               let owner = app.browser.space(holding: id), !owner.isPrivate || app.privateLock.mayReveal else { return }
         var entry = owner.isPrivate ? privateActivity[id] : disk.entries[id]
-        // Selection records real activity, but cannot invent local provenance.
-        if entry == nil { entry = .init(space: owner.id, address: tab.url, last: clock(), localOnly: false) }
+        if entry == nil { entry = .init(space: owner.id, address: tab.url, last: clock()) }
         automaticDeferred.remove(id)
         entry?.last = clock(); entry?.address = tab.url; entry?.space = owner.id
         if owner.isPrivate { privateActivity[id] = entry }
@@ -70,22 +69,32 @@ final class TabClearCoordinator {
         selected = app.browser.tab?.id
         invalidate()
         automaticDeferred.removeAll()
+        automaticQuiet = 0
         if let id = selected { activity(id) }
         persist()
         scheduleAutomatic()
     }
-    /// Called synchronously before any public journal write. A future Off
-    /// keeps these IDs shared/unknown, even across launches.
-    func markShared() {
-        guard let app else { return }
-        disk.markShared(Set(app.browser.spaces.filter { !$0.isPrivate }.flatMap(\.allTabs).map(\.id)))
-        persist()
-        if !app.browser.space.isPrivate { invalidate() }
+    /// Today's tabs nobody has seen used (come with sync, moved to another
+    /// space, from before this was kept) start their 12 hours now, or they
+    /// would stay for good.
+    private func countUnseen(in app: AppModel) {
+        var found = false
+        for space in app.browser.spaces where !space.isPrivate || app.privateLock.mayReveal {
+            for tab in space.today {
+                let old = space.isPrivate ? privateActivity[tab.id] : disk.entries[tab.id]
+                guard old?.space != space.id else { continue }
+                let entry = TabClearPolicy.Activity(space: space.id, address: tab.url, last: clock())
+                if space.isPrivate { privateActivity[tab.id] = entry }
+                else { disk.put(entry, for: tab, space: space); found = true }
+            }
+        }
+        if found { persist() }
     }
     func becameActive() {
         Links.trace("tabClearActive selected=\(app?.browser.tab?.id ?? "nil") clock=\(clock())")
         foreground = true
         automaticDeferred.removeAll()
+        automaticQuiet = 0
         if let id = app?.browser.tab?.id { activity(id) }
         expire()
         scheduleAutomatic()
@@ -122,39 +131,55 @@ final class TabClearCoordinator {
         // which changed them. Lifecycle cancellation still invalidates owner.
         guard !automaticRunning else { return }
         automaticWake?.cancel(); automaticWake = nil
-        guard let app, foreground, SettingsStore.shared.autoClearToday, !busy, receipt == nil,
-              !blockedSurface, app.surfaces.recede == 0,
+        guard let app, foreground else { return }
+        countUnseen(in: app)
+        guard SettingsStore.shared.autoClearToday, !busy, receipt == nil, !heldBack,
               !app.browser.space.isPrivate || app.privateLock.mayReveal else { return }
         let space = app.browser.space, now = clock()
         let delays = space.today.compactMap { tab -> TimeInterval? in
-            guard !automaticDeferred.contains(tab.id), app.pages.isLive(tab.id), app.pages.painted.contains(tab.id) else { return nil }
+            // A tab with no page alive counts as it is; a live one once painted.
+            guard !automaticDeferred.contains(tab.id), !app.pages.isLive(tab.id) || app.pages.painted.contains(tab.id) else { return nil }
             let entry = space.isPrivate ? privateActivity[tab.id] : disk.entries[tab.id]
             guard TabClearPolicy.protect(tab, in: space, activity: entry, now: now, automatic: false,
-                    authorityLocal: localAuthority, draft: !(app.field.draft(for: tab.id) ?? "").isEmpty,
-                    task: app.tasks.top != nil) == nil, let entry,
+                    draft: !(app.field.draft(for: tab.id) ?? "").isEmpty, task: false) == nil, let entry,
                   let age = now.elapsed(since: entry.last) else { return nil }
             return max(0, 12 * 60 * 60 - age)
         }
-        guard let delay = delays.min() else { return }
+        guard let next = delays.min() else { return }
+        let delay = max(next, automaticQuiet - now.uptime)
         automaticWake = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled, let self else { return }
             self.automaticRunning = true
-            _ = await self.clear(automatic: true)
+            let took = await self.clear(automatic: true)
+            if took == 0 { self.automaticQuiet = self.clock().uptime + Self.automaticRetry }
             self.automaticRunning = false
             self.automaticWake = nil
             self.scheduleAutomatic()
         }
     }
     /// The batch is still this run's to put away. A person's Clear owns the
-    /// space whose page it was pressed on, shared or not, as the Mac's does;
-    /// an automatic one only the space in front, and only with local authority.
+    /// space whose page it was pressed on, as the Mac's does; an automatic
+    /// one only the space in front.
     private func owns(_ space: Space, generation token: UUID, manual: Bool = false) -> Bool {
         guard let app, foreground, token == generation, manual || app.browser.spaceID == space.id,
               app.browser.space(space.id) == space, !space.isPrivate || app.privateLock.mayReveal else { return false }
-        return manual || space.isPrivate || localAuthority
+        return true
     }
-    private var blockedSurface: Bool { blocked(byTheSpaces: true) }
+    /// What an automatic Clear waits for: a surface over the page, or a task
+    /// under way or asking for the person. One that failed, or is done and
+    /// wasn't opened, holds nothing: it can stand for days. Every part is
+    /// read, so AppModel.watchClearSelection hears whichever changes: Yab
+    /// comes back with New Tab's field up, and only its going lets this run.
+    var heldBack: Bool {
+        guard let app else { return true }
+        let surface = blocked(byTheSpaces: true), receding = app.surfaces.recede != 0, task = taskUnderWay
+        _ = (app.field.shown, app.chatSheet.shown, app.surfaces.settings, app.surfaces.join, app.surfaces.menu != nil, app.surfaces.pageSwiping)
+        return surface || receding || task
+    }
+    private var taskUnderWay: Bool {
+        app?.tasks.runs.contains { $0.isLive || $0.needsYou || $0.status == .paying } == true
+    }
     /// The spaces are New Tab's field, and since the column went (aaf8443d)
     /// they are where a person's own Clear stands: that Clear isn't blocked
     /// by them, an automatic one still is.
@@ -170,7 +195,7 @@ final class TabClearCoordinator {
         expire()
         guard let app, !busy, receipt == nil, foreground, !blocked(byTheSpaces: automatic),
               !automatic || SettingsStore.shared.autoClearToday,
-              !automatic || app.surfaces.recede == 0 else { return 0 }
+              !automatic || !heldBack else { return 0 }
         // The space whose page Clear was pressed on, in front or not.
         guard let before = id.flatMap({ app.browser.space($0) }) ?? Optional(app.browser.space),
               !before.isPrivate || app.privateLock.mayReveal else { return 0 }
@@ -179,7 +204,10 @@ final class TabClearCoordinator {
         let token = generation, now = clock()
         let manual = !automatic
         var proofs: [Tab.ID: WebPool.ClearProof] = [:]
-        // A person's Clear: tabs with no page alive go as they are, asleep.
+        // Tabs with no page alive go as they are, asleep: there is no page
+        // to inspect or lose. Only three pages stay alive (WebPool.liveLimit),
+        // and an automatic Clear that waited for one could only ever take the
+        // two last seen, never a tab left 12 hours ago (register 3376).
         var cold: Set<Tab.ID> = []
         var unknown = 0
         func protects(_ tab: Tab, now: TabClearPolicy.Clock) -> Bool {
@@ -187,12 +215,12 @@ final class TabClearCoordinator {
             let draft = !(app.field.draft(for: tab.id) ?? "").isEmpty
             if manual { return TabClearPolicy.protectManual(tab, in: before, draft: draft, task: app.tasks.top != nil) != nil }
             return TabClearPolicy.protect(tab, in: before, activity: entry, now: now, automatic: automatic,
-                                          authorityLocal: localAuthority, draft: draft, task: app.tasks.top != nil) != nil
+                                          draft: draft, task: taskUnderWay) != nil
         }
         for tab in before.today {
             if protects(tab, now: now) { unknown += 1; continue }
             guard owns(before, generation: token, manual: manual) else { return 0 }
-            if manual, !app.pages.isLive(tab.id) { cold.insert(tab.id); continue }
+            if !app.pages.isLive(tab.id) { cold.insert(tab.id); continue }
             if let proof = await app.pages.clearProof(for: tab) { proofs[tab.id] = proof }
             else { unknown += 1; if automatic { automaticDeferred.insert(tab.id) } }
         }
@@ -281,7 +309,6 @@ final class TabClearCoordinator {
         expire()
         guard let app, !busy, foreground, let saved = receipt, saved.id == id,
               saved.manual || app.browser.spaceID == saved.before.id, !saved.before.isPrivate || app.privateLock.mayReveal,
-              saved.before.isPrivate || localAuthority || saved.manual,
               app.browser.space(saved.after.id) == saved.after else { return }
         busy = true
         defer { busy = false }

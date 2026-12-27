@@ -17,7 +17,35 @@ import SyncKit
 final class NewTabPager {
     static let shared = NewTabPager()
 
-    /// Position in the card's page order, fractional while the pages scroll.
+    static func pages(spaceIDs: [String], includePrivate: Bool, aiEnabled: Bool) -> [String] {
+        (includePrivate ? [privatePage] : []) + (aiEnabled ? [chatsPage] : []) + spaceIDs
+    }
+
+    /// Removing the Chats page must also retire its old scroll target and
+    /// index. The history itself and its drafts belong to their stores.
+    @discardableResult
+    func leaveChats(available: [String], ordinarySpace: String) -> String? {
+        let rounded = position.rounded()
+        let positioned = rounded.isFinite && rounded >= 0 && rounded < CGFloat(pageIDs.count)
+            ? pageIDs[Int(rounded)] : nil
+        let pending = jump.flatMap { $0 == Self.chatsPage ? nil : $0 }
+        let current = onChats ? Self.chatsPage : positioned ?? pending ?? spaceID
+        glideSpring.stop()
+        gliding = false
+        let ordinary = available.contains(ordinarySpace) ? ordinarySpace
+            : available.first { $0 != Self.privatePage && $0 != Self.chatsPage }
+        let selected = current.flatMap { $0 != Self.chatsPage && available.contains($0) ? $0 : nil }
+            ?? ordinary ?? available.first
+        pageIDs = available
+        onChats = false
+        if startAt == Self.chatsPage { startAt = nil }
+        if let selected, selected != Self.privatePage { spaceID = selected }
+        position = CGFloat(selected.flatMap { available.firstIndex(of: $0) } ?? 0)
+        jump = selected
+        return selected
+    }
+
+    /// The pages' position, fractional while a finger moves them; 0 is Private.
     var position: CGFloat = 1
     var pagingByGesture = false
     /// The ordinary space last at rest in the card (kept while on Private).
@@ -42,6 +70,51 @@ final class NewTabPager {
     @ObservationIgnored var startAt: String?
     /// The next card's space page opens with This iPhone's Today folded (named states).
     @ObservationIgnored var startFolded = false
+    /// The card's pages, in order, and their scroll (SpacePagingGateView).
+    @ObservationIgnored var pageIDs: [String] = []
+    @ObservationIgnored weak var scroll: UIScrollView?
+    /// The pages are on their way to one under their own spring (glide).
+    @ObservationIgnored private(set) var gliding = false
+    @ObservationIgnored private lazy var glideSpring = SpringValue(0) { [weak self] x in
+        guard let scroll = self?.scroll else { return }
+        scroll.setContentOffset(CGPoint(x: x, y: scroll.contentOffset.y), animated: false)
+    }
+
+    /// The foot capsule let go with the pages between two (steer held them
+    /// there): they go on to `id` from where they stand. The card's own
+    /// animated turn starts from the page it last stood on, so the pages
+    /// leapt back a whole page for a frame and then rushed over (2026-11-10).
+    /// False when they stand on a page: then the card turns them itself.
+    func glide(to id: String, done: @escaping (Bool) -> Void) -> Bool {
+        guard let scroll, scroll.window != nil, scroll.bounds.width > 0, let i = pageIDs.firstIndex(of: id) else { return false }
+        let width = scroll.bounds.width, x = scroll.contentOffset.x
+        guard abs(x / width - (x / width).rounded()) > 0.01 else { return false }
+        glideSpring.stop()
+        gliding = true
+        glideSpring.set(x)
+        glideSpring.animate(to: CGFloat(i) * width, .spaceGlide) { [weak self] finished in
+            self?.gliding = false
+            done(finished)
+        }
+        return true
+    }
+
+    /// A finger takes the pages: they are its own again.
+    func stopGlide() { glideSpring.stop() }
+
+    /// The foot capsule's lens under a finger, `f` along `ids`: the pages go
+    /// with it, as the system browser's tab groups do, not only once it is let go.
+    @discardableResult
+    func steer(_ ids: [String], at f: CGFloat) -> Bool {
+        guard let scroll, scroll.window != nil, !ids.isEmpty, scroll.bounds.width > 0 else { return false }
+        let lo = min(max(Int(f.rounded(.down)), 0), ids.count - 1), hi = min(lo + 1, ids.count - 1)
+        guard let a = pageIDs.firstIndex(of: ids[lo]), let b = pageIDs.firstIndex(of: ids[hi]) else { return false }
+        let t = min(max(f - CGFloat(lo), 0), 1)
+        let x = (CGFloat(a) + CGFloat(b - a) * t) * scroll.bounds.width
+        let end = max(0, scroll.contentSize.width - scroll.bounds.width)
+        scroll.setContentOffset(CGPoint(x: min(max(x, 0), end), y: scroll.contentOffset.y), animated: false)
+        return true
+    }
 }
 
 /// The same wash spans the tablet's sidebar and the rim around its page.
@@ -129,6 +202,12 @@ struct SpacePagesCard: View {
     var headerInset: CGFloat? = nil
 
     @State private var page: String?
+    /// The pages are moving (a finger, a throw, a tap's travel). At rest they
+    /// stand on `page`, and an offset that says otherwise is layout settling:
+    /// the lazy row reported Chats' offset for three frames after it had
+    /// already stood on the space, and the capsule's lens and the wash went
+    /// there and back (All Tabs to the sidebar, 2026-11-10).
+    @State private var moving = false
     /// The rows last typed, kept while they leave.
     @State private var shownRows: [WordRow] = []
     @State private var typing = false
@@ -143,7 +222,7 @@ struct SpacePagesCard: View {
     private var pages: [String] {
         if onlyPrivate { return [NewTabPager.privatePage] }
         // Private is a way to search, its tabs in the stack: no page among the spaces.
-        return (privatePage && !app.field.sheetAllowed ? [NewTabPager.privatePage] : []) + [NewTabPager.chatsPage] + spaces.map(\.id)
+        return NewTabPager.pages(spaceIDs: spaces.map(\.id), includePrivate: privatePage && !app.field.sheetAllowed, aiEnabled: app.aiEnabled)
     }
     private var names: [String] {
         pages.map { key in
@@ -173,11 +252,21 @@ struct SpacePagesCard: View {
     /// screen there, the list under it keeps its width.
     private var capsuleWidth: CGFloat { width - 2 * Metrics.NewTab.inset * fullness - reserved.left - reserved.right }
     private var reserved: ChromeGeometry.Sides { app.workspace.sides(ofSurface: width) }
+    /// The sheet's head: Settings, the dots, and the field that rises into
+    /// the capsule's place (SearchSheet), there whatever the page count.
+    private var showsSheetHead: Bool { app.field.sheetAllowed && !app.workspace.tabletControls && !app.surfaces.fieldBeside }
     private var head: CGFloat {
-        if showsCapsule { return capsuleTopNow + Metrics.Column.barHeight + 6 }
+        Self.head(top: capsuleTopNow, capsule: showsCapsule, sheetHead: showsSheetHead, onlyPrivate: onlyPrivate)
+    }
+    /// Where the pages start in the card. The sheet's head stands over them
+    /// with one page too: with AI off and one space there is no Chats page
+    /// and so no capsule, and the space's pins and folders stood up under
+    /// Settings and the dots (register 3352).
+    static func head(top: CGFloat, capsule: Bool, sheetHead: Bool, onlyPrivate: Bool) -> CGFloat {
+        if capsule || sheetHead { return top + Metrics.Column.barHeight + 6 }
         // Private's page alone behind a private tab's field: no capsule, but
         // its title still clears the status bar where the capsule would sit.
-        return onlyPrivate ? capsuleTopNow : 0
+        return onlyPrivate ? top : 0
     }
     static let capsuleTop: CGFloat = 12
     /// The whole screen's capsule, where the search sheet's field lands.
@@ -228,7 +317,6 @@ struct SpacePagesCard: View {
                 // Under the capsule, which stays in sight over the space.
                 .padding(.top, head)
                 .frame(height: height, alignment: .bottom)
-                .allowsHitTesting(typing)
                 .accessibilityHidden(!typing)
                 .contentShape(Rectangle())
                 .simultaneousGesture(DragGesture().onEnded { value in
@@ -237,7 +325,10 @@ struct SpacePagesCard: View {
                     app.field.putKeyboardAway()
                     pager.jump = next
                 })
-            if app.field.sheetAllowed && !app.workspace.tabletControls && !app.surfaces.fieldBeside {
+                // Last, over the shape and its drag too: with nothing typed
+                // they took every tap on the page under them, Unlock's first.
+                .allowsHitTesting(typing)
+            if showsSheetHead {
                 // All Tabs' head in the same places: Settings at the left, and
                 // at the right the dots where its computer was, come through a blur.
                 HStack {
@@ -313,6 +404,7 @@ struct SpacePagesCard: View {
             page = start
             if start != NewTabPager.privatePage, start != NewTabPager.chatsPage { pager.spaceID = start }
             if let i = pages.firstIndex(of: start) { pager.position = CGFloat(i) }
+            pager.pageIDs = pages
             if !rows.isEmpty { shownRows = rows; typing = true }
         }
         .onChange(of: rows) { _, now in
@@ -345,6 +437,16 @@ struct SpacePagesCard: View {
         .onChange(of: pager.jump) { _, wanted in
             guard let wanted else { return }
             pager.jump = nil
+            // Held between two pages by the capsule, they go on from there,
+            // and the page in front is told once they have come.
+            let arrived: (Bool) -> Void = { finished in
+                guard finished else { return }
+                var quiet = Transaction(animation: nil)
+                quiet.disablesAnimations = true
+                withTransaction(quiet) { page = wanted }
+                if let i = pages.firstIndex(of: wanted) { pager.position = CGFloat(i) }
+            }
+            if pager.glide(to: wanted, done: arrived) { return }
             withAnimation(Motion.space.animation) { page = wanted }
         }
         .onDisappear {
@@ -439,13 +541,28 @@ struct SpacePagesCard: View {
         .scrollIndicators(.hidden)
         .scrollPosition(id: $page)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.x } action: { _, x in
-            if width > 0 { pager.position = x / width }
+            guard width > 0 else { return }
+            let at = x / width
+            if !moving, !CardCapsuleDriver.foot.touching, !pager.gliding {
+                guard let page, let i = pages.firstIndex(of: page), abs(at - CGFloat(i)) < 0.5 else { return }
+            }
+            pager.position = at
+        }
+        .onChange(of: pages) { _, now in
+            pager.pageIDs = now
+            if !app.aiEnabled, page == NewTabPager.chatsPage || page.map({ !now.contains($0) }) == true {
+                page = pager.leaveChats(available: now, ordinarySpace: app.browser.ordinarySpaceID)
+            }
         }
         // A finger on the pages spreads the capsule; 0.28 s after they stop it
         // settles back, as the capsule artifact does. A tap's jump doesn't.
         .onScrollPhaseChange { _, phase in
             pager.pagingByGesture = phase == .interacting || phase == .decelerating
             if phase == .interacting, !app.field.resting { app.field.putKeyboardAway() }
+            if phase == .interacting || phase == .tracking { pager.stopGlide() }
+            moving = phase != .idle
+            // Come to rest: the page in front is the last word on where they stand.
+            if phase == .idle, !pager.gliding, let page, let i = pages.firstIndex(of: page) { pager.position = CGFloat(i) }
             switch phase {
             case .tracking, .interacting, .decelerating:
                 narrowing?.cancel()
@@ -469,7 +586,7 @@ struct SpacePagesCard: View {
 /// all. A card zooms into its chat, a page in its own cover (UIKit's zoom,
 /// as Chat Info's), and ‹, a pull down or the edge swipe zoom it back into
 /// the card, here. Held, a card has the Mac's chat menu.
-private struct ChatsPage: View {
+struct ChatsPage: View {
     @Environment(AppModel.self) private var app
     let top: CGFloat
     let bottomRoom: CGFloat
@@ -507,7 +624,7 @@ private struct ChatsPage: View {
                         .padding(.top, 8)
                         .padding(.bottom, 4)
                         .accessibilityAddTraits(.isHeader)
-                } else if query.isEmpty, !app.field.sheetAllowed { NewChatRow(cards: cards) }
+                } else if app.aiEnabled, query.isEmpty, !app.field.sheetAllowed { NewChatRow(cards: cards) }
                 if !pinned.isEmpty {
                     ProjectPins(projects: pinned, within: split.within, cards: cards)
                 }
@@ -1246,7 +1363,13 @@ private struct TypedRows: View {
         let answer = shown ? app.fieldAnswer : nil
         let keyCopies = answer != nil && app.fieldAnswerTakesKey
         VStack(spacing: 0) {
-            Spacer(minLength: 0)
+            // The space in sight over the rows: a drag there puts the keyboard
+            // away, as it does with nothing typed. The rows' card keeps its own.
+            Color.clear
+                .contentShape(Rectangle())
+                .simultaneousGesture(DragGesture().onChanged { _ in
+                    if !app.field.resting { app.field.putKeyboardAway() }
+                })
             // The words' answer on a plate of its own over the rows (FieldAnswer).
             if let answer {
                 AnswerPlate(answer: answer, words: app.field.words, lit: keyCopies ? fill : nil, dark: dark,
@@ -1430,10 +1553,17 @@ struct CardCapsule: View {
                     defer { axis = nil }
                     if axis == .vertical { sheetDrag(v.translation.height, true, v.velocity.height); return }
                     if !driver.touching { driver.down(v.startLocation.x - screenFrame.minX) }
-                    if let i = driver.up(v.location.x - screenFrame.minX) { pick(i) }
+                    let moved = driver.steered
+                    if let i = driver.up(v.location.x - screenFrame.minX) { pick(i) } else if moved { pick(current) }
                 }
         )
-        .onAppear { driver.configure(names: names, current: current, width: width, bare: bare) }
+        // The driver may be shared (All Tabs' foot and the sidebar's): a capsule
+        // that comes on takes the lens to its own place, or it stayed where the
+        // other one left it (on Chats, over a stack of Personal's tabs).
+        .onAppear {
+            driver.configure(names: names, current: current, width: width, bare: bare)
+            driver.follow(capsulePosition, index: current, followingPageDrag: pagingByGesture)
+        }
         .onChange(of: names) { _, now in driver.configure(names: now, current: current, width: width, bare: bare) }
         .onChange(of: width) { _, now in driver.configure(names: names, current: current, width: now, bare: bare) }
         .onChange(of: capsulePosition) { _, now in driver.follow(now, index: current, followingPageDrag: pagingByGesture) }
@@ -1489,12 +1619,19 @@ final class CardCapsuleDriver {
                                                          restWidth: 246, wideWidth: 362, pair: false)
     @ObservationIgnored private var names: [String] = []
     @ObservationIgnored private var width: CGFloat = 0
-    @ObservationIgnored private var link: CADisplayLink?
+    @ObservationIgnored private var link: ScreenLink?
     @ObservationIgnored private var proxy: LinkProxy?
     @ObservationIgnored private var lastTime: CFTimeInterval = 0
     @ObservationIgnored private var lastTicks = 0
 
     var touching: Bool { model.isTouched }
+    /// The lens is on its way somewhere (or anything else of the capsule moves).
+    var moving: Bool { link != nil }
+    /// What follows the lens while a finger holds it (the sidebar's pages):
+    /// true when something did.
+    @ObservationIgnored var steer: ((CGFloat) -> Bool)?
+    /// This touch moved something with the lens: let go on no name, it goes back.
+    @ObservationIgnored private(set) var steered = false
     var fixedPair: Bool { model.fixedPair }
 
     func configure(names: [String], current: Int, width: CGFloat, bare: Bool = false) {
@@ -1517,7 +1654,7 @@ final class CardCapsuleDriver {
         run()
     }
 
-    func down(_ x: CGFloat) { model.down(x, now: model.time); run() }
+    func down(_ x: CGFloat) { steered = false; model.down(x, now: model.time); run() }
     func move(_ x: CGFloat) { model.move(x, now: model.time); run() }
     func cancel() { model.cancel(); run() }
 
@@ -1538,10 +1675,8 @@ final class CardCapsuleDriver {
         publish()
         guard link == nil else { return }
         let proxy = LinkProxy { [weak self] link in self?.tick(link) }
-        let link = CADisplayLink(target: proxy, selector: #selector(LinkProxy.fire(_:)))
-        link.add(to: .main, forMode: .common)
         self.proxy = proxy
-        self.link = link
+        link = ScreenLink(target: proxy, selector: #selector(LinkProxy.fire(_:)))
         lastTime = 0
     }
 
@@ -1556,13 +1691,16 @@ final class CardCapsuleDriver {
         }
         publish()
         if model.isSettled {
-            link.invalidate()
+            self.link?.invalidate()
             self.link = nil
             proxy = nil
         }
     }
 
-    private func publish() { pose = CapsulePose(model) }
+    private func publish() {
+        pose = CapsulePose(model)
+        if model.isTouched, let steer, steer(pose.f) { steered = true }
+    }
 
     private final class LinkProxy: NSObject {
         let action: (CADisplayLink) -> Void
@@ -1726,7 +1864,7 @@ struct TabHold: ViewModifier {
                         Label { Text("Move to Space") } icon: { glyph(.square2Layers3d) }
                     }
                 }
-                item("Ask About Page", .yabChatSpark) { Self.ask(tab, app: app) }
+                if app.aiEnabled { item("Ask About Page", .yabChatSpark) { Self.ask(tab, app: app) } }
             }
         }
         Section {
@@ -1744,11 +1882,13 @@ struct TabHold: ViewModifier {
 
     /// Ask About Page: the tab in front, then the field to ask about it.
     static func ask(_ tab: Tab, app: AppModel) {
+        guard app.aiEnabled else { return }
         app.browser.select(tab.id)
         app.surfaces.closeField()
         let screen = app.screenSize
-        Task { @MainActor [app] in
+        app.aiWork.run { generation in
             if !Motion.disabled { try? await Task.sleep(for: .seconds(Metrics.Column.askDelay)) }
+            guard app.aiWork.accepts(generation) else { return }
             let plate = ChromeGeometry(size: screen, folded: false, hasNow: app.nowItem != nil).plate
             Motion.fieldOpen.run { app.surfaces.openField(.address, from: plate) }
         }
@@ -1867,10 +2007,12 @@ extension AppModel {
     /// own cover over the Chats page, which stays as it is (its search words
     /// too); ‹, a pull down or the edge swipe zoom it back (ChatPageCover).
     func openChatFromSpaces(_ id: Chat.ID) {
+        guard aiEnabled else { return }
         openChatPage(id)
     }
 
     func newChatFromSpaces() {
+        guard aiEnabled else { return }
         newChat(asPage: ChatPagePresentation.newChat)
     }
 

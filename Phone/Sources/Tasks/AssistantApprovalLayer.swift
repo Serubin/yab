@@ -14,13 +14,14 @@ import SyncKit
 /// the action's own verb, proven with Face ID, Touch ID or the passcode
 /// first; × or the tray pulled down is the no. Then the tray shrinks into its
 /// head and says what came of it. The agent and its relay can't press it.
+/// It stands over a private page too: it says nothing of the page, and a
+/// locked one replaces the whole root, this layer with it (RootView).
 struct AssistantApprovalLayer: View {
     @Environment(AppModel.self) private var app
     @State private var tray = ApprovalTray.shared
 
     var body: some View {
         let sync = app.sync
-        let hidden = app.hasPrivateForeground
         GeometryReader { geo in
             let insets = ApprovalScreen.insets
             ApprovalStage(tray: tray, screen: geo.size, safeTop: insets.top)
@@ -28,9 +29,8 @@ struct AssistantApprovalLayer: View {
                     ApprovalTrace.shared?.screen = size
                     ApprovalTrace.shared?.safeTop = insets.top
                 }
-                .opacity(hidden ? 0 : 1)
-                .allowsHitTesting(!hidden && tray.isUp)
-                .accessibilityHidden(hidden || !tray.isUp)
+                .allowsHitTesting(tray.isUp)
+                .accessibilityHidden(!tray.isUp)
         }
         .ignoresSafeArea()
         .onAppear {

@@ -325,6 +325,71 @@ final class SyncBridgeTests: XCTestCase {
         XCTAssertTrue(gone, "answered here, it leaves the tray")
     }
 
+    /// An alert the notification extension couldn't open is filed under the
+    /// server's id, in lower case: tapping it still opens that question.
+    func testATappedAlertOpensItsQuestionWhateverTheIdsCase() async throws {
+        let server = SyncMemoryServer(), seal = Seal.make()
+        let mac = try await macWithWork(server, seal)
+        defer { mac.client.stop() }
+        let app = try await phone(server, seal)
+        let ids = [UUID().uuidString, UUID().uuidString]
+        for (n, id) in ids.enumerated() {
+            let request = try AssistantApprovalRecords.Request(
+                id: id, account: seal.account, mac: "mac-a", assistant: "local.external",
+                session: "task", tab: UUID().uuidString.lowercased(), permit: "mail.send:k", title: "Claude: Send this mail?",
+                lines: ["To ann@example.com"], issued: Date().addingTimeInterval(Double(n)), expires: Date().addingTimeInterval(900))
+            try mac.write(AssistantApprovalRecords.requestCollection, id, request.fields())
+        }
+        let arrived = await until { app.sync.assistantApprovals.count == 2 }
+        XCTAssertTrue(arrived)
+        app.sync.openAssistantApproval(ids[1].lowercased())
+        XCTAssertEqual(app.sync.presentedAssistantApproval?.id, ids[1])
+        XCTAssertNil(app.sync.assistantApprovalReceipt, "nobody answered it")
+    }
+
+    /// Enable AI off on this iPhone stops its own answers and tasks. A Mac's
+    /// agent still asks here, and the person's yes still reaches it.
+    func testAMacsQuestionComesAndIsAnsweredWithAIOffHere() async throws {
+        let server = SyncMemoryServer(), seal = Seal.make()
+        let mac = try await macWithWork(server, seal)
+        defer { mac.client.stop() }
+        let app = try await phone(server, seal)
+        app.sync.aiEnabled = { false }
+        app.sync.disableAI()
+        let id = UUID().uuidString.lowercased()
+        let request = try AssistantApprovalRecords.Request(
+            id: id, account: seal.account, mac: "mac-a", assistant: "local.claude",
+            session: "task", tab: "chat:task", permit: "mail.read", title: "Claude: Search your mail?",
+            lines: ["Searches your mail"], expires: Date().addingTimeInterval(900))
+        try mac.write(AssistantApprovalRecords.requestCollection, id, request.fields())
+        let arrived = await until { app.sync.presentedAssistantApproval?.id == id }
+        XCTAssertTrue(arrived, "the question never came with AI off")
+        // The switch turned with the question open answers nothing by itself,
+        // and the question stays.
+        let key = Record.Key(collection: AssistantApprovalRecords.answerCollection, id: id)
+        let phoneJournal = try XCTUnwrap(app.sync.engine).journal
+        for on in [true, false] {
+            app.sync.aiEnabled = { on }
+            if on { app.sync.enableAI() } else { app.sync.disableAI() }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertNil(phoneJournal.record(key), "the switch answered by itself")
+            XCTAssertNil(mac.journal.record(key))
+            XCTAssertEqual(app.sync.presentedAssistantApproval?.id, id, "the switch took the question away")
+        }
+        var outcome: ApprovalOutcome?
+        app.sync.answerAssistantApproval(id, yes: true) { outcome = $0 }
+        let sent = await until { outcome != nil }
+        XCTAssertTrue(sent)
+        XCTAssertEqual(outcome, .sent)
+        let heard = await until { mac.journal.record(key) != nil }
+        XCTAssertTrue(heard, "the yes never reached the Mac")
+        // Nothing but that answer: a question nobody asked can't be answered,
+        // and nothing new is started.
+        XCTAssertThrowsError(try XCTUnwrap(app.sync.engine).answerAssistantApproval(UUID().uuidString, yes: true))
+        XCTAssertThrowsError(try XCTUnwrap(app.sync.engine).startChat("New", on: "mac-a", clientChat: "local"))
+        XCTAssertEqual(phoneJournal.all(AssistantApprovalRecords.answerCollection).count, 1)
+    }
+
     // MARK: - joining
 
     func testTheKeyFromICloudBringsTheMacsSpacesAndRows() async throws {
@@ -761,6 +826,53 @@ final class SyncBridgeTests: XCTestCase {
         XCTAssertEqual(Set(mac.row(work).today.map(\.id)).intersection(macs).count, 3, "the Mac's stay")
         XCTAssertEqual(mac.row(work).kept.count, 3, "the kept stay")
         XCTAssertEqual(mac.row(work).pins.count, 1, "and the pins")
+    }
+
+    /// 2026-12-25: with a Mac joined, nothing ever cleared after 12 hours.
+    /// The iPhone's own tabs go, on the account too, the Mac's stay, and
+    /// Undo brings them back in both.
+    func testTwelveHoursClearTheIPhonesOwnTabsInSyncAndUndoBringsThemBack() async throws {
+        let auto = SettingsStore.shared.autoClearToday, welcomed = SettingsStore.shared.welcomed
+        SettingsStore.shared.autoClearToday = false; SettingsStore.shared.welcomed = true
+        defer { SettingsStore.shared.autoClearToday = auto; SettingsStore.shared.welcomed = welcomed }
+        let server = SyncMemoryServer(), seal = Seal.make()
+        let mac = try await macWithWork(server, seal)
+        let app = try await phone(server, seal)
+        let joined = await until { app.browser.space(self.work) != nil }
+        XCTAssertTrue(joined)
+        app.browser.showSpace(work)
+        let now = TabClearPolicy.Clock(date: Date(), uptime: 100_000)
+        app.tabClear.clock = { .init(date: now.date.addingTimeInterval(-43_200), uptime: now.uptime - 43_200) }
+        let old = PageFixtures.liveTab(for: URL(string: "https://example.test/left-this-morning")!)
+        app.browser.open(old)
+        app.tabClear.clock = { now }
+        let front = PageFixtures.liveTab(for: URL(string: "https://example.test/front")!)
+        app.browser.open(front)
+        func onMac(_ url: String?) -> Bool { mac.journal.living(SyncCollection.tab).contains { $0["url"]?.string == url } }
+        let sent = await until { onMac(old.url) && onMac(front.url) && app.sync.pending == 0 }
+        XCTAssertTrue(sent)
+        let macs = mac.journal.living(SyncCollection.tab).count
+
+        SettingsStore.shared.autoClearToday = true
+        app.tabClear.becameActive()
+        let cleared = await until { !onMac(old.url) }
+        XCTAssertTrue(cleared, "the old tab goes, its record too")
+        XCTAssertNil(app.browser.tab(old.id))
+        XCTAssertEqual(app.browser.tab?.id, front.id)
+        XCTAssertEqual(mac.journal.living(SyncCollection.tab).count, macs - 1, "only it: the Mac's own tabs stay")
+
+        let receipt = try XCTUnwrap(app.tabClear.visibleReceipt, "sending the change doesn't take Undo away")
+        await app.tabClear.undo(receipt.id)
+        XCTAssertNotNil(app.browser.tab(old.id))
+        let back = await until { onMac(old.url) }
+        XCTAssertTrue(back, "and it is on the account again")
+        XCTAssertEqual(mac.journal.living(SyncCollection.tab).count, macs, "once")
+        // The account's next change keeps it: it once stood here alone.
+        let added = SyncTab(id: UUID().uuidString, space: work, order: "z", url: "https://example.test/from-the-mac", title: "From the Mac", kept: true)
+        try mac.write(SyncCollection.tab, added.id, added.fields)
+        let heard = await until { app.browser.space(self.work)?.keptTabs.contains { $0.title == "From the Mac" } == true }
+        XCTAssertTrue(heard)
+        XCTAssertNotNil(app.browser.tab(old.id), "still there")
     }
 
     func testSpaceSwitchesAndRemoteUpdatesKeepEveryMobileTodayTab() async throws {

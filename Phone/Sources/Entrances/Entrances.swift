@@ -141,10 +141,12 @@ extension AppModel {
 
     /// Ask (yab://ask): a new chat, its field ready, about nothing yet.
     func enterAsk() {
+        guard aiEnabled else { return }
         if browser.space.isPrivate { browser.showSpace(browser.ordinarySpaceID) }
         if surfaces.chat == .newChat { return }
+        let generation = aiWork.settings.aiGeneration
         clearForEntrance { [weak self] in
-            guard let self else { return }
+            guard let self, self.aiWork.accepts(generation) else { return }
             Motion.chatGrow.run { self.surfaces.openChat(.newChat) }
         }
     }

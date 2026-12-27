@@ -155,7 +155,7 @@ private struct FieldStage: View {
         // the one card, as New Tab's does.
         let g = FieldGeometry(size: size, keyboard: model.keyboard, mode: asSpaces ? .newTab : mode,
                               textScale: fontSize / Metrics.Field.font, resting: model.resting, sheet: model.sheetPose)
-        let dark = model.isPrivate
+        let dark = model.looksPrivate
         // The page menu turning into this field (a tap on its address): its
         // sheet carries the motion, the backdrop and cards follow it, and the
         // field takes over from the sheet's row only at the end.
@@ -447,7 +447,7 @@ private struct FieldPill: View {
                           width: lerp(from.width, to.width, t), height: lerp(from.height, to.height, t))
         let radius = lerp(from.height / 2, geometry.radius, t)
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let dark = model.isPrivate
+        let dark = model.looksPrivate
         ZStack(alignment: .topLeading) {
             // Where the field stands, and the keyboard's height it stands on,
             // for tests to measure against the prototype; only in test runs,
@@ -532,7 +532,7 @@ private struct FieldContents: View, Equatable {
 
     var body: some View {
         let model = app.field
-        let dark = model.isPrivate
+        let dark = model.looksPrivate
         let privateSearch = dark || model.pageIsPrivate
         let purpose = mode == .address
             ? (privateSearch ? "Address or private search" : "Address, search, ask or give a task")
@@ -542,7 +542,7 @@ private struct FieldContents: View, Equatable {
             if model.showsAddress, !model.chatsSearch, let tab = app.browser.tab {
                 Favicon(icon: tab.icon, host: tab.host, size: Metrics.Field.favicon,
                         url: tab.navigationURL, isPrivate: tab.isPrivate, mark: tab.customMark)
-            } else if mode == .newTab, NewTabPager.shared.onChats, !dark, !model.sheetAllowed {
+            } else if app.aiEnabled, mode == .newTab, NewTabPager.shared.onChats, !dark, !model.sheetAllowed {
                 // On Chats the box at the field's left shows the archived
                 // chats, lit while they're shown; again, the chats.
                 let archive = NewTabPager.shared.showsArchive
@@ -571,7 +571,7 @@ private struct FieldContents: View, Equatable {
             }
             let listening = mode == .newTab && app.voice.listening
             FieldInput(text: model.text, selected: model.showsAddress, completion: completion,
-                       placeholder: listening ? "Listening…" : privateSearch ? "Search…" : NewTabPager.shared.onChats ? (NewTabPager.shared.showsArchive ? "Search archive" : "Search chats") : "Search, ask or give a task",
+                       placeholder: listening ? "Listening…" : privateSearch ? "Search…" : app.aiEnabled && NewTabPager.shared.onChats ? (NewTabPager.shared.showsArchive ? "Search archive" : "Search chats") : app.aiEnabled ? "Search, ask or give a task" : "Search or enter address",
                        compactPlaceholder: listening ? "Listening…" : mode == .address && !privateSearch ? "Address…" : "Search…",
                        accessibilityPurpose: purpose,
                        dark: dark, key: key,

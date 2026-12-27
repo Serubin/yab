@@ -58,7 +58,7 @@ final class LifecycleStallTests: XCTestCase {
         app.launchEnvironment = ["YAB_TEST": "1", "YAB_HAPTICS_SILENT": "1", "YAB_STALLS_OUT": journal.path]
         app.terminate()
         app.launch()
-        let notNow = app.buttons["welcome.skip"]
+        let notNow = app.buttons["welcome.start"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 15))
         app.passWelcome()
         XCTAssertTrue(app.textFields["field.input"].waitForExistence(timeout: 5))

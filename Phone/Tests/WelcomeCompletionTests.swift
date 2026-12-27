@@ -1,9 +1,13 @@
 import XCTest
 @testable import YabPhone
 
+/// What the first run leaves behind it. The chain (Welcome/FirstRun) ends by
+/// handing the screen to New Tab's own search sheet, so the field there is
+/// the end of the flow and not a second one scheduled over home: nothing is
+/// opened as a page on the way, and the welcome is gone.
 @MainActor
 final class WelcomeCompletionTests: XCTestCase {
-    func testCompletionRevealsHomeWithoutOpeningSearchLater() async throws {
+    func testTheHandOverLeavesTheSearchFieldAndNothingElse() async throws {
         let run = FirstRun.shared
         let saved = (SettingsStore.shared.welcomed, SettingsUI.shared.welcomeForced)
         defer {
@@ -13,13 +17,14 @@ final class WelcomeCompletionTests: XCTestCase {
         }
         let app = AppModel(world: try World.load(named: "empty"))
         run.reset()
-        run.pretend(.incognito)
         SettingsUI.shared.welcomeForced = true
-        run.finish(app)
-        try await Task.sleep(for: .milliseconds(700))
-        XCTAssertFalse(FirstLaunch.shows(app))
-        XCTAssertNil(app.surfaces.field, "completion must not schedule a field over home")
-        XCTAssertNil(app.browser.tab)
+        run.pretend(.makeDefault, .init(mac: .found, isDefault: true))
+        run.holds = false
+        run.toEnd(app)
+        try await Task.sleep(for: .milliseconds(900))
+        XCTAssertFalse(FirstLaunch.shows(app), "the welcome stays up after the hand-over")
+        XCTAssertNotNil(app.surfaces.field, "the chain ends in New Tab's field")
+        XCTAssertNil(app.browser.tab, "a phone that has just joined has opened nothing")
         XCTAssertNil(TabStack.of(app).gallery)
     }
 }

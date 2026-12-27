@@ -181,7 +181,7 @@ final class FakeMac: @unchecked Sendable {
     func edit(_ body: (FakeMac) -> Void) { lock.withLock { body(self) } }
 }
 
-func live(_ base: URL) throws {
+func live(_ base: URL) async throws {
     let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("yab-sync-check-\(UUID().uuidString.prefix(8))")
     try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: scratch) }
@@ -353,7 +353,7 @@ func live(_ base: URL) throws {
     print("== words for a Mac")
     heard.clear()
     let said = Date()
-    let send = try phone.say("And a cheaper one?", in: "a:k3j9x2")
+    let send = try await phone.say("And a cheaper one?", in: "a:k3j9x2")
     _ = wait.until { !SyncChats.waiting(mac.journal.all("send"), device: "mac-a").isEmpty }
     let words = SyncChats.waiting(mac.journal.all("send"), device: "mac-a")
     check(words.count == 1 && words[0].text == "And a cheaper one?" && words[0].chat == "a:k3j9x2", "the Mac hears the words for its chat", "\(words)")
@@ -376,7 +376,7 @@ func live(_ base: URL) throws {
     print(String(format: "  timing  iPhone says -> Mac has the send: %.0f ms; Mac answers -> iPhone has it: %.0f ms (no agent: answered at once)",
                  ms(said, heardAt), ms(heardAt, answerAt)))
     check(phone.messages(in: "a:k3j9x2").map(\.kind) == ["asked", "message", "asked", "message"], "the chat on the iPhone: four steps in order")
-    let task = try phone.startChat("Book a table for two at 8", on: "mac-a")
+    let task = try await phone.startChat("Book a table for two at 8", on: "mac-a")
     _ = wait.until { SyncChats.waiting(mac.journal.all("send"), device: "mac-a").contains { $0.id == task.id } }
     let newTask = SyncChats.waiting(mac.journal.all("send"), device: "mac-a").first { $0.id == task.id }
     check(newTask?.chat == nil && newTask?.kind == "agent" && newTask?.text == "Book a table for two at 8", "a new task from the iPhone reaches the Mac as one")
@@ -495,7 +495,7 @@ func live(_ base: URL) throws {
 let args = CommandLine.arguments.dropFirst()
 switch args.first {
 case "live"?:
-    do { try live(URL(string: args.dropFirst().first ?? "http://127.0.0.1:8787")!) } catch { failures += 1; print("  FAIL  live: \(error)") }
+    do { try await live(URL(string: args.dropFirst().first ?? "http://127.0.0.1:8787")!) } catch { failures += 1; print("  FAIL  live: \(error)") }
 default:
     print("usage: synccheck live URL")
     exit(2)

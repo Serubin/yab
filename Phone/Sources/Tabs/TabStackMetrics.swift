@@ -72,6 +72,11 @@ extension Metrics {
         static let depths: [(depth: CGFloat, left: CGFloat, scale: CGFloat)] = [
             (-1, 0.7781, 0.780), (0, 0.2147, 0.7714), (1, 0.0301, 0.755), (2, -0.0253, 0.709), (3, -0.0573, 0.663),
         ]
+        /// Cards further back than this lie wholly under the ones over them
+        /// and all stand here. Going on by the last step, the 18th card back
+        /// had no size left and the ones behind it a negative one: with many
+        /// tabs open they fanned out mirrored as All Tabs came.
+        static let deepest: CGFloat = 4
         /// Every card's middle stands at this share of the screen's height (418 of 812).
         static let middle: CGFloat = 0.5148
         /// The corners: 24.5 on Arc's focus card, its height's 0.0462.
@@ -101,8 +106,14 @@ extension Metrics {
         static let throwAcceleration: CGFloat = 3000
         static let pinchTravel: CGFloat = 0.4
         static let pinchCommit: CGFloat = 0.35
-        /// After the capsule turns the space, its cards follow the lens home this long.
-        static let pageSettle: CFTimeInterval = 0.8
+        /// The spaces as pages: thrown or carried this far of a page they turn
+        /// to the next space, and past the first and the last they move this
+        /// much of the finger's way.
+        static let spaceDrag: CGFloat = 0.22
+        static let spaceResist: CGFloat = 0.3
+        /// Two decks side by side never overlap: this much of the ground
+        /// shows between one's last card and the next one's first.
+        static let deckGap: CGFloat = 24
         /// Pulled down or past the ends, the cards resist.
         static let rubber: CGFloat = 60
         /// Let go, the cards page on to the next card once thrown 0.15 of a
@@ -148,6 +159,12 @@ enum TabGalleryTiming {
     /// Long enough for every spring to be within a tenth of a point.
     static let openDuration: Double = 0.5
     static let closeDuration: Double = 0.45
+
+    /// The plate and All Tabs' capsule stand in one place: their words cross
+    /// through a blur and are never legible together (the address over the
+    /// spaces' names, 2026-11-10). Each shows over its own last 60 %.
+    static func swap(_ shown: CGFloat) -> CGFloat { min(max((shown - 0.4) / 0.6, 0), 1) }
+    static let swapBlur: CGFloat = 6
 
     static func barProgress(_ t: Double) -> CGFloat {
         easeOut(min(max(t / barDuration, 0), 1))
@@ -205,6 +222,8 @@ extension Motion {
     /// A card let go short of closing, and the cards let go after a scroll.
     static let tabsCardBack = spring("tabsCardBack", response: TabGalleryTiming.cardToStack.response, damping: TabGalleryTiming.cardToStack.damping)
     static let tabsScroll = spring("tabsScroll", response: TabGalleryTiming.stackToCard.response, damping: TabGalleryTiming.stackToCard.damping)
+    /// All Tabs' decks gliding to the space they turned to (or back).
+    static let tabsSpacePage = spring("tabsSpacePage", response: 0.42, damping: 1)
     /// A card's page picture arriving over its icon (read from the disk, or
     /// warmed up): a quiet cross-fade, as Arc Search's cards fill in.
     static let tabPictureIn = easeOut("tabPictureIn", 0.25)

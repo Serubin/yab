@@ -2,9 +2,10 @@ import UIKit
 import WebKit
 
 /// Where a link a page follows goes. Web addresses load in the page; an
-/// app's universal link to another site, tapped, opens its app when iOS has
-/// one, as in the system browser (WebPool.decidePolicy, OutsideLink.openApp), and loads
-/// here otherwise. Mail, calls, Messages, FaceTime, Maps and other apps' own
+/// app's universal link or an App Store page on another site, tapped or
+/// reached through redirects from a tap or from a link another app sent,
+/// opens its app when iOS has one, as in the system browser (WebPool.decidePolicy,
+/// OutsideLink.openApp, openStore), and loads here otherwise. Mail, calls, Messages, FaceTime, Maps and other apps' own
 /// addresses go to iOS when the person tapped them (iOS asks before a call);
 /// a page sending itself there with no touch (a redirect, a script on load)
 /// is not followed, as before.
@@ -30,6 +31,21 @@ enum PageLinkRoute: Equatable, Sendable {
     static func installsAnApp(_ url: URL) -> Bool {
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         return items.contains { $0.name.lowercased() == "action" && $0.value?.lowercased() == "download-manifest" }
+    }
+
+    /// An App Store page (apps.apple.com, itunes.apple.com) as the App
+    /// Store app's own address, itms-apps://: Safari opens those pages in
+    /// the App Store, which claims no universal links for them, so iOS
+    /// would hand the web address back to the default browser.
+    static func appStore(_ url: URL) -> URL? {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              let host = url.host()?.lowercased(), ["apps.apple.com", "itunes.apple.com"].contains(host),
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        // The store's own pages only: an app, a bundle, a developer, a story.
+        let path = parts.path.lowercased()
+        guard ["/app/", "/app-bundle/", "/developer/", "/story/"].contains(where: path.contains) else { return nil }
+        parts.scheme = "itms-apps"
+        return parts.url
     }
 
     /// How long a touch on the page counts for the navigation it starts: a
@@ -80,6 +96,21 @@ enum OutsideLink {
         }
         if record != nil { return false }
         return await UIApplication.shared.open(url, options: [.universalLinksOnly: true])
+    }
+
+    /// An App Store page, in the App Store (PageLinkRoute.appStore): true
+    /// when iOS opened it. Without the App Store (the simulator) the page
+    /// loads in Yab. Unit tests' `record` and test runs' journal ("store
+    /// <address>") count it as opened.
+    static func openStore(_ url: URL) async -> Bool {
+        if let record { record(url); return true }
+        if let path = ProcessInfo.processInfo.environment["YAB_OPEN_JOURNAL"], !path.isEmpty {
+            let line = Data(("store " + url.absoluteString + "\n").utf8)
+            if let file = FileHandle(forWritingAtPath: path) { file.seekToEndOfFile(); file.write(line); try? file.close() }
+            else { FileManager.default.createFile(atPath: path, contents: line) }
+            return true
+        }
+        return await UIApplication.shared.open(url)
     }
 }
 

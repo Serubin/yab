@@ -1,3 +1,4 @@
+import WebKit
 import XCTest
 @testable import YabPhone
 
@@ -523,5 +524,23 @@ final class FieldModelTests: XCTestCase {
         XCTAssertEqual(app.browser.space.today.first?.id, "work-lumen", "the same page moved to the top")
         XCTAssertEqual(app.browser.space.today.count, today.count, "no double")
         XCTAssertEqual(app.browser.tab?.id, "work-lumen")
+    }
+
+    // MARK: - the share sheet
+
+    /// #1234: iOS offers Print for a page's formatter, never for an address.
+    func testSharingAPageOffersPrint() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test/")), page = WKWebView()
+        let open = AppModel.shareItems(url, page: page, title: "Example", isPrivate: false)
+        XCTAssertEqual(open.first as? URL, url)
+        XCTAssertTrue(open.contains { $0 as? WKWebView === page })
+        XCTAssertTrue(open.contains { $0 is UIPrintFormatter })
+        XCTAssertEqual(open.compactMap { $0 as? UIPrintInfo }.first?.jobName, "Example")
+        // A private page prints, and is never offered to the home screen.
+        let closed = AppModel.shareItems(url, page: page, title: "Example", isPrivate: true)
+        XCTAssertFalse(closed.contains { $0 is WKWebView })
+        XCTAssertTrue(closed.contains { $0 is UIPrintFormatter })
+        // Nothing live, nothing to print.
+        XCTAssertEqual(AppModel.shareItems(url, page: nil, title: "Example", isPrivate: false).count, 1)
     }
 }

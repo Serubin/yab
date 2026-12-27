@@ -21,7 +21,7 @@ final class ApprovalTrace: NSObject {
     }()
 
     private let path: String
-    private var link: CADisplayLink?
+    private var link: ScreenLink?
     private var lines: [String] = []
     private var started: CFTimeInterval = 0
     private var last: CFTimeInterval = 0
@@ -56,10 +56,9 @@ final class ApprovalTrace: NSObject {
 
     func start() {
         guard link == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(frame(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        link = ScreenLink(target: self, selector: #selector(frame(_:))) {
+            $0.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
         if started == 0 { started = CACurrentMediaTime() }
         last = 0
     }
@@ -68,7 +67,7 @@ final class ApprovalTrace: NSObject {
         let tray = ApprovalTray.shared
         guard tray.isUp || tray.request != nil else {
             flush()
-            link.invalidate()
+            self.link?.invalidate()
             self.link = nil
             return
         }

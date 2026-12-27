@@ -80,6 +80,7 @@ extension Browser {
         let staying = Set(tabs.compactMap { tab in tab.nest.flatMap { $0.today && !going.contains(tab.id) ? ObjectIdentifier($0) : nil } })
         if !staying.isEmpty { old.removeAll { $0.nest.map { staying.contains(ObjectIdentifier($0)) } ?? false } }
         guard !old.isEmpty, let batch = putAway(old) else { return }
+        FeedbackDiagnostics.shared.closed(old.count, by: .tidy)
         WrappedLedger.shared.add(.tabsTidied, Double(old.count))
         tidied.append(batch)
         guard atLaunch else {
@@ -106,6 +107,7 @@ extension Browser {
         let land: ([Tab]) -> Void = { [weak self] left in
             guard let self else { return }
             let batch = putAway(left) ?? UUID()
+            FeedbackDiagnostics.shared.closed(left.count, by: .clear)
             if !empty.isEmpty {
                 clearedEmptyFolders[batch] = (spaceID, empty)
                 for nest in empty { folderBook.removeEmpty(nest) }

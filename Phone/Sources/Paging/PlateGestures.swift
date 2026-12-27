@@ -20,12 +20,11 @@ final class PlateGestures: NSObject, UIGestureRecognizerDelegate {
     private var touchTabID: Tab.ID?
     private var beganOnPlate = false
     private var beganOnStack = false
-    /// Up from the plate: All Tabs takes the finger at once, the page shrinking
-    /// under it as the system browser's does; let go as a quick flick, it is the spaces
-    /// sidebar instead. With no tab to show, the spaces rise under the finger.
+    /// Up from the plate, fast or slow: All Tabs takes the finger at once, the
+    /// page shrinking under it as the system browser's does. With no tab to show, the
+    /// spaces rise under the finger.
     private enum Lift { case stack, spaces }
     private var lift = Lift.spaces
-    private var liftStart: CFTimeInterval = 0
     /// Where the finger came down, in the window's points (the screen's).
     private var touchPoint: CGPoint?
 
@@ -88,12 +87,12 @@ final class PlateGestures: NSObject, UIGestureRecognizerDelegate {
         let point = owner.convert(point, from: window)
         let geometry = ChromeGeometry(size: owner.bounds.size, folded: false, hasNow: app.nowItem != nil, verticalControls: app.workspace.verticalControls, leadingRail: app.workspace.leadingRail)
         if app.chrome.folded, !geometry.back.union(geometry.space).contains(point) { return false }
-        guard geometry.back.union(geometry.plateTouch).union(geometry.space).contains(point) else { return false }
+        guard geometry.back.union(geometry.plateSwipe).union(geometry.space).contains(point) else { return false }
         touchOwner = owner
         touchPoint = owner.convert(point, to: window)
         touchSpaceID = app.browser.spaceID
         touchTabID = app.browser.tab?.id
-        beganOnPlate = geometry.plateTouch.contains(point)
+        beganOnPlate = geometry.plateSwipe.contains(point)
         beganOnStack = !beganOnPlate && geometry.space.contains(point) && TabStack.of(app).canFlick
         return true
     }
@@ -159,7 +158,6 @@ final class PlateGestures: NSObject, UIGestureRecognizerDelegate {
             pager.cancel()
             retireTouch()
         case (.began, .vertical?):
-            liftStart = CACurrentMediaTime()
             if stack.canPinchGallery {
                 lift = .stack
                 stack.beginPinch(at: touchPoint)
@@ -199,18 +197,10 @@ final class PlateGestures: NSObject, UIGestureRecognizerDelegate {
     }
 
     private func plateLiftEnded(_ t: CGPoint, velocity vy: CGFloat, ended: Bool) {
-        let stack = TabStack.of(app)
-        let travel = max(0, -t.y)
         switch lift {
         case .stack:
-            if ended, PlateSwipe.isFlick(travel: travel, speed: -vy, elapsed: CACurrentMediaTime() - liftStart) {
-                // A quick flick: the page goes back and the spaces sidebar comes.
-                stack.endPinch(velocity: 0, cancelled: true)
-                Haptics.play(.light, reason: Haptics.Reason.columnOpened)
-                app.field.openSpaces()
-            } else {
-                stack.endPinch(velocity: -vy / PlateSwipe.span, cancelled: !ended)
-            }
+            // A quick flick throws All Tabs open: its speed carries it there.
+            TabStack.of(app).endPinch(velocity: -vy / PlateSwipe.span, cancelled: !ended)
         case .spaces:
             app.field.liftEnded(t.y, velocity: ended ? vy : 0)
         }
@@ -228,18 +218,10 @@ final class PlateGestures: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
-/// Up on the plate (the agreed rule, 2026-11-09; Safari's feel, 11-10): the
-/// page follows the finger into All Tabs from its first point; let go as a
-/// quick flick, it is the spaces sidebar instead.
+/// Up on the plate: the page follows the finger into All Tabs from its first
+/// point, as the system browser's. A quick flick is All Tabs too (the user, 2026-12-25;
+/// from 11-09 it was the spaces sidebar, which All Tabs' computer opens).
 enum PlateSwipe {
-    /// A flick: let go faster than this, within this travel and time.
-    static let flickSpeed: CGFloat = 1000
-    static let flickTravel: CGFloat = 160
-    static let flickTime: TimeInterval = 0.25
     /// The finger's travel for All Tabs' whole opening.
     static let span: CGFloat = 320
-
-    static func isFlick(travel: CGFloat, speed: CGFloat, elapsed: TimeInterval) -> Bool {
-        elapsed <= flickTime && travel <= flickTravel && speed > flickSpeed
-    }
 }

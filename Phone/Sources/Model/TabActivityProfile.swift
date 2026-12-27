@@ -18,25 +18,18 @@ final class TabActivityProfile {
         writer = url.map { Writer(url: $0) }
         if let id = self.profile, let url, let data = try? Data(contentsOf: url),
            let file = try? JSONDecoder().decode(File.self, from: data), file.version == 1, file.profile == id {
-            // Age can survive a launch, local authority cannot. A restored or
-            // backed-up ID may already exist on another device. Keep only exact
-            // public records in the durable browser snapshot, then revoke.
+            // Only the public tabs the durable browser snapshot still has.
             let spaces = profile?.snapshot.spaces.filter { !$0.isPrivate } ?? []
             entries = file.entries.filter { id, entry in
                 spaces.contains { space in
-                    space.id == entry.space && space.tab(id).map { !$0.isPrivate && $0.url == entry.address } == true
+                    space.id == entry.space && space.tab(id).map { !$0.isPrivate } == true
                 }
-            }.mapValues { old in
-                var entry = old; entry.localOnly = false; return entry
             }
         }
     }
     func put(_ activity: TabClearPolicy.Activity, for tab: Tab, space: Space) {
         guard !tab.isPrivate && !space.isPrivate else { return }
         entries[tab.id] = activity
-    }
-    func markShared(_ ids: Set<Tab.ID>) {
-        for id in ids where entries[id] != nil { entries[id]?.localOnly = false }
     }
     func save(browser: BrowserStore) {
         guard let profile, let writer else { return }

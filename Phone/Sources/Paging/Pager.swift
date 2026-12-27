@@ -15,8 +15,8 @@ struct PageSwipe: Equatable {
     var blank = false
 }
 
-/// Pages through the space's tabs with a swipe across the plate, in the
-/// column's order: the page and the plate's label follow the finger (the
+/// Pages through the space's tabs with a swipe across the plate, older tabs
+/// on the left and the newest last on the right (Space.swipeOrder): the page and the plate's label follow the finger (the
 /// pages 416 apart, the label by its share of that), the neighbor slides in;
 /// let go past 150 (thrown by 0.2 of the speed) and the neighbor settles in
 /// front, else everything goes back. At the first tab the pages resist; past
@@ -97,10 +97,8 @@ final class Pager: PlatePaging {
             origin = spring.value
             return
         }
-        let order = app.browser.pagingOrder
-        guard let tab = app.browser.tab, let i = order.firstIndex(where: { $0.id == tab.id }) else { return }
-        let before = i > 0 ? order[i - 1] : nil
-        let after = i + 1 < order.count ? order[i + 1] : nil
+        guard let tab = app.browser.tab else { return }
+        let (before, after) = app.browser.neighbors
         // The neighbors' pages alive behind this one, ready to slide in.
         if let before { app.pages.warm(before) }
         if let after { app.pages.warm(after) }

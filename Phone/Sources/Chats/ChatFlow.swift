@@ -14,6 +14,7 @@ extension AppModel {
     /// the question flies into its bubble. A page question before Claude
     /// joins is answered on this iPhone; the rest by Claude on the Mac.
     func ask(_ question: String, page: Tab?, from origin: CGRect? = nil) {
+        guard aiEnabled else { return }
         let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         let sheet = chatSheet
@@ -58,6 +59,7 @@ extension AppModel {
     /// line, the island), else standing at once. From its card on New Tab's
     /// Chats page it is a page of its own instead (openChatPage).
     func openChat(_ id: Chat.ID, from origin: CGRect? = nil) {
+        guard aiEnabled else { return }
         guard let chat = chats.chat(id),
               permitPrivateChat(id, then: { [weak self] in self?.openChat(id, from: origin) }) else { return }
         let sheet = chatSheet
@@ -87,6 +89,7 @@ extension AppModel {
     /// the edge swipe; UIKit owns that motion, its finger and its cancel.
     /// The Chats page stays under it as it was, its search words too.
     func openChatPage(_ id: Chat.ID, inProject project: ChatProject.ID? = nil) {
+        guard aiEnabled else { return }
         guard let chat = chats.chat(id),
               permitPrivateChat(id, then: { [weak self] in self?.openChatPage(id, inProject: project) }) else { return }
         if let task = chat.task, tasks.run(task)?.status == .done { taskDesk.seen(task) }
@@ -157,6 +160,7 @@ extension AppModel {
     /// iPhone knows is the tasks' sheet (TaskDesk, Tasks/TasksLayer); only a
     /// chat whose run isn't here stands in this sheet.
     func openTaskChat(_ run: TaskRun.ID, from origin: CGRect? = nil) {
+        guard aiEnabled else { return }
         if tasks.run(run) != nil {
             taskDesk.openChat(run, from: .other(origin))
             return
@@ -173,6 +177,7 @@ extension AppModel {
     /// Your chats: New Tab's Chats page, out of where it was asked for (a
     /// task's history). It has search and, at the field's left, the archive.
     func openChats(from origin: CGRect? = nil) {
+        guard aiEnabled else { return }
         let sheet = chatSheet
         if sheet.shown { hideSheet(); sheet.chatID = nil }
         NewTabPager.shared.startAt = NewTabPager.chatsPage
@@ -188,6 +193,7 @@ extension AppModel {
     /// the project's instructions, and the cover stands over the project.
     func newChat(from origin: CGRect? = nil, about page: Tab? = nil, focus: Bool = true, asPage: String? = nil,
                  project: ChatProject.ID? = nil) {
+        guard aiEnabled else { return }
         let sheet = chatSheet
         let id = sheet.nextID()
         var chat = Chat(id: id, title: "New Chat", day: .today, time: sheet.now(), by: .claude, project: project)
@@ -235,6 +241,7 @@ extension AppModel {
     /// Words from the chat's field (or an idea): they fly into a new bubble,
     /// and whoever answers answers.
     func send(_ text: String, from field: CGRect? = nil) {
+        guard aiEnabled else { return }
         let q = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let sheet = chatSheet
         guard let id = sheet.chatID, var chat = chats.chat(id) else { return }
@@ -298,6 +305,7 @@ extension AppModel {
     /// the model on this iPhone in a moment, Claude after a beat of typing,
     /// or nobody while the Mac sleeps (the chat says so; it answers on waking).
     func respond(to question: String, in id: Chat.ID, by who: Chat.Answerer, files: [SendUpload] = []) {
+        guard aiEnabled else { return }
         let sheet = chatSheet
         let answerers = sheet.answerers
         answerers.mac.asleep = browser.macAsleep
@@ -313,15 +321,18 @@ extension AppModel {
             }
             if !isFixture, !sheet.answeringHere.insert(id).inserted { return }
             chats.append(Message(role: .typing, by: .iphone), to: id)
-            Task { @MainActor in
-                defer { sheet.answeringHere.remove(id) }
+            aiWork.run { generation in
+                defer { if self.aiWork.settings.aiGeneration == generation { sheet.answeringHere.remove(id) } }
                 let page = await self.pageContext(for: id)
+                guard self.aiWork.accepts(generation) else { return }
                 var asked = context
                 asked.page = page
                 do {
                     let text = try await answerers.device.answer(asked)
+                    guard self.aiWork.accepts(generation) else { return }
                     self.land(text, in: id, by: .iphone)
                 } catch {
+                    guard self.aiWork.accepts(generation) else { return }
                     if self.isFixture {
                         self.chats.update(id) { chat in
                             chat.messages.removeAll { $0.role == .typing }
@@ -354,6 +365,7 @@ extension AppModel {
     }
 
     private func askMac(_ question: String, in id: Chat.ID, files: [SendUpload] = []) {
+        guard aiEnabled else { return }
         let sheet = chatSheet
         guard let chat = chats.chat(id) else { return }
         if privateQuestion(id) {
@@ -374,16 +386,17 @@ extension AppModel {
             let context = askContext(question, in: id)
             let agent = sheet.answerers.preferredMacAgent
             let sourceEngine = sync.engine
-            Task { @MainActor in
-                defer { sheet.sendingToMac.remove(id) }
+            aiWork.run { generation in
+                defer { if self.aiWork.settings.aiGeneration == generation { sheet.sendingToMac.remove(id) } }
                 var asked = context
                 asked.page = await self.pageContext(for: id)
-                guard self.chats.chat(id) != nil else { return }
+                guard self.aiWork.accepts(generation), self.chats.chat(id) != nil else { return }
                 do {
                     guard let sourceEngine else { throw SyncBridge.QuestionFailure.notJoined }
                     _ = try self.sync.sendQuestion(asked, in: id, agent: agent, expectedEngine: sourceEngine, files: files,
                                                    pick: sheet.picks[id])
                 } catch {
+                    guard self.aiWork.accepts(generation) else { return }
                     self.chats.update(id) { chat in
                         chat.messages.removeAll { $0.role == .typing || $0.role == .wait }
                         chat.messages.append(Message(role: .failed, text: error.localizedDescription))
@@ -402,8 +415,9 @@ extension AppModel {
         }
         chats.append(Message(role: .typing, by: .claude), to: id)
         let context = askContext(question, in: id)
-        Task { @MainActor in
+        aiWork.run { generation in
             guard let text = try? await sheet.answerers.mac.answer(context) else { return }
+            guard self.aiWork.accepts(generation) else { return }
             self.land(text, in: id, by: .claude)
         }
     }
@@ -411,6 +425,7 @@ extension AppModel {
     /// An answer arrives: in place of the typing dots (or the wait), the
     /// sheet growing to hold it. Not on screen, the chat is marked new.
     func land(_ text: String, in id: Chat.ID, by who: Chat.Answerer) {
+        guard aiEnabled else { return }
         let sheet = chatSheet
         chats.update(id) { chat in
             let message = Message(role: .answer, text: text, by: who)
@@ -437,7 +452,7 @@ extension AppModel {
         sheet.answerers.mac.asleep = false
         sheet.macWoke()
         // The real Mac reads each journaled send itself on waking.
-        guard isFixture else { return }
+        guard isFixture, aiEnabled else { return }
         let waiting = sheet.waitingForMac
         sheet.waitingForMac.removeAll()
         for (id, question) in waiting {
@@ -445,8 +460,9 @@ extension AppModel {
                 if let i = chat.messages.firstIndex(where: { $0.role == .wait }) { chat.messages[i] = Message(role: .typing, by: .claude) }
             }
             let context = askContext(question, in: id)
-            Task { @MainActor in
+            aiWork.run { generation in
                 guard let text = try? await sheet.answerers.mac.answer(context) else { return }
+                guard self.aiWork.accepts(generation) else { return }
                 self.land(text, in: id, by: .claude)
             }
         }
@@ -569,6 +585,13 @@ extension AppModel {
             // Chats page under it, the tab in front.
             closeChatPage(page)
             surfaces.closeField()
+            // Out of All Tabs' Chats, All Tabs goes too, once the cover's
+            // own dismissal has begun: taken away in the same update, the
+            // cover would lose its presenter (TabStack.watchSurfaces).
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.chatSheet.page == nil else { return }
+                TabStack.of(self).dismissGallery()
+            }
             return
         }
         sheet.focused = false
@@ -872,6 +895,7 @@ extension AppModel {
     /// Ideas for the page in front: the prototype's for its own pages in test
     /// worlds, else the model on this iPhone, else what any page can be asked.
     func loadIdeas() {
+        guard aiEnabled else { return }
         let sheet = chatSheet
         guard let tab = browser.tab, isFixture ? Self.hasIdeas(tab) : (!tab.isPrivate && tab.navigationURL != nil), sheet.ideas[tab.id] == nil else { return }
         if isFixture, let known = StandIns.ideas(forPage: tab.page), !(sheet.answerers.device is OnDeviceModel) {
@@ -882,9 +906,11 @@ extension AppModel {
             sheet.ideas[tab.id] = StandIns.plainIdeas
             return
         }
-        Task { @MainActor in
+        aiWork.run { generation in
             let page = await PageText.read(tab, pool: self.pages)
+            guard self.aiWork.accepts(generation) else { return }
             let lines = await model.ideas(about: page) ?? StandIns.plainIdeas
+            guard self.aiWork.accepts(generation) else { return }
             withAnimation(Motion.ideaRise.current) { sheet.ideas[tab.id] = lines }
         }
     }

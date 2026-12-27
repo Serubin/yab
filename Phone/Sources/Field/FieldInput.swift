@@ -94,6 +94,10 @@ struct FieldInput: UIViewRepresentable {
             $0.length > 0 ? $0.attribute(.font, at: 0, effectiveRange: nil) as? UIFont : nil
         }
         let ink: UIColor = style?.ink ?? (dark ? .white : AppearanceColors.ui(0x000000, 0xF2F2F7))
+        // Private is dark in light mode too: its white words take dark mode's highlight.
+        let highlight = style?.selection ?? (dark
+            ? Metrics.Field.selection.resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
+            : Metrics.Field.selection)
         if selected {
             // The address, selected the way the prototype draws it: the
             // highlight without handles or a caret, its start in view; the
@@ -104,7 +108,7 @@ struct FieldInput: UIViewRepresentable {
                 coordinator.address = text
                 field.attributedText = NSAttributedString(string: text, attributes: [
                     .font: font, .foregroundColor: ink,
-                    .backgroundColor: style?.selection ?? Metrics.Field.selection,
+                    .backgroundColor: highlight,
                 ])
                 if field.isFirstResponder {
                     coordinator.placing {
@@ -132,7 +136,7 @@ struct FieldInput: UIViewRepresentable {
                     let words = NSMutableAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink])
                     words.append(NSAttributedString(string: tail, attributes: [
                         .font: font, .foregroundColor: ink,
-                        .backgroundColor: style?.selection ?? Metrics.Field.selection,
+                        .backgroundColor: highlight,
                     ]))
                     coordinator.placing {
                         field.attributedText = words

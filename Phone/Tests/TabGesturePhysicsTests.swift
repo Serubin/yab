@@ -35,6 +35,32 @@ final class TabGesturePhysicsTests: XCTestCase {
         }
     }
 
+    /// 2026-12-25: with many tabs open, the cards past the 18th had a negative
+    /// size and fanned out mirrored on the left as All Tabs came.
+    func testManyTabsOpenAsOneDeckWithNoCardTurnedInsideOut() {
+        for size in [CGSize(width: 402, height: 874), CGSize(width: 1024, height: 1366)] {
+            let n = 60, layout = TabGalleryLayout(screen: size, count: n), stack = TabStackGeometry(screen: size)
+            func check(_ poses: [TabCardPose], _ moment: String) {
+                for (i, pose) in poses.enumerated() {
+                    XCTAssertGreaterThan(pose.rect.size.width, 0, "card \(i), \(moment)")
+                    XCTAssertGreaterThan(pose.rect.size.height, 0, "card \(i), \(moment)")
+                }
+                XCTAssertLessThanOrEqual(poses.filter { $0.opacity > 0 }.count, 6, moment)
+            }
+            for step in 1..<20 {
+                let p = CGFloat(step) / 20
+                check((0..<n).map { TabGalleryMotion.interactiveOpening($0, layout: layout, stack: stack, progress: p) }, "finger at \(p)")
+                let t = Double(step) / 20 * TabGalleryTiming.openDuration
+                check((0..<n).map { TabGalleryMotion.opening($0, layout: layout, stack: stack, t: t) }, "\(t) s after the tap")
+            }
+            // At rest the hidden ones stand exactly under the deepest card seen.
+            let deepest = TabGalleryMotion.rest(n - 2 - 4, layout: layout, focus: layout.initialFocus).rect
+            for i in 0..<(n - 6) {
+                XCTAssertEqual(TabGalleryMotion.rest(i, layout: layout, focus: layout.initialFocus).rect, deepest, "card \(i)")
+            }
+        }
+    }
+
     func testPinchCanCancelAndCommitWithoutChangingTheSelectedTab() async throws {
         let old = Motion.disabled
         Motion.disabled = true

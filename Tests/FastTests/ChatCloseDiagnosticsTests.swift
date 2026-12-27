@@ -42,6 +42,16 @@ struct ChatCloseDiagnosticsTests {
         #expect(log.events().isEmpty)
     }
 
+    /// Many tabs closed at once say how many and by what, and nothing else.
+    @Test func manyTabsClosedSayWhatClosedThem() throws {
+        let log = FeedbackDiagnostics(clock: { 10 })
+        log.closed(1, by: .tidy)
+        #expect(log.events().isEmpty)
+        for reason in FeedbackDiagnostics.MassClose.allCases { log.closed(185, by: reason) }
+        #expect(log.events().map(\.reason) == ["tidy", "clear", "closeOthers", "sync"])
+        #expect(log.events().allSatisfy { $0.kind == .tabClosed && $0.code == 185 && $0.domain == nil && $0.extensionID == nil })
+    }
+
     @Test func newEventsCanFallBackWithoutLosingExistingDiagnostics() throws {
         let log = FeedbackDiagnostics(clock: { 10 })
         log.record(.tabClosed)

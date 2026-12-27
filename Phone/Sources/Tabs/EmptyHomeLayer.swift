@@ -44,7 +44,12 @@ struct EmptyHomeLayer: View {
                                       leadingRail: app.workspace.leadingRail)
         let dark = TabGalleryGround.isDark(app)
         let ink = dark ? Ink.onDark : Ink.primary
-        let bar = app.emptyHomeBar
+        // While the first run hands the screen over, this ground is only what
+        // stands behind the chain's last move: its own hint and buttons would
+        // show through the leaving step, so they wait for the hand-over to end
+        // (Welcome/FirstRun.toEnd).
+        let handing = FirstRun.shared.handsOver
+        let bar = app.emptyHomeBar && !handing
         return ZStack(alignment: .topLeading) {
             TabGalleryGround(space: app.browser.space, dark: colorScheme == .dark)
                 .contentShape(Rectangle())
@@ -56,8 +61,10 @@ struct EmptyHomeLayer: View {
                 .gesture(lift)
                 .accessibilityHidden(true)
 
-            EmptyMark()
-                .position(x: size.width / 2, y: size.height * E.markHeight)
+            if !handing {
+                EmptyMark()
+                    .position(x: size.width / 2, y: size.height * E.markHeight)
+            }
 
             if bar && app.field.sheetAllowed && !app.workspace.tabletControls {
                 // As All Tabs and the sidebar stand: Settings at the top left, the
@@ -114,12 +121,18 @@ struct EmptyHomeLayer: View {
                         Motion.sheetGrow.run { app.surfaces.openSettings() }
                     }
                 } else {
-                    button(.bubbles, chats, Circle(), ink: ink, label: "Chats", id: "empty.chats") {
-                        NewTabPager.shared.startAt = NewTabPager.chatsPage
-                        app.openNewTab(from: chats)
-                    }
-                    button(SettingsFieldRow.glyph, gear, Circle(), ink: ink, label: "Settings", id: "empty.settings") {
+                    // Settings keeps the left on every empty screen, the one
+                    // with a tab waiting in the stack too (SharedBottomToolbar
+                    // puts it where ‹ stands there), so the two never disagree.
+                    button(SettingsFieldRow.glyph, chats, Circle(), ink: ink, label: "Settings", id: "empty.settings") {
                         Motion.sheetGrow.run { app.surfaces.openSettings() }
+                    }
+                    if app.aiEnabled {
+                        button(.bubbles, gear, Circle(), ink: ink, label: "Chats", id: "empty.chats") {
+                            guard app.aiEnabled else { return }
+                            NewTabPager.shared.startAt = NewTabPager.chatsPage
+                            app.openNewTab(from: gear)
+                        }
                     }
                 }
             }

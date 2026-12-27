@@ -503,27 +503,23 @@ final class SettingsMotionTests: XCTestCase {
         run.reset()
         XCTAssertTrue(FirstLaunch.shows(app))
         run.begin(app)
-        run.forward(app)
-        XCTAssertEqual(run.step, .noMac)
-        run.forward(app)
-        XCTAssertEqual(run.step, .field)
-        XCTAssertTrue(store.welcomed, "Use Without a Mac answers the welcome")
-        XCTAssertTrue(FirstLaunch.shows(app), "its later pages still run on this launch")
-        run.forward(app)
-        XCTAssertEqual(run.step, .incognito)
-        XCTAssertTrue(FirstLaunch.shows(app))
-        // Yab quit here: the next launch has no flow running, and no welcome.
+        run.getStarted(app)
+        XCTAssertEqual(run.step, .mac)
+        run.useWithoutMac(app)
+        XCTAssertEqual(run.step, .privacy)
+        XCTAssertTrue(store.welcomed, "Continue Without a Mac answers the welcome")
+        XCTAssertTrue(FirstLaunch.shows(app), "its later steps still run on this launch")
+        // Yab quit here: the next launch has no chain running, and no welcome.
         run.reset()
         XCTAssertFalse(FirstLaunch.shows(app), "a later launch opens the browser")
 
-        // "Yab is on my Mac" after all: unanswered again until it joins.
+        // ‹ back from the shield: the answer is given back with the step.
         run.begin(app)
-        run.forward(app)
-        run.forward(app)
+        run.getStarted(app)
+        run.useWithoutMac(app)
         XCTAssertTrue(store.welcomed)
         run.back(app)
-        XCTAssertEqual(run.step, .noMac)
-        run.chooseMac(app)
+        XCTAssertEqual(run.step, .mac)
         XCTAssertFalse(store.welcomed, "a quit before joining brings the welcome back")
     }
 

@@ -226,7 +226,7 @@ private struct WindowInsetsProbe: UIViewRepresentable {
     final class Probe: UIView {
         var report: (Snapshot) -> Void = { _ in }
         private var last: Snapshot?
-        private var link: CADisplayLink?
+        private var link: ScreenLink?
         @MainActor private final class Tick: NSObject {
             weak var probe: Probe?
             init(_ probe: Probe) { self.probe = probe }
@@ -250,10 +250,7 @@ private struct WindowInsetsProbe: UIViewRepresentable {
             guard wanted != (link != nil) else { return }
             stop()
             guard wanted else { return }
-            let link = CADisplayLink(target: Tick(self), selector: #selector(Tick.fire))
-            link.preferredFramesPerSecond = 4
-            link.add(to: .main, forMode: .common)
-            self.link = link
+            link = ScreenLink(target: Tick(self), selector: #selector(Tick.fire)) { $0.preferredFramesPerSecond = 4 }
         }
         func stop() { link?.invalidate(); link = nil }
         override func layoutSubviews() { super.layoutSubviews(); push() }
@@ -265,6 +262,9 @@ private struct WindowInsetsProbe: UIViewRepresentable {
         }
         private func push() {
             guard let window else { return }
+            // A fold or an unfold puts the window on the other screen: the
+            // running display links go with it (Design/ScreenLink).
+            ScreenLink.windowMayHaveMoved()
             var reservations = ChromeGeometry.Reservations.empty
             var leading: Bool?
             #if compiler(>=6.4.2)

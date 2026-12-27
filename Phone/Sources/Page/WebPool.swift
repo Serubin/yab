@@ -111,6 +111,16 @@ final class WebPool: NSObject {
     /// When the person last touched each tab's page (uptime), as Yab's own
     /// script world heard it (PageSignals): a link may then leave for an app.
     private var touches: [Tab.ID: TimeInterval] = [:]
+    /// What the person set going in each tab, a tap on its page or a link
+    /// from another app, followed through every redirect after it (a
+    /// tracker's 302s, a page sending itself on as it loads), as the system browser
+    /// follows a gesture: such a chain may end in an app, the App Store or
+    /// a universal link's. `landed`: when the page it reached finished
+    /// loading (uptime); it still counts for a tap window after that.
+    private struct Errand { var landed: TimeInterval? }
+    private var errands: [Tab.ID: Errand] = [:]
+    /// Tabs a link from another app just made: their first load is an errand.
+    private var sentFromOutside: Set<Tab.ID> = []
     /// The last window each tab opened: on which touch, and when (uptime).
     private var openedWindows: [Tab.ID: (touch: TimeInterval?, at: TimeInterval)] = [:]
     /// Files on their way, by entry. A transfer outlives its page.
@@ -392,6 +402,41 @@ final class WebPool: NSObject {
     private func tapped(_ id: Tab.ID, in view: WKWebView) -> Bool {
         guard canInteract(id, in: view), let touch = touches[id] else { return false }
         return ProcessInfo.processInfo.systemUptime - touch <= PageLinkRoute.tapWindow
+    }
+
+    /// A link from another app made this tab: what it loads first, and
+    /// where that redirects, is the person's errand (Links.openFromOutside).
+    func sentFromAnotherApp(_ id: Tab.ID) {
+        guard live[id] == nil else { return }
+        sentFromOutside.insert(id)
+    }
+
+    /// The person's errand in this tab is still on its way, or landed just
+    /// now, and the tab is the one in front.
+    private func onErrand(_ id: Tab.ID, in view: WKWebView) -> Bool {
+        guard let errand = errands[id] else { return false }
+        if let landed = errand.landed, ProcessInfo.processInfo.systemUptime - landed > PageLinkRoute.tapWindow {
+            errands[id] = nil
+            return false
+        }
+        // Coming back from the app the link was tapped in, Yab may not be
+        // active yet; it is in front and not in the background.
+        return front == id && live[id] === view && pageVisibility?(id) != false
+            && UIApplication.shared.applicationState != .background
+    }
+
+    /// The person sent this navigation: a touch just now, or, in the main
+    /// frame only, their errand (a frame of the page it lands on, an ad's,
+    /// is not part of it).
+    private func sentByPerson(_ id: Tab.ID, in view: WKWebView, _ action: WKNavigationAction) -> Bool {
+        guard ![.backForward, .reload, .formResubmitted].contains(action.navigationType) else { return false }
+        return tapped(id, in: view) || action.targetFrame?.isMainFrame == true && onErrand(id, in: view)
+    }
+
+    /// One touch, one app.
+    private func spendErrand(_ id: Tab.ID) {
+        touches[id] = nil
+        errands[id] = nil
     }
 
     /// This touch already opened a window.
@@ -733,6 +778,7 @@ final class WebPool: NSObject {
                 self.navigationStarted(tab.id, in: view, navigation: token)
             }
         } else {
+            if sentFromOutside.remove(tab.id) != nil { errands[tab.id] = Errand() }
             let token = view.load(URLRequest(url: url))
             navigationStarted(tab.id, in: view, navigation: token)
         }
@@ -1120,6 +1166,8 @@ final class WebPool: NSObject {
         privateTabs.remove(id)
         clearActivity[id] = nil
         touches[id] = nil
+        errands[id] = nil
+        sentFromOutside.remove(id)
         openedWindows[id] = nil
         failures[id] = nil
         recoveries[id] = nil
@@ -1150,6 +1198,7 @@ final class WebPool: NSObject {
         failures[id] = nil
         requestedURLs[id] = url.absoluteString
         openedWindows[id] = nil
+        errands[id] = nil
         let token = view.load(URLRequest(url: url))
         navigationStarted(id, in: view, navigation: token)
     }
@@ -1462,6 +1511,7 @@ final class WebPool: NSObject {
         if let previous = activeNavigations.removeValue(forKey: id) { retiredNavigations.add(previous) }
         view.stopLoading()
         endRefresh(id, in: view)
+        errands[id] = nil
         requestedURLs[id] = nil
         pendingIndex[id] = nil
         restoreScroll[id] = nil
@@ -2011,6 +2061,7 @@ extension WebPool: WKNavigationDelegate {
         guard activeNavigations[id] === navigation else { return }
         navigationEnded(id, in: webView, navigation)
         recoveries[id] = nil
+        if errands[id] != nil, errands[id]?.landed == nil { errands[id]?.landed = ProcessInfo.processInfo.systemUptime }
         requestedURLs[id] = nil
         noteNavigation(id, in: webView, finishing: true)
         actionTypes[id] = nil
@@ -2056,6 +2107,7 @@ extension WebPool: WKNavigationDelegate {
             downloadOrigins[id] = nil; downloadConversions[id] = nil
             return
         }
+        errands[id] = nil
         downloadOrigins[id] = nil; downloadConversions[id] = nil
         if javaScriptDialog?.tab == id || httpAuthentication?.tab == id { suspendPageDialogs() }
         let reported = native.userInfo[NSURLErrorFailingURLErrorKey] as? URL
@@ -2142,9 +2194,9 @@ extension WebPool: WKNavigationDelegate {
             // followed. Neither is a failure of the page.
             let id = tabsByView[ObjectIdentifier(webView)]
             if let url = action.request.url, let id, PageLinkRoute.route(url, inPage: false,
-                navigation: action.navigationType, tapped: tapped(id, in: webView)) == .outside {
+                navigation: action.navigationType, tapped: sentByPerson(id, in: webView, action)) == .outside {
                 // One touch, one app: a second link from the same tap stays.
-                touches[id] = nil
+                spendErrand(id)
                 OutsideLink.open(url)
             }
             if action.targetFrame?.isMainFrame == true, let id { appLinks.insert(id) }
@@ -2168,17 +2220,32 @@ extension WebPool: WKNavigationDelegate {
                                                    behind: behindItsWindow(id)) {
             return .cancel
         }
-        // An app's universal link the person tapped opens the app, as in
-        // Safari (a wallet's connect link, a store's product page): only to
-        // another site, only from a real touch, and only when iOS has an app
-        // for it; otherwise it loads here.
+        // An App Store page, or an app's universal link, that the person
+        // sent this tab to opens the app, as in the system browser (a wallet's connect
+        // link, a store's product page, an email's tracked link that
+        // redirects there): only to another site, only from a real touch or
+        // a link from another app and the redirects after it, and only when
+        // iOS has an app for it; otherwise it loads here. The App Store
+        // claims no universal links, so its pages go to it by its own
+        // address (PageLinkRoute.appStore).
         if let id, mainFrame, !fixturesEnabled, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-           url.host()?.lowercased() != webView.url?.host()?.lowercased(), tapped(id, in: webView),
-           await OutsideLink.openApp(url) {
-            touches[id] = nil
-            return .cancel
+           // The page the person is on, not a redirect's hop WebKit may already show.
+           url.host()?.lowercased() != committedURLs[id]?.host()?.lowercased(),
+           sentByPerson(id, in: webView, action) {
+            let opened: Bool
+            if let store = PageLinkRoute.appStore(url) { opened = await OutsideLink.openStore(store) }
+            else { opened = await OutsideLink.openApp(url) }
+            if opened {
+                spendErrand(id)
+                appLinks.insert(id)
+                return .cancel
+            }
         }
         if let id, mainFrame {
+            // A navigation the person sent, or one their errand goes on to
+            // (a redirect), is on its way again; Back, Forward and Reload end it.
+            if sentByPerson(id, in: webView, action) { errands[id] = Errand() }
+            else if [.backForward, .reload, .formResubmitted].contains(action.navigationType) { errands[id] = nil }
             appLinks.remove(id)
             actionTypes[id] = action.navigationType
             requestedURLs[id] = url.absoluteString

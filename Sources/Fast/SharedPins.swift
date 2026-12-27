@@ -231,10 +231,16 @@ enum SharedPins {
     /// profile is isolated and its own row does not show shared pins.
     /// When sharing is off, residual pins first return to their heir.
     nonisolated static func syncRow(_ space: UUID, pinsShown: Bool) -> Session.Shape {
-        let row = Session.read(space: space)
+        syncReading(space, pinsShown: pinsShown).shape
+    }
+
+    /// The same, and whether every file it is made of could be read
+    /// (Session.reading): one that couldn't says nothing about closed tabs.
+    nonisolated static func syncReading(_ space: UUID, pinsShown: Bool) -> (shape: Session.Shape, readable: Bool) {
+        let row = Session.reading(space: space)
         guard space == Space.firstID, pinsShown else { return row }
-        let pins = Session.read(space: Space.pinsID)
-        return folded(pins.tabs, into: row, pinPairs: pins.pairs)
+        let pins = Session.reading(space: Space.pinsID)
+        return (folded(pins.shape.tabs, into: row.shape, pinPairs: pins.shape.pairs), row.readable && pins.readable)
     }
 
     /// Shared pins left in their file while they aren't shared (Pins turned
@@ -245,9 +251,12 @@ enum SharedPins {
     /// and with that stopped (`syncRow`) would be gone from every device.
     @discardableResult
     nonisolated static func handBack(to home: UUID) -> Bool {
-        let pins = Session.read(space: Space.pinsID)
-        guard !pins.tabs.isEmpty else { return false }
-        let row = recovered(pins, into: Session.read(space: home))
+        guard Session.there(Space.pinsID) else { return false }
+        let (pins, whole) = Session.reading(space: Space.pinsID)
+        let (own, readable) = Session.reading(space: home)
+        // Either unreadable: handed back the next time, both read.
+        guard !pins.tabs.isEmpty, whole, readable else { return false }
+        let row = recovered(pins, into: own)
         Session.write(now: true, space: home, clearing: Space.pinsID, row)
         return true
     }
@@ -383,7 +392,10 @@ enum SharedPins {
         } else {
             for browser in turning { browser.unsharePins(spacesOn: spacesOn) }
             known = nil
-            Session.write(now: true, space: Space.pinsID, .init(tabs: [], active: 0))
+            // One that had them all gave them all: their file, unread now,
+            // has none left to give.
+            let whole = turning.contains { !$0.unreadRows.contains(Space.pinsID) }
+            Session.write(now: true, space: Space.pinsID, whole: whole ? true : nil, .init(tabs: [], active: 0))
         }
     }
 }
@@ -428,7 +440,8 @@ extension Browser {
         SharedPins.known = marks
         let windows = BrowserWindows.shared.normalBrowsers
         guard windows.contains(where: { $0 === self }) else { return }
-        for other in windows where other !== self && other.pinsShared { other.followPins(entries, pairs: pairs) }
+        // Until one of them, with pins this one never read, writes them all.
+        for other in windows where other !== self && other.pinsShared && SharedPins.known == marks { other.followPins(entries, pairs: pairs) }
     }
 
     /// The pins in a row being written as they are now, whatever pinned or
@@ -705,6 +718,28 @@ extension Browser {
             if addresses { Session.write(now: true, space: Space.pinsID, .init(tabs: entries, active: 0, pairs: savedPairs.isEmpty ? nil : savedPairs)) }
             return
         }
+        // From a window that opened while their file couldn't be read, and
+        // so has a part of them: what this one has is no less there.
+        var entries = entries, savedPairs = savedPairs
+        let part = !unreadRows.contains(Space.pinsID) && Session.holdsPart(Space.pinsID, window: nil)
+        if part {
+            var at: [Tab.ID: Int] = [:], own: [Session.Entry] = []
+            for tab in mine where tab.pin != nil {
+                guard let entry = sessionEntry(tab, id: tab.everywhere ?? tab.id) else { continue }
+                at[tab.id] = own.count
+                own.append(entry)
+            }
+            let together = pinPairs(among: mine).compactMap { pair -> Session.Pair? in
+                guard let a = at[pair.first], let b = at[pair.second] else { return nil }
+                return Session.Pair(first: a, second: b, share: Double(pair.share))
+            }
+            let all = SharedPins.recovered(.init(tabs: own, active: 0, pairs: together), into: .init(tabs: entries, active: 0, pairs: savedPairs))
+            entries = all.tabs
+            savedPairs = all.pairs ?? []
+        } else if Session.holdsWhole(Space.pinsID, window: nil) {
+            unreadRows.remove(Space.pinsID)
+        }
+        defer { if part { writePins(now: true) } }
         SharedPins.known = SharedPins.marks(entries, pairs: savedPairs)
         var byKey = Dictionary(mine.compactMap { tab in tab.everywhere.map { ($0, tab) } }, uniquingKeysWith: { a, _ in a })
         var next: [Tab] = []

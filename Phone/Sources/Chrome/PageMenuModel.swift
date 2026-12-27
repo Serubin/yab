@@ -188,7 +188,7 @@ extension AppModel {
     /// Ask: a new chat about the page in front, grown out of the plate, its
     /// first words carrying the page.
     func pageMenuAsk() {
-        guard let tab = browser.tab, !tab.isPrivate, hasMac else { return }
+        guard aiEnabled, let tab = browser.tab, !tab.isPrivate, hasMac else { return }
         let plate = ChromeGeometry(size: screenSize, folded: false, hasNow: nowItem != nil).plate
         unmountPageMenu()
         Motion.chatGrow.run { surfaces.openChat(.newChat, from: plate, about: tab) }
@@ -311,6 +311,7 @@ extension AppModel {
 
     /// A task is words too: the plate's field takes them and decides.
     func pageMenuTask() {
+        guard aiEnabled else { return }
         let plate = ChromeGeometry(size: screenSize, folded: false, hasNow: nowItem != nil).plate
         unmountPageMenu()
         Motion.fieldOpen.run { surfaces.openField(.address, from: plate) }

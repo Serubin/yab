@@ -7,7 +7,7 @@ extension AppModel {
     /// A project out of its circle or its card on the Chats page: its chats
     /// and its field, in a cover of its own (UIKit's zoom, as a chat's).
     func openProject(_ id: ChatProject.ID) {
-        guard projects.project(id) != nil else { return }
+        guard aiEnabled, projects.project(id) != nil else { return }
         Haptics.play(.soft, reason: Haptics.Reason.rowAction)
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         field.blur()
@@ -21,7 +21,7 @@ extension AppModel {
     /// words its first, in its own cover over the project.
     func newChat(inProject id: ChatProject.ID, saying words: String, from source: String = ProjectPage.fieldSource) {
         let text = words.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard projects.project(id) != nil, canStartInProject else { return }
+        guard aiEnabled, projects.project(id) != nil, canStartInProject else { return }
         projects.draft = ""
         newChat(focus: text.isEmpty, asPage: source, project: id)
         if !text.isEmpty { send(text) }
@@ -479,7 +479,7 @@ struct ProjectPage: View {
                     app.closeProject()
                 }
                 Spacer()
-                if app.canStartInProject {
+                if app.aiEnabled && app.canStartInProject {
                     Button {
                         app.newChat(inProject: project.id, saying: "", from: ChatPagePresentation.newChat)
                     } label: {
@@ -532,7 +532,7 @@ struct ProjectPage: View {
     /// the project. Not there when the Mac can't start one.
     @ViewBuilder private func field(_ project: ChatProject) -> some View {
         @Bindable var store = app.projects
-        if app.canStartInProject {
+        if app.aiEnabled && app.canStartInProject {
             let words = !store.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             let shape = RoundedRectangle(cornerRadius: R.fieldMin / 2, style: .continuous)
             HStack(spacing: 6) {
@@ -577,7 +577,7 @@ struct ProjectPage: View {
 
     private func send(_ project: ChatProject) {
         let words = app.projects.draft
-        guard !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard app.aiEnabled, !words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         typing = false
         app.newChat(inProject: project.id, saying: words)
     }
@@ -709,7 +709,7 @@ struct ProjectCard: View {
                 .font(.system(size: 15))
                 .foregroundStyle(Ink.tertiary)
                 .padding(.top, 3)
-            if app.canStartInProject {
+            if app.aiEnabled && app.canStartInProject {
                 Button(action: newChat) {
                     VStack(spacing: 10) {
                         Glyph(mac: .squareAndPencil, size: R.infoRowIcon, color: Ink.primary)

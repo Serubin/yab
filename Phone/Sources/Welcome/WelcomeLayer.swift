@@ -20,6 +20,15 @@ struct WelcomeLayer: View {
         .onChange(of: shows ? dark : nil, initial: true) { _, light in
             app.surfaces.statusBarLight = light
         }
+        // Welcome gone with no tab: New Tab's field, as a launch with none
+        // has. The chain's last step opens it itself, growing it from the box
+        // the app icon stretched to, so an open field is left alone: opening
+        // it twice takes the keyboard away from it.
+        .onChange(of: shows) { _, showing in
+            guard !showing, app.browser.tab == nil, app.surfaces.field == nil, !FirstRun.shared.handsOver,
+                  LaunchKeyboard.opens(app.launchKeyboardSituation(.back, asked: false, away: nil)) else { return }
+            Motion.fieldOpen.run { app.surfaces.openField(.newTab) }
+        }
     }
 }
 

@@ -29,7 +29,7 @@ final class HTTPAuthenticationUITests: XCTestCase {
         app.launchArguments = ["-YabProfileDirectory", folder.path, "-YabURL", site.url("/page").absoluteString,
                                "-YabPrivateLockTestAuthentication", "off"]
         app.terminate(); app.launch()
-        XCTAssertTrue(wait { app.staticTexts["Owned page"].exists || app.buttons["welcome.skip"].exists
+        XCTAssertTrue(wait { app.staticTexts["Owned page"].exists || app.buttons["welcome.start"].exists
             || app.textFields["field.input"].exists || app.buttons["join.close"].exists })
         let identity = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("website-data-store.json"))) as? [String:Any])
         _ = try XCTUnwrap((identity["dataStoreID"] as? String).flatMap(UUID.init(uuidString:)))

@@ -25,7 +25,7 @@ final class WelcomeFieldTests: XCTestCase {
         app.launchEnvironment = ["YAB_TEST": "1", "YAB_HAPTICS_SILENT": "1"]
         app.terminate()
         app.launch()
-        let notNow = app.buttons["welcome.skip"]
+        let notNow = app.buttons["welcome.start"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 15))
         XCTAssertTrue(TransitionCatalog.wait { notNow.isHittable })
         save(app, "Cold profile before Not Now")
@@ -70,10 +70,10 @@ final class WelcomeFieldTests: XCTestCase {
         let welcome = app.descendants(matching: .any)["welcome"]
         XCTAssertTrue(welcome.waitForExistence(timeout: 15), "a cold profile is welcomed")
         tap(app.buttons["welcome.start"])
-        tap(app.buttons["welcome.withoutMac"])
-        // The field's page, then Private's: the answer written down hides neither.
-        tap(app.buttons["welcome.next"])
-        tap(app.buttons["welcome.next"])
+        tap(app.buttons["welcome.noMac"])
+        // Private by Default, then the last step: the answer written down
+        // hides neither (the chain's way, Welcome/FirstRun).
+        tap(app.buttons["welcome.continue"])
         let last = app.buttons["welcome.makeDefault"]
         XCTAssertTrue(last.waitForExistence(timeout: 8) || app.textFields["field.input"].exists,
                       "the welcome ran to its last page")

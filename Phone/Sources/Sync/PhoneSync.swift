@@ -170,6 +170,18 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
     /// its lines, so an old socket's goodbye dials nothing).
     public let client: SyncClient
     public let options: Options
+    /// App policy is injected by SyncBridge. The Foundation-only engine
+    /// also runs in standalone protocol harnesses with no SettingsStore.
+    @MainActor public var aiEnabled: @MainActor () -> Bool = { true }
+
+    public enum AIWorkFailure: LocalizedError {
+        case disabled
+        public var errorDescription: String? { "AI is turned off in Settings." }
+    }
+
+    @MainActor private func requireAI() throws {
+        guard aiEnabled() else { throw AIWorkFailure.disabled }
+    }
     public let keys: SyncKeychain?
     private let taskInbox: TaskRecordInbox
 
@@ -1114,8 +1126,10 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
     /// Words for a chat, said on the Mac that runs it: into the turn going
     /// on there, or a turn of their own. Waiting until that Mac takes them.
     @discardableResult
+    @MainActor
     public func say(_ text: String, in chat: String, clientChat: String? = nil, question: String? = nil,
                     files: [SendUpload] = [], model: String? = nil, effort: String? = nil) throws -> SyncSend {
+        try requireAI()
         guard let head = self.chat(chat) else { throw Failure.noSuchChat(chat) }
         if case .refused = state { throw ChatSendFailure.accessRefused }
         // Retained heads are readable after removal. Only a known owner in
@@ -1181,8 +1195,10 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
     /// A new browser chat on a Mac, with the selected agent.
     /// The Mac names the chat it started in the send (`chat`).
     @discardableResult
+    @MainActor
     public func startChat(_ text: String, on mac: String, clientChat: String? = nil, question: String? = nil, agent: ChatAgent? = nil,
                           files: [SendUpload] = [], model: String? = nil, effort: String? = nil, project: String? = nil) throws -> SyncSend {
+        try requireAI()
         if agent != nil {
             guard canStartAgent(on: mac) else { throw Failure.notAPlace(ChatAgent.unsupported) }
         }
@@ -1471,8 +1487,10 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
     }
 
     @discardableResult
+    @MainActor
     public func sendReadOnlyTaskRecord(_ words: String, on mac: String, origin: TaskRecords.Origin,
                                        epoch: String) throws -> TaskRecords.Request {
+        try requireAI()
         guard !origin.isPrivate else { throw TaskRecords.Failure.privateOrigin }
         guard readOnlyTaskEpoch(on: mac) == epoch else { throw TaskRecords.Failure.unsupported }
         return try storeTaskRecord(words, on: mac, origin: origin, readOnlyEpoch: epoch)
@@ -1481,8 +1499,10 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
     /// Captured public source only. No task UI, provider, key, or permission
     /// is enabled by persisting this request. There is no chat-send fallback.
     @discardableResult
+    @MainActor
     public func sendTaskRecord(_ words: String, on mac: String, origin: TaskRecords.Origin) throws -> TaskRecords.Request {
-        try storeTaskRecord(words, on: mac, origin: origin, readOnlyEpoch: nil)
+        try requireAI()
+        return try storeTaskRecord(words, on: mac, origin: origin, readOnlyEpoch: nil)
     }
 
     private func storeTaskRecord(_ words: String, on mac: String, origin: TaskRecords.Origin,
@@ -1564,6 +1584,7 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
 
     /// A card or an address kept here for a payment's answer: its record
     /// goes up first, so the Mac has it by the time the answer names it.
+    @MainActor
     public func keepCard(number: String, csc: String, name: String, month: Int, year: Int) throws -> String {
         let id = UUID().uuidString
         _ = try write(SyncCollection.card, id, try AssistantWallet.card(id: id, number: number, csc: csc, name: name,
@@ -1571,6 +1592,7 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
         return id
     }
 
+    @MainActor
     public func keepAddress(name: String, street: String, city: String, postal: String) throws -> String {
         let id = UUID().uuidString
         _ = try write(SyncCollection.address, id, try AssistantWallet.address(id: id, name: name, street: street, city: city,
@@ -1582,6 +1604,7 @@ public nonisolated final class PhoneSync: @unchecked Sendable {
     /// owner before writing; an assistant never gets a method to call here.
     /// A sign-in's yes names the account; `proved`, Face ID or the passcode
     /// passed on this iPhone just before.
+    @MainActor
     public func answerAssistantApproval(_ id: String, yes: Bool, choice: String? = nil, proved: Bool = false,
                                         detail: AssistantApprovalRecords.Detail? = nil, card: String? = nil,
                                         place: String? = nil, added: [String] = []) throws {

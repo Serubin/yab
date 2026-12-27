@@ -453,70 +453,72 @@ private struct ChatFoot: View {
         let attachable = app.canAttach(chat.id)
         let files = attachable ? sheet.attached[chat.id] ?? [] : []
         let canSend = hasWords || !files.isEmpty
-        VStack(alignment: .leading, spacing: 8) {
-            if !fresh, !chat.choices.isEmpty {
-                ChatChoices(choices: chat.choices) { app.send($0) }
-                    .transition(.opacity.combined(with: .offset(y: 6)))
-            }
-            if !fresh, let tabID = sheet.pages[chat.id], let tab = app.browser.tab(tabID) {
-                HStack(spacing: 6) {
-                    Favicon(icon: tab.icon, host: tab.addressHost, size: 14, url: tab.navigationURL, isPrivate: tab.isPrivate, mark: tab.customMark)
-                    Text(tab.short)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Ink.primary)
-                        .lineLimit(1)
+        if app.aiEnabled {
+            VStack(alignment: .leading, spacing: 8) {
+                if !fresh, !chat.choices.isEmpty {
+                    ChatChoices(choices: chat.choices) { app.send($0) }
+                        .transition(.opacity.combined(with: .offset(y: 6)))
                 }
-                .padding(.horizontal, 10)
-                .frame(height: Metrics.Chat.pagePill)
-                .background(ChatInk.fill(0.1), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .padding(.horizontal, 4)
-                .accessibilityIdentifier("chat.pagePill")
+                if !fresh, let tabID = sheet.pages[chat.id], let tab = app.browser.tab(tabID) {
+                    HStack(spacing: 6) {
+                        Favicon(icon: tab.icon, host: tab.addressHost, size: 14, url: tab.navigationURL, isPrivate: tab.isPrivate, mark: tab.customMark)
+                        Text(tab.short)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Ink.primary)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: Metrics.Chat.pagePill)
+                    .background(ChatInk.fill(0.1), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .padding(.horizontal, 4)
+                    .accessibilityIdentifier("chat.pagePill")
+                }
+                // A new chat in a project wears the project: another can be picked.
+                if fresh, let project = app.project(of: chat) {
+                    ProjectPill(chat: chat, project: project)
+                }
+                // A new chat whose Mac is down says so before anything is sent.
+                if fresh, let line = app.newChatMacLine {
+                    Text(line)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ChatInk.gray(0.6))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityIdentifier("chat.macLine")
+                }
+                field(sheet: sheet, attachable: attachable, files: files, canSend: canSend)
             }
-            // A new chat in a project wears the project: another can be picked.
-            if fresh, let project = app.project(of: chat) {
-                ProjectPill(chat: chat, project: project)
+            .padding(.horizontal, tray ? Metrics.Chats.composeInset(keyboard: sheet.keyboard > 0) : gutter)
+            // Over the keyboard 16, as Messages; without it, clear of the home indicator.
+            .padding(.bottom, tray ? (sheet.keyboard > 0 ? Metrics.Chats.trayComposeOverKeyboard
+                                      : SheetGeometry.lerp(Metrics.Chats.trayComposeBottom, Metrics.Chats.trayFullComposeBottom, trayProgress))
+                                  : (full ? Metrics.Chat.footFull : Metrics.Chat.footAnswer))
+            .onChange(of: focus) { _, on in
+                if on, app.chatSheet.mode == .answer { app.expand() }
+                if app.chatSheet.focused != on { app.chatSheet.focused = on }
             }
-            // A new chat whose Mac is down says so before anything is sent.
-            if fresh, let line = app.newChatMacLine {
-                Text(line)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ChatInk.gray(0.6))
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("chat.macLine")
+            .onChange(of: sheet.focused, initial: true) { _, on in
+                if focus != on { focus = on }
             }
-            field(sheet: sheet, attachable: attachable, files: files, canSend: canSend)
-        }
-        .padding(.horizontal, tray ? Metrics.Chats.composeInset(keyboard: sheet.keyboard > 0) : gutter)
-        // Over the keyboard 16, as Messages; without it, clear of the home indicator.
-        .padding(.bottom, tray ? (sheet.keyboard > 0 ? Metrics.Chats.trayComposeOverKeyboard
-                                  : SheetGeometry.lerp(Metrics.Chats.trayComposeBottom, Metrics.Chats.trayFullComposeBottom, trayProgress))
-                              : (full ? Metrics.Chat.footFull : Metrics.Chat.footAnswer))
-        .onChange(of: focus) { _, on in
-            if on, app.chatSheet.mode == .answer { app.expand() }
-            if app.chatSheet.focused != on { app.chatSheet.focused = on }
-        }
-        .onChange(of: sheet.focused, initial: true) { _, on in
-            if focus != on { focus = on }
-        }
-        .fileImporter(isPresented: $sheet.attachFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case let .success(urls) = result { app.attachFiles(urls, to: chat.id) }
-        }
-        // Photos is the system's own picker: it needs no photo library access,
-        // which a Default Web Browser may not ask for.
-        .photosPicker(isPresented: $sheet.attachLibrary, selection: $picked,
-                      maxSelectionCount: max(1, SyncSendFile.mostCount - (sheet.attached[chat.id]?.count ?? 0)), matching: .images)
-        .onChange(of: picked) { _, items in
-            guard !items.isEmpty else { return }
-            app.attachPicked(items, to: chat.id)
-            picked = []
-        }
-        .fullScreenCover(isPresented: $sheet.attachCamera) {
-            CameraPicker { image in
-                app.chatSheet.attachCamera = false
-                if let image { app.attachCamera(image, to: chat.id) }
+            .fileImporter(isPresented: $sheet.attachFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+                if case let .success(urls) = result { app.attachFiles(urls, to: chat.id) }
             }
-            .ignoresSafeArea()
+            // Photos is the system's own picker: it needs no photo library access,
+            // which a Default Web Browser may not ask for.
+            .photosPicker(isPresented: $sheet.attachLibrary, selection: $picked,
+                          maxSelectionCount: max(1, SyncSendFile.mostCount - (sheet.attached[chat.id]?.count ?? 0)), matching: .images)
+            .onChange(of: picked) { _, items in
+                guard !items.isEmpty else { return }
+                app.attachPicked(items, to: chat.id)
+                picked = []
+            }
+            .fullScreenCover(isPresented: $sheet.attachCamera) {
+                CameraPicker { image in
+                    app.chatSheet.attachCamera = false
+                    if let image { app.attachCamera(image, to: chat.id) }
+                }
+                .ignoresSafeArea()
+            }
         }
     }
 

@@ -170,9 +170,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         Links.trace("willResignActive state=\(scene.activationState.rawValue) selected=\(app?.browser.tab?.id ?? "nil") field=\(app?.field.shown == true) away=\(String(describing: LaunchKeyboard.away()))")
         // Dialogs go; a download goes on and says where it is on return.
         app?.pages.appWillResignActive()
-        if app?.hasPrivateForeground == true || app?.privateLock.presentsPrompt == true {
-            (window?.rootViewController as? RootController)?.setInactivePrivacyCover(true)
-        }
+        let covers = app?.hasPrivateForeground == true || app?.privateLock.presentsPrompt == true
         app?.tabClear.resigned()
         // With Open with Face ID the lock closes as Yab goes: private media
         // stops and leaves Picture in Picture with it. Ordinary pages play on.
@@ -180,6 +178,9 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             app?.pages.pausePrivateMedia()
         }
         app?.privateLock.willResignActive()
+        // After the lock: the cover takes the keyboard, and the field tells
+        // that from a person putting it away by the lock (keyboardWentAway).
+        if covers { (window?.rootViewController as? RootController)?.setInactivePrivacyCover(true) }
         app?.checkpointProfile()
     }
 
