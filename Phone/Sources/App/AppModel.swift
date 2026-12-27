@@ -8,6 +8,8 @@ import os
 @Observable
 final class AppModel {
     let world: World
+    @ObservationIgnored let aiWork: AIWork
+    var aiEnabled: Bool { aiWork.enabled }
     let fixturesEnabled: Bool
     var isFixture: Bool { fixturesEnabled }
     let profile: BrowserProfile?
@@ -72,8 +74,9 @@ final class AppModel {
     /// Unit tests that construct a world keep their local fixture pages.
     init(world: World, fixturesEnabled: Bool = true, profile: BrowserProfile? = nil,
          privateAuthentication: (any PrivateAuthenticating)? = nil,
-         privateLockEnabled: (@MainActor () -> Bool)? = nil) {
+         privateLockEnabled: (@MainActor () -> Bool)? = nil, aiSettings: SettingsStore? = nil) {
         self.world = world
+        aiWork = AIWork(settings: aiSettings ?? SettingsStore.shared)
         workspace = BrowserWorkspace(preferences: fixturesEnabled ? TabletLayoutPreferences() : SettingsStore.shared.tablet)
         self.fixturesEnabled = fixturesEnabled
         self.profile = fixturesEnabled ? nil : profile
@@ -186,6 +189,31 @@ final class AppModel {
         // Only a real local profile observes the separately filtered disk entries.
         chatSheet.onDraftChange = { [weak self] id, text in self?.chats.setDraft(text, in: id) }
         if localChatProfile != nil { watchLocalChats() }
+        aiWork.onDisable = { [weak self] in self?.disableAI() }
+        aiWork.onEnable = { [weak self] in self?.sync.enableAI() }
+    }
+
+    private func disableAI() {
+        hideSheet()
+        surfaces.chromeOpacity = 1
+        surfaces.chatOrigin = nil
+        surfaces.chatPage = nil
+        if case .chat = surfaces.menu { surfaces.closeMenu() }
+        chatSheet.flight = nil
+        let pages = NewTabPager.pages(spaceIDs: browser.spaces.filter { !$0.isPrivate }.map(\.id),
+                                      includePrivate: true, aiEnabled: false)
+        NewTabPager.shared.leaveChats(available: pages, ordinarySpace: browser.ordinarySpaceID)
+        TabStack.of(self).leaveGalleryChats()
+        chatSheet.waitingForMac.removeAll()
+        chatSheet.sendingToMac.removeAll()
+        chatSheet.answeringHere.removeAll()
+        chatSheet.ideas.removeAll()
+        for chat in chats.chats {
+            chats.update(chat.id) { $0.messages.removeAll { $0.role == .typing || $0.role == .wait } }
+        }
+        chatSheet.focused = false
+        sync.disableAI()
+        taskDesk.disableAI()
     }
 
     private func watchClearSelection() {
@@ -193,6 +221,7 @@ final class AppModel {
             _ = browser.spaceID
             _ = browser.tab?.id
             _ = SettingsStore.shared.autoClearToday
+            _ = tabClear.heldBack
             tabClear.selectionChanged()
             tabClear.scheduleAutomatic()
         } onChange: { [weak self] in
@@ -214,7 +243,11 @@ final class AppModel {
             return app
         }
         do {
-            return AppModel(world: try World.load(named: name))
+            // A world has no lock unless a DEBUG launch brings its own sign-in.
+            let testing = PrivateLock.testingConfiguration(profileDirectory: NSTemporaryDirectory())
+            let enabled: (@MainActor () -> Bool)? = testing.enabled.map { value in { value } }
+            return AppModel(world: try World.load(named: name), privateAuthentication: testing.authentication,
+                            privateLockEnabled: enabled)
         } catch {
             Logger(subsystem: "dev.serafim.fast.iphone", category: "app").error("\(String(describing: error), privacy: .public)")
             let blank = Space(id: "empty", name: "Personal", emoji: "🏠", tint: RGB(238, 233, 226),
@@ -358,6 +391,11 @@ final class AppModel {
 
     /// The Now line's item: nothing while the field has the plate's place.
     var nowItem: NowItem? {
+        guard aiEnabled else {
+            if let file = downloads.nowItem(isPrivate: pageIsPrivate) { return file }
+            if let page = tasks.arrived { return NowItem.arrived(page) }
+            return tasks.handoff.map(NowItem.handoff)
+        }
         let live = isFixture ? nil : tasks.liveNow(in: sync.visibleLiveTasks(in: browser.spaceID))
         let item = live ?? NowLine.item(tasks: tasks, parked: chats.parkedItem)
         // A file says where it is, unless a task needs the person.

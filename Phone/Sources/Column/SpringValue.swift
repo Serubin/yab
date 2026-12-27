@@ -27,7 +27,7 @@ final class SpringValue: NSObject {
     /// 0.05 s as before; a piece that must never jump says one frame.
     var maxStep: CFTimeInterval = 0.05
 
-    private var link: CADisplayLink?
+    private var link: ScreenLink?
     private var last: CFTimeInterval = 0
     private var stiffness: CGFloat = 0
     private var friction: CGFloat = 0
@@ -85,11 +85,10 @@ final class SpringValue: NSObject {
         self.completion = completion
         name = motion.name
         signpost = MotionSignposts.begin(motion.name)
-        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         last = CACurrentMediaTime()
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        link = ScreenLink(target: self, selector: #selector(step(_:))) {
+            $0.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
     }
 
     /// Reduce Motion's cross-fade running, under its "fade" signpost.
@@ -128,7 +127,7 @@ final class SpringValue: NSObject {
             value = target
             velocity = 0
             onUpdate(value)
-            link.invalidate()
+            self.link?.invalidate()
             self.link = nil
             MotionSignposts.end(name, signpost)
             signpost = nil

@@ -114,6 +114,8 @@ struct Motion: Sendable {
 
     /// A space under the lens.
     static let space = spring("space", response: 0.2)
+    /// The spaces' pages let go between two (the foot capsule held them there).
+    static let spaceGlide = spring("spaceGlide", response: 0.35)
     /// The page menu's sheet shrinking into its row as it becomes the field.
     static let pageMenuToField = spring("pageMenuToField", response: 0.38)
     /// New Tab's one card: its top hugging the typed rows, and back to the space.

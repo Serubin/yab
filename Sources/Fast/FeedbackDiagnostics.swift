@@ -147,6 +147,19 @@ final class FeedbackDiagnostics {
         if entries.count > 200 { entries.removeFirst(entries.count - 200) }
     }
 
+    /// What closed many tabs at once.
+    enum MassClose: String, CaseIterable {
+        case tidy, clear, closeOthers, sync
+    }
+
+    /// One more `tabClosed` after the closes themselves, how many and by
+    /// what, never which. 185 tabs closed in one second (feedback 3225) did
+    /// not say whether a person had asked for it.
+    func closed(_ count: Int, by reason: MassClose) {
+        guard count > 1 else { return }
+        record(.tabClosed, code: count, word: reason.rawValue)
+    }
+
     /// Codes 0...19: phase * 4, plus open (1) and moving (2). These show
     /// whether a no-op close was already closed in the model or still moving.
     func chatClose(_ phase: ChatClosePhase, open: Bool, moving: Bool) {

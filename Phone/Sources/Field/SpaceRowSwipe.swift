@@ -77,6 +77,8 @@ final class SpacePagingGateView: UIView {
                 uninstall()
                 gate.scroll = scroll
                 scroll.addGestureRecognizer(gate)
+                // The foot capsule turns these pages under its finger (NewTabPager.steer).
+                NewTabPager.shared.scroll = scroll
                 return
             }
             parent = view.superview

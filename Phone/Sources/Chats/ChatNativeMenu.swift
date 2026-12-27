@@ -44,13 +44,14 @@ struct ChatNativeMenu: UIViewRepresentable {
     @MainActor
     static func isCurrentConversation(_ id: Chat.ID, app: AppModel) -> Bool {
         let sheet = app.chatSheet
-        return sheet.shown && !sheet.info
+        return app.aiEnabled && sheet.shown && !sheet.info
             && sheet.pose.e < 0.99 && sheet.chatID == id && app.chats.chat(id) != nil && app.chats.isVisible(id)
             && !app.privateContentBlocked
     }
 
     @MainActor
     static func menu(chat id: Chat.ID, app: AppModel) -> UIMenu {
+        guard app.aiEnabled else { return UIMenu(children: []) }
         let chat = app.chats.chat(id)
         func item(_ title: String, _ glyph: MacGlyph, _ pick: AppModel.MorePick) -> UIAction {
             // The Mac's ⌘J menu glyphs (Glyphs.swift), not SF's, at an SF symbol's size.

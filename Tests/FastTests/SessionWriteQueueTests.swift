@@ -32,20 +32,17 @@ struct SessionWriteQueueTests {
 
     /// A row that is there but can't be read was taken for an empty one, and
     /// the next save wrote over the only copy of its tabs.
-    @Test func aRowThatCantBeReadIsSetAsideNotWrittenOver() throws {
+    @Test func aRowThatCantBeReadIsNotWrittenOver() throws {
         try space { id, file in
             Session.write(now: true, space: id, shape(1)); Session.settle()
             let kept = try Data(contentsOf: file)
             try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
-            #expect(Session.read(space: id).tabs.isEmpty)
+            let found = Session.reading(space: id)
+            #expect(found.shape.tabs.isEmpty && !found.readable)
             Session.write(now: true, space: id, shape(2, tabs: 0)); Session.settle()
-            let folder = file.deletingLastPathComponent()
-            let aside = try #require(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-                .first { $0.lastPathComponent.hasPrefix("session-\(id.uuidString).unreadable-") })
-            defer { try? FileManager.default.removeItem(at: aside) }
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: aside.path)
-            let moved = try Data(contentsOf: aside)
-            #expect(moved == kept)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            #expect(try Data(contentsOf: file) == kept)
+            Session.erase(space: id)
         }
     }
 

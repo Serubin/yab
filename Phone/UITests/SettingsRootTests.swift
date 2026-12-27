@@ -306,7 +306,7 @@ final class SettingsRootTests: XCTestCase {
         app.launchArguments = ["-YabProfileDirectory", folder.path] + (initial ? ["-YabURL", site.url.absoluteString] : []) + extra
         app.launchEnvironment = ["YAB_TEST": "1", "YAB_HAPTICS_SILENT": "1"]
         app.terminate(); app.launch()
-        let later = app.buttons["welcome.skip"]
+        let later = app.buttons["welcome.start"]
         XCTAssertTrue(later.waitForExistence(timeout: 15)); app.passWelcome()
         XCTAssertTrue(app.textFields["field.input"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.closeField(), "the welcome's New Tab field stayed over the page")

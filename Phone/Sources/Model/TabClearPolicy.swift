@@ -6,19 +6,28 @@ enum TabClearPolicy {
     struct Clock: Codable, Equatable, Sendable {
         let date: Date
         let uptime: TimeInterval
-        static var now: Clock { Clock(date: Date(), uptime: ProcessInfo.processInfo.systemUptime) }
-        /// Both clocks must agree in this boot. Reboots and clock corrections protect.
+        static var now: Clock { Clock(date: Date(), uptime: sinceBoot) }
+        /// Seconds since boot, the time the iPhone slept included. The
+        /// process's systemUptime stops while the device sleeps, so after a
+        /// night it fell hours behind the wall clock, the two never agreed
+        /// again and no tab ever aged past 12 hours (register 3376).
+        static var sinceBoot: TimeInterval { TimeInterval(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1_000_000_000 }
+        /// The shorter of the two clocks' answers, so a wall clock set forward
+        /// never ages a tab. After a restart the boot clock starts over: while
+        /// it is behind the old reading, the wall clock alone tells. They were
+        /// once asked to agree within 2 seconds, which their ordinary drift
+        /// breaks in a few days and a restart at once, and the tab then stayed
+        /// for good.
         func elapsed(since old: Clock) -> TimeInterval? {
             let wall = date.timeIntervalSince(old.date), monotonic = uptime - old.uptime
-            guard old.uptime >= 0, uptime >= 0, wall >= 0, monotonic >= 0, abs(wall - monotonic) <= 2 else { return nil }
-            return min(wall, monotonic)
+            guard wall >= 0 else { return monotonic >= 0 ? monotonic : nil }
+            return monotonic >= 0 ? min(wall, monotonic) : wall
         }
     }
     struct Activity: Codable, Equatable, Sendable {
         var space: Space.ID
         var address: String?
         var last: Clock
-        var localOnly: Bool
     }
     /// Clear pressed by a person, as the Mac's: today's tabs go but the one
     /// in front, what is kept or pinned, the Mac's own, an unsent draft and
@@ -34,14 +43,21 @@ enum TabClearPolicy {
         return nil
     }
 
+    /// The automatic Clear. Today is this iPhone's own, in sync or not
+    /// (docs/sync.md, "Today is each device's own"), so its rows are ours to
+    /// close; only a tab open on the Mac isn't. It used to ask for a tab that
+    /// had never been in sync since this launch, which with a Mac joined, or
+    /// after any relaunch, was none at all.
     static func protect(_ tab: Tab, in space: Space, activity: Activity?, now: Clock,
-                        automatic: Bool, authorityLocal: Bool, draft: Bool, task: Bool) -> Reason? {
+                        automatic: Bool, draft: Bool, task: Bool) -> Reason? {
         if tab.id == space.current { return .current }
         if tab.place != .today || space.pins.contains(where: { $0.id == tab.id }) || space.keptTabs.contains(where: { $0.id == tab.id }) { return .retained }
-        if tab.onMac || (!space.isPrivate && (!authorityLocal || activity?.localOnly != true)) { return .remoteUnknown }
+        if tab.onMac { return .remoteUnknown }
         if draft { return .draft }
         if task { return .task }
-        guard let activity, activity.space == space.id, activity.address == tab.url,
+        // The page's address may have moved on by itself (a redirect, a title
+        // from sync): the tab is the same one, last used when it was.
+        guard let activity, activity.space == space.id,
               let age = now.elapsed(since: activity.last) else { return .activityUnknown }
         if automatic && age < 12 * 60 * 60 { return .active }
         return nil

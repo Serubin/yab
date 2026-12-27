@@ -23,6 +23,79 @@ extension TransitionCatalog {
             arrived: { app in app.buttons["spaces.done"].waitForExistence(timeout: 10) }
         ),
         Transition(
+            // The sidebar's capsule held and dragged a name over: the pages
+            // go with the lens, not only once it is let go.
+            "sidebarCapsuleDrag", state: "stack.gallery", arguments: ["-YabSearchSheet"],
+            ready: { app in
+                guard TabsTransitions.galleryUp(app) else { return false }
+                app.buttons["tabs.sidebar"].tap()
+                return app.buttons["spaces.done"].waitForExistence(timeout: 10)
+            },
+            perform: { app in
+                let capsule = app.descendants(matching: .any)["newtab.capsule"].firstMatch
+                let start = capsule.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 120, dy: 0)),
+                            withVelocity: .slow, thenHoldForDuration: 1.0)
+            },
+            arrived: { app in app.buttons["spaces.done"].exists }
+        ),
+        Transition(
+            // All Tabs' ground taken sideways: the space's deck goes with the
+            // finger, the next space's comes in beside it, the ground turns
+            // from one to the other and the capsule's lens goes along.
+            "tabsSpaceSwipe", state: "stack.gallery", arguments: ["-YabSearchSheet"],
+            ready: { app in TabsTransitions.galleryUp(app) },
+            perform: { app in
+                let ground = app.descendants(matching: .any)["tabs.gallery"].firstMatch
+                let start = ground.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.875))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: -150, dy: 0)),
+                            withVelocity: .slow, thenHoldForDuration: 0.3)
+            },
+            arrived: { app in TabsTransitions.galleryUp(app) }
+        ),
+        Transition(
+            // All Tabs' capsule held and dragged a name over, then let go:
+            // the decks go with the lens and on to the space from there.
+            "tabsCapsuleDrag", state: "stack.gallery", arguments: ["-YabSearchSheet"],
+            ready: { app in TabsTransitions.galleryUp(app) },
+            perform: { app in
+                let capsule = app.descendants(matching: .any)["tabs.spaces"].firstMatch
+                let start = capsule.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: -45, dy: 0)),
+                            withVelocity: .slow, thenHoldForDuration: 0.4)
+            },
+            arrived: { app in TabsTransitions.galleryUp(app) }
+        ),
+        Transition(
+            // The ground taken the other way from the first space: Chats
+            // comes in as a page, in All Tabs itself.
+            "tabsChatsSwipe", state: "stack.gallery", arguments: ["-YabSearchSheet"],
+            ready: { app in
+                guard TabsTransitions.galleryUp(app) else { return false }
+                app.descendants(matching: .any)["tabs.spaces"].firstMatch.staticTexts["Personal"].firstMatch.tap()
+                return true
+            },
+            perform: { app in
+                let ground = app.descendants(matching: .any)["tabs.gallery"].firstMatch
+                let start = ground.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.875))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 170, dy: 0)),
+                            withVelocity: .slow, thenHoldForDuration: 0.3)
+            },
+            arrived: { app in app.descendants(matching: .any)["newtab.chats"].firstMatch.waitForExistence(timeout: 5) }
+        ),
+        Transition(
+            // Up from the plate, held: the page shrinks under the finger and
+            // the plate turns into the spaces' capsule through a blur.
+            "tabsPlateDrag", signposts: ["tabsOpen"], state: "stack.many", arguments: ["-YabSearchSheet"],
+            ready: { app in TabsTransitions.stackReady(app) && app.descendants(matching: .any)["chrome.plate"].firstMatch.exists },
+            perform: { app in
+                let start = app.descendants(matching: .any)["chrome.plate"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -260)),
+                            withVelocity: .slow, thenHoldForDuration: 0.05)
+            },
+            arrived: { app in TabsTransitions.galleryUp(app) }
+        ),
+        Transition(
             "tabsPinch", signposts: ["tabsOpen"], state: "stack.many",
             ready: { app in TabsTransitions.stackReady(app) && app.webViews.firstMatch.exists },
             perform: { app in app.webViews.firstMatch.pinch(withScale: 0.45, velocity: -1.5) },

@@ -142,10 +142,25 @@ final class TabStack {
     @ObservationIgnored private var pinchProgress: CGFloat?
     @ObservationIgnored private var pinchEnd: (commit: Bool, velocity: CGFloat)?
     /// Up from the plate: where the finger touched the page, and how far it went.
-    /// When the foot's capsule last turned All Tabs to another space.
-    @ObservationIgnored private(set) var pagedAt: CFTimeInterval = 0
+    /// All Tabs' spaces as pages: how far, in pages, the decks stand from
+    /// the shown space's own place, under a finger on the ground or on their
+    /// way home after the space turned.
+    private(set) var pageOffset: CGFloat = 0
+    /// All Tabs stands on Chats, the page before the spaces: the chats
+    /// themselves, in place. The gallery keeps its space, the one Done and
+    /// a new tab go back to.
+    private(set) var galleryOnChats = false
+    /// A finger on the ground holds the spaces' pages.
+    @ObservationIgnored private var paging = false
+    /// Where each space's cards stood when All Tabs last left it, so a space
+    /// comes back as it went, and its deck beside the shown one is the deck
+    /// that takes over.
+    @ObservationIgnored private var spaceFocus: [Space.ID: CGFloat] = [:]
+    @ObservationIgnored private lazy var pageSpring = spring { [weak self] value in self?.pageOffset = value / 1000 }
     @ObservationIgnored private var pinchAnchor: CGPoint?
     @ObservationIgnored private var pinchFinger: CGSize = .zero
+    /// The finger has carried the page past the point where letting go opens All Tabs (felt once each way).
+    @ObservationIgnored private var pinchPast = false
     /// Let go: the card's offset then, and the progress it had, which the
     /// spring takes to nothing as it settles.
     @ObservationIgnored private var pinchRelease: (shift: CGSize, progress: CGFloat)?
@@ -312,6 +327,12 @@ final class TabStack {
         // Settings from All Tabs' gear stands over it and closes back to it.
         let s = app.surfaces
         if s.settings && !app.privateContentBlocked && s.field == nil && s.chat == nil && s.menu == nil { return }
+        // A chat out of a card on All Tabs' Chats stands in its cover, which
+        // that page presents (ChatsPage): All Tabs stays under it, or the
+        // cover would lose its presenter and stand with nothing to close it
+        // (register 3424). ‹ zooms it back into its card; a link out of it
+        // takes All Tabs away with it (closeSheet).
+        if galleryOnChats, s.chat != nil, app.chatSheet.page != nil, s.field == nil { return }
         if app.surfaces.field != nil && !app.privateContentBlocked {
             // The last card goes up beside the sheet, and closes its tab when it is gone.
             guard leavingForField == nil else { return }
@@ -641,6 +662,10 @@ final class TabStack {
         let cards = cards(of: next)
         guard let chosen = cards.firstIndex(where: { $0.id == id }) else { return }
         stopGalleryGestures()
+        // From Chats (or between two pages) the cards close from their own places.
+        galleryOnChats = false
+        pageOffset = 0
+        paging = false
         // Pages warming up go now; one for the card tapped comes in front.
         warmup.stop(keeping: id)
         let layout = layout(next)
@@ -703,6 +728,10 @@ final class TabStack {
         guard gallery != nil else { return }
         toSidebar = false
         stopGalleryGestures()
+        pageOffset = 0
+        paging = false
+        galleryOnChats = false
+        spaceFocus = [:]
         warmup.stop()
         touching = false
         clock.stop()
@@ -855,24 +884,110 @@ final class TabStack {
         return closed
     }
 
-    /// Switch the visible gallery without closing either space's tabs.
-    func selectGallerySpace(_ id: Space.ID) {
-        guard let shown = gallery, shown.phase == .open, shown.space != id, shown.leaving.isEmpty,
-              shown.lifted == nil, !app.workspace.tabletControls, app.browser.space(id)?.isPrivate == false else { return }
+    /// All Tabs' pages, as the foot's capsule names them: Chats, then the spaces.
+    var galleryPages: [Space.ID] { NewTabPager.pages(spaceIDs: app.browser.spaces.filter { !$0.isPrivate }.map(\.id), includePrivate: false, aiEnabled: app.aiEnabled) }
+
+    /// Disabling AI while All Tabs stands on Chats returns to its own
+    /// space without closing a tab or changing any saved conversation.
+    func leaveGalleryChats() {
+        galleryOnChats = false
+        pageSpring.stop()
+        paging = false
+        pageOffset = 0
+        refreshWarmup()
+    }
+
+    /// The page All Tabs stands on, among galleryPages.
+    private func galleryPage(_ shown: Gallery) -> Int? { galleryOnChats && app.aiEnabled ? galleryPages.firstIndex(of: NewTabPager.chatsPage) : galleryPages.firstIndex(of: shown.space) }
+
+    /// A space's cards as All Tabs shows them standing still: the deck beside
+    /// the shown one while the spaces page, and the one shown once they turn.
+    func restingGallery(_ id: Space.ID) -> Gallery? {
+        guard let space = app.browser.space(id), !space.isPrivate else { return nil }
+        var next = Gallery(space: id, order: TabRecency.order(of: space, recent: recency.recent(in: id)).reversed().map(\.id))
+        next.phase = .open
+        let layout = layout(next)
+        next.focus = min(spaceFocus[id] ?? layout.initialFocus, layout.maxFocus)
+        return next
+    }
+
+    /// A finger on the ground takes the pages sideways, `pages` from the one
+    /// shown; before Chats and past the last space they resist.
+    func pageGallery(by pages: CGFloat) {
+        guard let shown = gallery, shown.phase == .open, shown.lifted == nil, shown.leaving.isEmpty,
+              !app.workspace.tabletControls, let at = galleryPage(shown) else { return }
+        pageSpring.stop()
+        paging = true
+        let held = min(max(pages, CGFloat(-at)), CGFloat(galleryPages.count - 1 - at))
+        pageOffset = held + (pages - held) * Metrics.TabGallery.spaceResist
+    }
+
+    /// Let go of the pages: thrown or carried far enough they turn to the
+    /// next one, else they go back. `thrown` is where the throw would end,
+    /// `velocity` the finger's, both in pages.
+    func settlePage(thrown: CGFloat, velocity: CGFloat = 0) {
+        guard paging else { return }
+        paging = false
+        guard let shown = gallery, shown.phase == .open, let at = galleryPage(shown) else {
+            pageOffset = 0
+            return
+        }
+        let to = at + (abs(thrown) < Metrics.TabGallery.spaceDrag ? 0 : thrown > 0 ? 1 : -1)
+        if to != at, turnGallery(to: to, stood: CGFloat(at) + pageOffset, velocity: velocity) { return }
+        glidePages(velocity: velocity)
+    }
+
+    /// The decks go the rest of the way to the shown page's own place.
+    private func glidePages(velocity: CGFloat = 0) {
+        pageSpring.set(pageOffset * 1000)
+        pageSpring.animate(to: 0, .tabsSpacePage, velocity: velocity * 1000) { [weak self] finished in
+            guard finished else { return }
+            self?.pageOffset = 0
+            self?.refreshWarmup()
+        }
+    }
+
+    /// Switch the visible gallery without closing either space's tabs. The
+    /// decks stay where they are on the screen and glide to the new space's
+    /// place: from where a finger left them, or from `lens`, the page the
+    /// foot's capsule held under its lens when it chose the space.
+    @discardableResult
+    func selectGallerySpace(_ id: Space.ID, lens: CGFloat? = nil, velocity: CGFloat = 0) -> Bool {
+        guard let shown = gallery, let to = galleryPages.firstIndex(of: id), app.browser.space(id)?.isPrivate == false,
+              galleryOnChats || shown.space != id else { return false }
+        return turnGallery(to: to, stood: lens ?? galleryPage(shown).map { CGFloat($0) + pageOffset }, velocity: velocity)
+    }
+
+    /// Chats, the page before the spaces, in All Tabs itself: the decks give
+    /// way to the chats and come back the same way.
+    @discardableResult
+    func showGalleryChats(lens: CGFloat? = nil, velocity: CGFloat = 0) -> Bool {
+        guard app.aiEnabled, let shown = gallery, !galleryOnChats, let index = galleryPages.firstIndex(of: NewTabPager.chatsPage) else { return false }
+        return turnGallery(to: index, stood: lens ?? galleryPage(shown).map { CGFloat($0) + pageOffset }, velocity: velocity)
+    }
+
+    private func turnGallery(to: Int, stood: CGFloat?, velocity: CGFloat) -> Bool {
+        let pages = galleryPages
+        guard let shown = gallery, shown.phase == .open, shown.leaving.isEmpty, shown.lifted == nil,
+              !app.workspace.tabletControls, pages.indices.contains(to),
+              app.browser.space(shown.space)?.isPrivate == false else { return false }
         warmup.stop()
         clock.stop()
+        scrollSpring.stop()
         touching = false
-        app.browser.showSpace(id)
-        if litStatusBar { app.surfaces.statusBarLight = TabGalleryGround.isDark(app) }
-        let order = TabRecency.order(of: app.browser.space, recent: recency.recent(in: id)).reversed().map(\.id)
-        var next = Gallery(space: id, order: order)
-        next.phase = .open
-        next.focus = layout(next).initialFocus
-        // The new space's cards come in beside the old ones' place, following
-        // the capsule's lens to its name (TabGalleryLayer.pageShift).
-        pagedAt = CACurrentMediaTime()
-        gallery = next
-        refreshWarmup()
+        paging = false
+        if pages[to] != NewTabPager.chatsPage, pages[to] != shown.space {
+            spaceFocus[shown.space] = min(max(shown.focus.rounded(), 0), layout(shown).maxFocus)
+            guard let next = restingGallery(pages[to]) else { return false }
+            app.browser.showSpace(pages[to])
+            if litStatusBar { app.surfaces.statusBarLight = TabGalleryGround.isDark(app) }
+            gallery = next
+        }
+        galleryOnChats = pages[to] == NewTabPager.chatsPage
+        pageSpring.stop()
+        pageOffset = (stood ?? CGFloat(to)) - CGFloat(to)
+        glidePages(velocity: velocity)
+        return true
     }
 
     /// New Tab from All Tabs' +: the field grows from it, over the cards,
@@ -885,6 +1000,7 @@ final class TabStack {
     /// Chats from All Tabs' left button: the spaces on their Chats page, grown
     /// from it over the cards, which go once they have (watchSurfaces).
     func galleryChats(from origin: CGRect) {
+        guard app.aiEnabled else { return }
         guard let shown = gallery, shown.phase == .open else { return }
         NewTabPager.shared.startAt = NewTabPager.chatsPage
         app.openNewTab(from: origin)
@@ -897,12 +1013,12 @@ final class TabStack {
         Haptics.play(.light, reason: Haptics.Reason.columnOpened)
         app.chrome.unfold()
         // The sidebar's pages start on the gallery's space, its capsule's lens where it is.
-        let pages = [NewTabPager.chatsPage] + app.browser.spaces.filter { !$0.isPrivate }.map(\.id)
+        let pages = galleryPages
         let pager = NewTabPager.shared
-        pager.startAt = shown.space
+        pager.startAt = galleryOnChats ? NewTabPager.chatsPage : shown.space
         pager.spaceID = shown.space
-        pager.onChats = false
-        if let i = pages.firstIndex(of: shown.space) { pager.position = CGFloat(i) }
+        pager.onChats = galleryOnChats
+        if galleryOnChats { pager.position = 0 } else if let i = pages.firstIndex(of: shown.space) { pager.position = CGFloat(i) }
         // In place: the controls stay, the cards blur out as the space blurs in.
         app.field.sidebarBlur = 1
         app.field.openSpacesInPlace()
@@ -1073,12 +1189,14 @@ final class TabStack {
     /// All Tabs is up and no finger is on its cards.
     private var still: Bool {
         guard let shown = gallery else { return false }
-        return shown.phase == .open && shown.lifted == nil && !touching && !scrollSpring.isMoving && flights.isEmpty
+        return shown.phase == .open && shown.lifted == nil && !touching && !paging && !scrollSpring.isMoving
+            && !pageSpring.isMoving && flights.isEmpty
     }
 
     private func stopGalleryGestures() {
         scrollSpring.stop()
         cardSpring.stop()
+        pageSpring.stop()
         pinchSpring.stop()
         pinchProgress = nil
         pinchEnd = nil
@@ -1100,6 +1218,8 @@ final class TabStack {
         pinchAnchor = anchor
         pinchFinger = .zero
         pinchRelease = nil
+        pinchPast = false
+        Haptics.prepare()
         openGallery()
     }
 
@@ -1108,7 +1228,14 @@ final class TabStack {
     func followPinch(_ finger: CGSize, span: CGFloat) {
         guard pinchProgress != nil, pinchEnd == nil else { return }
         pinchFinger = CGSize(width: finger.width, height: min(finger.height, 0))
-        updatePinch(-pinchFinger.height / span)
+        let progress = -pinchFinger.height / span
+        // Past the point where letting go opens All Tabs, the finger feels it, as the system browser's does.
+        let past = progress >= Metrics.TabGallery.pinchCommit
+        if past != pinchPast {
+            pinchPast = past
+            Haptics.play(past ? .light : .soft, reason: Haptics.Reason.swipeThreshold)
+        }
+        updatePinch(progress)
     }
 
     /// Where the front card stands off its path at `progress`: the point of
@@ -1153,6 +1280,9 @@ final class TabStack {
         let commit = !cancelled && progress + velocity * 0.15 >= Metrics.TabGallery.pinchCommit
         pinchEnd = (commit, velocity)
         pinchRelease = (gallery?.pinchShift ?? .zero, progress)
+        // Thrown open short of the point: felt as it goes.
+        if commit, !pinchPast { Haptics.play(.light, reason: Haptics.Reason.swipeThreshold) }
+        pinchPast = false
         if gallery != nil { finishPinch(commit: commit, velocity: velocity) }
     }
 
@@ -1208,7 +1338,7 @@ final class TabStack {
 /// cross-fades to the end instead (the plan's rule for every morph).
 @MainActor
 final class TabGalleryClock: NSObject {
-    private var link: CADisplayLink?
+    private var link: ScreenLink?
     private var start: CFTimeInterval = 0
     private var duration: Double = 0
     private var tick: ((Double) -> Void)?
@@ -1248,10 +1378,9 @@ final class TabGalleryClock: NSObject {
         name = motion.name
         signpost = MotionSignposts.begin(motion.name, expected: duration)
         start = CACurrentMediaTime()
-        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        link = ScreenLink(target: self, selector: #selector(step(_:))) {
+            $0.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
         tick(0)
     }
 

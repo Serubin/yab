@@ -85,9 +85,13 @@ final class SyncBridge {
     private var openedAssistantApproval: String?
     var presentedAssistantApproval: AssistantApprovalRecords.Request? {
         guard assistantApprovalReceipt == nil else { return nil }
-        if let openedAssistantApproval { return assistantApprovals.first { $0.id == openedAssistantApproval } }
+        if openedAssistantApproval != nil { return assistantApprovals.first { isOpenedApproval($0.id) } }
         return assistantApprovals.first
     }
+
+    /// The question whose notification was tapped. The server names its
+    /// alert by the id in lower case, whatever the Mac wrote.
+    func isOpenedApproval(_ id: String) -> Bool { openedAssistantApproval?.lowercased() == id.lowercased() }
 
     func openAssistantApproval(_ id: String) {
         openedAssistantApproval = id
@@ -253,10 +257,20 @@ final class SyncBridge {
     @ObservationIgnored let log = Logger(subsystem: "dev.serafim.fast.iphone", category: "sync")
 
     @ObservationIgnored private let settings: SettingsStore
+    /// The same local policy owns UI admission and the final sync writer.
+    @ObservationIgnored var aiEnabled: () -> Bool
+
+    struct AIDisableOutcome {
+        var cancelledWaiting = 0
+        var unconfirmedTaken = 0
+        var retainedTaskRequests = 0
+    }
+    @ObservationIgnored private(set) var aiDisableOutcome = AIDisableOutcome()
 
     init(probe: SyncProbe? = nil, settings: SettingsStore = .shared) {
         self.probe = probe
         self.settings = settings
+        self.aiEnabled = { settings.aiEnabled }
     }
 
     // MARK: - setting up
@@ -360,6 +374,7 @@ final class SyncBridge {
     /// this iPhone, from iCloud Keychain (no step at all), else joining.
     func attach(_ app: AppModel, setup given: Setup?) {
         self.app = app
+        aiEnabled = { [weak app] in app?.aiEnabled ?? false }
         var adjusted = given
         if let seconds = Self.argument("YabSyncOnlineFor").flatMap(Double.init) { adjusted?.onlineFor = seconds }
         if let seconds = Self.argument("YabSyncRefresh").flatMap(Double.init) { adjusted?.refreshEvery = seconds }
@@ -800,7 +815,6 @@ final class SyncBridge {
     private func start(_ seal: Seal) -> Bool {
         guard let setup else { return false }
         folderArtwork.reset()
-        app?.tabClear.markShared()
         do {
             let deviceID = try setup.keys.savedDeviceID()
             let engine = try PhoneSync(seal: seal, options: .init(base: setup.base, folder: setup.folder,
@@ -809,6 +823,7 @@ final class SyncBridge {
                                                                   refreshEvery: setup.refreshEvery),
                                        keys: setup.keys)
             if app?.isFixture == false { ids = try IDs(folder: setup.folder, account: seal.account, device: deviceID) }
+            engine.aiEnabled = { [weak self] in self?.aiEnabled() ?? false }
             self.engine = engine
             pruned = false
             publishFront(app?.browser.tab)
@@ -870,6 +885,9 @@ final class SyncBridge {
             phase = .on
             joinError = nil
             ready = false
+            // Saved Off may predate this engine. Cancel the restored outbox
+            // before its first snapshot or any opportunity to open the line.
+            if !aiEnabled() { disableAI() }
             // Silent pushes wake this iPhone's line in the back (R2).
             SyncPush.letGo()
             SyncPush.bridge = self
@@ -894,6 +912,7 @@ final class SyncBridge {
                     self.app?.history.adoptSynced(places, own: deviceID)
                     self.begin(engine, snapshot, items)
                     self.reconcileAssistantApprovals()
+                    guard self.prepareAIForNetwork(engine) else { return }
                     engine.start()
                 }
             }
@@ -1051,7 +1070,10 @@ final class SyncBridge {
         guard app?.isFixture == false else { return }
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let undecided = settings.authorizationStatus == .notDetermined
-            Task { @MainActor [weak self] in self?.assistantNotificationsUndecided = undecided }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.assistantNotificationsUndecided = undecided
+            }
         }
     }
 
@@ -1064,11 +1086,13 @@ final class SyncBridge {
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             guard settings.authorizationStatus == .notDetermined else { return }
-            center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in
-                Task { @MainActor [weak self] in
-                    self?.prepareAssistantNotifications()
-                    // Allowed now: the server alerts this iPhone of questions.
-                    if let token = SyncPush.token { self?.pushTokenArrived(token) }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] _, _ in
+                    Task { @MainActor in
+                        self?.prepareAssistantNotifications()
+                        if let token = SyncPush.token { self?.pushTokenArrived(token) }
+                    }
                 }
             }
         }
@@ -1078,6 +1102,8 @@ final class SyncBridge {
     /// changed: the tray reads them again.
     private(set) var assistantApprovalsTick = 0
 
+    /// The questions are a Mac's agents': Enable AI off on this iPhone stops
+    /// its own answers and tasks, never the person's yes or no to those.
     private func reconcileAssistantApprovals() {
         let latest = engine?.assistantApprovals() ?? []
         assistantApprovals = latest
@@ -1096,7 +1122,7 @@ final class SyncBridge {
                 if !Task.isCancelled { self?.reconcileAssistantApprovals() }
             }
         }
-        if let opened = openedAssistantApproval, !latest.contains(where: { $0.id == opened }), line == .live, engine?.assistantApprovalsReady == true {
+        if openedAssistantApproval != nil, !latest.contains(where: { isOpenedApproval($0.id) }), line == .live, engine?.assistantApprovalsReady == true {
             assistantApprovalReceipt = "Answered on your Mac"
             openedAssistantApproval = nil
         }
@@ -1155,7 +1181,7 @@ final class SyncBridge {
             try engine.answerAssistantApproval(id, yes: yes, choice: choice, proved: proved, detail: picks.detail,
                                                card: card, place: place, added: added)
             if yes { answeredAssistantApprovals[id] = request }
-            if openedAssistantApproval == id { openedAssistantApproval = nil }
+            if isOpenedApproval(id) { openedAssistantApproval = nil }
             assistantApprovalError = nil
             reconcileAssistantApprovals()
             return .sent
@@ -1282,7 +1308,7 @@ final class SyncBridge {
         case .refused: openJoin()
         case .on, .off: break
         }
-        guard let engine, ready else { return }
+        guard let engine, ready, prepareAIForNetwork(engine) else { return }
         engine.start()
         reconcileAssistantApprovals()
         wantsHandoff = true
@@ -1322,7 +1348,8 @@ final class SyncBridge {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let alerts = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
             Task { @MainActor [weak self] in
-                self?.engine?.wantPushes(.init(token: token, environment: SyncPush.environment, topic: topic, alerts: alerts))
+                guard let self else { return }
+                self.engine?.wantPushes(.init(token: token, environment: SyncPush.environment, topic: topic, alerts: alerts))
             }
         }
     }
@@ -1333,10 +1360,11 @@ final class SyncBridge {
         probe?.say("push", "")
         guard let engine, ready else { return done(.noData) }
         flushLocal()
+        guard prepareAIForNetwork(engine) else { return done(.failed) }
         let inBack = UIApplication.shared.applicationState != .active || probe?.inFront == false
-        engine.catchUp(closeAfter: inBack) { came in
+        engine.catchUp(closeAfter: inBack) { [weak self] came in
             DispatchQueue.main.async {
-                guard engine.assistantApprovalsReady else { done(.noData); return }
+                guard let self, self.engine === engine, engine.assistantApprovalsReady else { done(.noData); return }
                 ApprovalNotice.reconcile(engine.assistantApprovals()) { done(came ? .newData : .noData) }
             }
         }
@@ -1538,6 +1566,9 @@ final class SyncBridge {
     }
 
     // MARK: - from the app into sync
+
+    /// The records this iPhone closed since it started, by their synced ids.
+    @ObservationIgnored private var closedHere: Set<String> = []
 
     /// Watches the stores the surfaces change: after each change, once the
     /// change is whole, its difference goes up.
@@ -1836,6 +1867,19 @@ final class SyncBridge {
     /// A space's id as sync names it, for the end-to-end probe (SyncProbe).
     func syncSpace(_ local: Space.ID) -> String? { ids.known(local) }
 
+    /// A closed tab's record never comes back (removalWins), so one Undo
+    /// brought back goes up as a new record. Under the old one it stood on
+    /// this iPhone alone, until the account was next read. Only records closed
+    /// from here: a tab closed elsewhere, and not yet gone here, stays closed.
+    private func renewReturned(in spaces: [Space]) {
+        guard !closedHere.isEmpty else { return }
+        for tab in spaces.flatMap(\.allTabs) where !tab.isPrivate {
+            guard let old = ids.known(tab.id), closedHere.contains(old), mirror.tabs[old] == nil else { continue }
+            ids.alias(tab.id, to: UUID().uuidString, leaving: old)
+            closedHere.remove(old)
+        }
+    }
+
     /// What the iPhone changed since the mirror, written as records: spaces
     /// made or renamed, tabs opened, closed, kept, pinned, moved, or put in
     /// a new place of their list. Private tabs never leave the iPhone.
@@ -1852,8 +1896,8 @@ final class SyncBridge {
             mirror = rebuilt
             return
         }
-        app.tabClear.markShared()
         let spaces = app.browser.spaces.filter { !$0.isPrivate && $0.id != Self.waitingSpace }
+        renewReturned(in: spaces)
         // Persist the local identity before writing its UUID to the journal.
         // If this fails, keep the profile and retry without writing new ids.
         if !app.isFixture {
@@ -1971,6 +2015,7 @@ final class SyncBridge {
         for (id, tab) in mirror.tabs where wants[id] == nil && shown.contains(tab.space) {
             attempt("close") {
                 try engine.closeTab(id)
+                closedHere.insert(id)
                 return [.tabGone(id)]
             }
         }
@@ -2083,12 +2128,59 @@ final class SyncBridge {
         return out
     }
 
+    /// Re-enabling refreshes availability, never resumes cancelled work.
+    func enableAI() {
+        guard aiEnabled() else { return }
+        prepareAssistantNotifications()
+        reconcileAssistantApprovals()
+    }
+
+    /// Only this iPhone's waiting words are taken back. Work already taken
+    /// has no current-turn ownership proof; explicit Stop stays available.
+    func disableAI() {
+        guard !aiEnabled() else { return }
+        var outcome = AIDisableOutcome()
+        guard let engine else { aiDisableOutcome = outcome; return }
+        for send in engine.sends().filter({ ownsAI($0, engine: engine) && $0.state == .waiting }) {
+            if let taken = try? engine.cancel(send: send.id) {
+                chatMirror.apply([.send(taken)])
+                outcome.cancelledWaiting += 1
+            }
+        }
+        // A taken send identifies a conversation, not its CURRENT turn.
+        // The person may have continued on the Mac. Without a turn/send
+        // binding, automatic Stop would cancel work this iPhone does not own.
+        outcome.unconfirmedTaken = engine.sends().filter { send in
+            guard ownsAI(send, engine: engine), send.state == .taken, let chat = send.chat,
+                  let head = engine.chat(chat) else { return false }
+            return SyncChat.going.contains(head.state)
+        }.count
+        // TaskRecords has no cancellation protocol. Keep its actual receipt
+        // instead of forging a stopped state or deleting another Mac's work.
+        outcome.retainedTaskRequests = engine.taskRequests().count
+        aiDisableOutcome = outcome
+    }
+
+    private func ownsAI(_ send: SyncSend, engine: PhoneSync) -> Bool {
+        send.clientDevice == engine.options.device.id && send.clientChat != nil
+            && send.kind != .open && send.action == nil
+    }
+
+    /// Every route opening the line checks restored work as well as new APIs.
+    /// A failed cancellation write must not upload the original waiting words.
+    private func prepareAIForNetwork(_ engine: PhoneSync) -> Bool {
+        guard !aiEnabled() else { return true }
+        disableAI()
+        return !engine.sends().contains { ownsAI($0, engine: engine) && $0.state == .waiting }
+    }
+
     // MARK: - chats
 
     enum QuestionFailure: LocalizedError {
-        case notJoined, noMac, starting, privateConversation, unsupportedAgent, chatNotReady, syncChanged, projectsUnsupported
+        case notJoined, noMac, starting, privateConversation, unsupportedAgent, chatNotReady, syncChanged, projectsUnsupported, aiDisabled
         var errorDescription: String? {
             switch self {
+            case .aiDisabled: PhoneSync.AIWorkFailure.disabled.localizedDescription
             case .projectsUnsupported: PhoneSync.projectsUnsupported
             case .notJoined: "Join your Mac in Settings to ask Claude."
             case .noMac: "No Mac is in your sync account yet. Open Yab on your Mac and try again."
@@ -2151,6 +2243,7 @@ final class SyncBridge {
     @discardableResult
     func sendQuestion(_ context: AskContext, in id: Chat.ID, agent: ChatAgent? = nil,
                       expectedEngine: PhoneSync? = nil, files: [SendUpload] = [], pick: ModelChoice? = nil) throws -> SyncSend {
+        guard aiEnabled() else { throw QuestionFailure.aiDisabled }
         if let expectedEngine, engine !== expectedEngine { throw QuestionFailure.syncChanged }
         if let app, app.chats.isPrivate(id) || app.chatSheet.pageSources[id]?.isPrivate == true
             || app.chatSheet.pages[id].flatMap({ app.browser.tab($0) })?.isPrivate == true {
@@ -2248,7 +2341,7 @@ final class SyncBridge {
     /// Ask on Mac mini: the waiting words taken back from their sleeping
     /// Mac and asked in a new chat on one that is up, files and all.
     func askOnOther(send id: String, mac other: String) {
-        guard let app, let had = chatMirror.sent[id], takeBack(send: id) else { return }
+        guard aiEnabled(), let app, let had = chatMirror.sent[id], takeBack(send: id) else { return }
         let words = had.question ?? had.text
         chosenMacOnce = other
         app.newChatAsking(words)
@@ -2576,7 +2669,10 @@ final class SyncBridge {
         let local = app.browser.space.isPrivate ? app.browser.ordinarySpaceID : app.browser.spaceID
         guard let space = ids.known(local),
               engine.journal.record(.init(collection: SyncCollection.space, id: space)).flatMap(SyncSpace.init) != nil else { return nil }
-        let row = engine.row(space)
+        // The row from memory: reading it from the journal decodes every
+        // record of the account on the main thread, and iOS ended Yab for it
+        // on the way to the back (0x8BADF00D, crashes 5052, 5069, 5163).
+        let row = mirror.row(space)
         let records = (row.pins + row.kept + row.today).compactMap {
             engine.journal.record(.init(collection: SyncCollection.tab, id: $0.id))
         }
@@ -2659,7 +2755,11 @@ final class SyncBridge {
         self.pairing = pairing
         Motion.joinSwap.run { phase = .joining(.invite(code: code, check: pairing.check)) }
         probe?.say("invite", "\(code) \(pairing.check)")
-        if !showsJoin, !firstRunOwnsJoining { Motion.sheetRise.run { self.showsJoin = true } }
+        // Up over the welcome too: the welcome has no screen for the digits
+        // (its card shows this iPhone's own code), and the Camera opens a
+        // Mac's code on any of its steps. Held back there, the Mac asked
+        // about digits this iPhone never showed (register 3456).
+        if !showsJoin { Motion.sheetRise.run { self.showsJoin = true } }
         pairing.start { [weak self] result in
             DispatchQueue.main.async {
                 guard let self, self.pairing === pairing else { return }

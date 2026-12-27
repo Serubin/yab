@@ -116,8 +116,11 @@ final class SpacesKeyboardDismissTests: XCTestCase {
 
     func testPagingBetweenSpacesDismissesKeyboard() throws {
         launch()
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.35))
-        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.35))
+        // On the pins: a swipe that starts on a tab's row is the row's own (Keep, Pin).
+        let pin = node("newtab.pin.work-pin-daybook")
+        XCTAssertTrue(pin.waitForExistence(timeout: 8))
+        let start = pin.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: 250, dy: 0))
         start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
         try assertDismissed("paging-after")
     }

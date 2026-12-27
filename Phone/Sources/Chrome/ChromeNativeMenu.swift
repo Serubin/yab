@@ -148,7 +148,7 @@ struct ChromeNativePlus: UIViewRepresentable {
         let scan = app.scanner.canScan
         // The stack's menu is made again when the tabs it offers change, or what it can do.
         let offered = [stack.front, stack.back].compactMap { $0.map { "\($0.id) \($0.title) \($0.addressHost)" } }
-            + ["\(stack.count)", "voice \(voice)", "scan \(scan)"]
+            + ["\(stack.count)", "voice \(voice)", "scan \(scan)", "ai \(app.aiEnabled)"]
         button.bindMenu(owner: owner, origin: origin, enabled: button.isEnabled, offering: offered) { epoch in
             func item(_ title: String, _ glyph: MacGlyph, _ id: String,
                       action: @escaping @MainActor (AppModel) -> Void) -> UIAction {
@@ -165,11 +165,13 @@ struct ChromeNativePlus: UIViewRepresentable {
             // New Chat stays under the right button in both of its forms:
             // with the column gone, nowhere else offers it from a page.
             let newChat = item("New Chat", .squareAndPencil, "chrome.menu.newchat") { app in
+                guard app.aiEnabled else { return }
                 Motion.chatGrow.run { app.surfaces.openChat(.newChat, from: origin) }
             }
             // New Tab's other ways in, as Arc Search has voice on its +'s
             // hold: the field opens listening, or under the camera.
-            var first = [newTab, newPrivate, newChat]
+            var first = [newTab, newPrivate]
+            if app.aiEnabled { first.append(newChat) }
             if !owner.isPrivate {
                 let folder = UIAction(title: "New Folder", image: UIImage(systemName: "folder.badge.plus"),
                                       identifier: UIAction.Identifier("chrome.menu.newfolder")) { [weak app, weak button] _ in

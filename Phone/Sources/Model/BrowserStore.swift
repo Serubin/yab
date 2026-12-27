@@ -95,12 +95,15 @@ final class BrowserStore {
         return made
     }
 
-    /// The tabs a swipe on the plate pages through, in the space in front.
+    /// The tabs the keys walk, in the space in front.
     var pagingOrder: [Tab] { space.pagingOrder }
 
-    /// The neighbors of the tab in front: before, after.
+    /// The tabs a swipe on the plate pages through, in the space in front.
+    var swipeOrder: [Tab] { space.swipeOrder }
+
+    /// The neighbors of the tab in front in a swipe: on its left, on its right.
     var neighbors: (before: Tab?, after: Tab?) {
-        let order = pagingOrder
+        let order = swipeOrder
         guard let id = tab?.id, let i = order.firstIndex(where: { $0.id == id }) else { return (nil, nil) }
         return (i > 0 ? order[i - 1] : nil, i + 1 < order.count ? order[i + 1] : nil)
     }
@@ -140,7 +143,7 @@ final class BrowserStore {
         showSpace(spaces[index].id)
     }
 
-    /// The next or the previous tab in the paging order; false at either end.
+    /// The next or the previous tab in the keys' order; false at either end.
     @discardableResult
     func page(by step: Int) -> Bool {
         let order = pagingOrder
@@ -455,6 +458,13 @@ final class BrowserStore {
         edit(owner.id) { space in
             if space.current == id { space.current = Self.heir(of: id, in: space) }
         }
+    }
+
+    /// Nothing in front: the empty screen a phone shows before anything is
+    /// opened. The first run ends there, with the Mac's tabs kept where they
+    /// are and shown as rows, not as a page (Welcome/FirstRun.toEnd).
+    func showNothing() {
+        edit(space.id) { $0.current = nil }
     }
 
     /// Where a tab stands in its space, for Undo after a close.

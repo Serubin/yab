@@ -49,7 +49,6 @@ final class TabClearNativeTests: XCTestCase {
         let restored = TabActivityProfile(profile: restoredProfile)
         XCTAssertEqual(restored.entries[tab.id]?.address, tab.url)
         XCTAssertEqual(restored.entries[tab.id]?.space, app.browser.spaceID)
-        XCTAssertEqual(restored.entries[tab.id]?.localOnly, false)
     }
 
     @discardableResult
@@ -337,6 +336,58 @@ final class TabClearNativeTests: XCTestCase {
         XCTAssertEqual(automatic, 1)
         XCTAssertNil(app.browser.tab("old"))
         XCTAssertNotNil(app.browser.tab("recent")); XCTAssertEqual(app.browser.tab?.id, "current")
+    }
+    /// Register 3376: only three pages stay alive, so the tabs left 12
+    /// hours ago have none. An automatic Clear takes them as they are, as a
+    /// person's does, and its deadline counts them.
+    func testAutomaticCleanupTakesOldTabsWithNoPageAlive() async throws {
+        let currentClock = TabClearPolicy.Clock(date: Date(), uptime: 100_000)
+        let oldClock = TabClearPolicy.Clock(date: currentClock.date.addingTimeInterval(-43_200), uptime: currentClock.uptime - 43_200)
+        app.tabClear.clock = { oldClock }
+        for id in ["old.a", "old.b", "old.c"] { _ = try await opened(id) }
+        app.tabClear.clock = { currentClock }
+        _ = try await opened("recent")
+        _ = try await opened("current")
+        XCTAssertFalse(app.pages.isLive("old.a")); XCTAssertFalse(app.pages.isLive("old.b"))
+        SettingsStore.shared.autoClearToday = true
+        app.tabClear.becameActive()
+        let deadline = Date().addingTimeInterval(5)
+        while app.tabClear.visibleReceipt == nil && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let receipt = try XCTUnwrap(app.tabClear.visibleReceipt, "the deadline counts tabs with no page alive")
+        XCTAssertEqual(receipt.count, 3)
+        for id in ["old.a", "old.b", "old.c"] { XCTAssertNil(app.browser.tab(id), id) }
+        XCTAssertNotNil(app.browser.tab("recent")); XCTAssertEqual(app.browser.tab?.id, "current")
+        await app.tabClear.undo(receipt.id)
+        for id in ["old.a", "old.b", "old.c"] { XCTAssertNotNil(app.browser.tab(id), id) }
+    }
+    /// 2026-12-25: tabs from before a relaunch never cleared, nor any while
+    /// New Tab's field, which Yab opens as it comes back, had stood over the
+    /// page. The field put away with the same tab in front, they go.
+    func testTabsFromBeforeARelaunchClearOnceTheFieldYabCameBackWithIsPutAway() async throws {
+        let now = TabClearPolicy.Clock(date: Date(), uptime: 100_000)
+        app.tabClear.clock = { .init(date: now.date.addingTimeInterval(-43_200), uptime: now.uptime - 43_200) }
+        for id in ["left.a", "left.b", "left.front"] {
+            app.browser.open(Tab(id: id, title: id, site: "Owned", icon: "globe", url: "about:blank"), deduplicate: false)
+        }
+        app.tabClear.resigned()
+        await app.flushProfile()
+
+        let profile = BrowserProfile(folder: directory)
+        app = AppModel(world: profile.world, fixturesEnabled: false, profile: profile, privateLockEnabled: { false })
+        app.tabClear.clock = { now }
+        SettingsStore.shared.autoClearToday = true
+        app.openNewTab()
+        XCTAssertTrue(app.field.shown)
+        app.tabClear.becameActive()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertNotNil(app.browser.tab("left.a"), "nothing goes under the field")
+        app.field.close()
+        let deadline = Date().addingTimeInterval(5)
+        while app.tabClear.visibleReceipt == nil && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertNil(app.browser.tab("left.a")); XCTAssertNil(app.browser.tab("left.b"))
+        XCTAssertEqual(app.browser.tab?.id, "left.front")
     }
     func testNextEligibleForegroundDeadlineCreatesARealBrowserReceiptAndUndo() async throws {
         // The clock supplies age only. The deadline task, DOM/media inspection,

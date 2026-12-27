@@ -56,6 +56,35 @@ final class SpaceSelectionTests: XCTestCase {
         XCTAssertNil(NewTabContent.macNow(app, in: "lisbon"))
     }
 
+    func testARowOfATabInAnotherSpaceOpensInTheSpaceOnTheCard() throws {
+        let app = try app()
+        app.browser.open(Tab(id: "admin-personal", title: "Yab admin", site: "Example", icon: "globe",
+                             url: "https://example.com/admin"), in: "personal")
+        app.field.openSpaces()
+        app.selectSpacePage("work")
+        let before = app.browser.space("work")?.allTabs.count ?? 0
+        app.choose(NewTabItem(id: "recent-0", icon: .magnifier, title: "Yab admin", subtitle: "", action: .go("admin-personal")))
+        XCTAssertEqual(app.browser.spaceID, "work")
+        XCTAssertEqual(app.browser.space("work")?.allTabs.count, before + 1)
+        XCTAssertNotEqual(app.browser.tab?.id, "admin-personal")
+        XCTAssertEqual(app.browser.tab?.navigationURL?.absoluteString, "https://example.com/admin")
+        XCTAssertNotNil(app.browser.space("personal")?.tab("admin-personal"))
+    }
+
+    func testARowOfATabInThisSpaceGoesToIt() throws {
+        let app = try app()
+        app.browser.open(Tab(id: "admin-work", title: "Yab admin", site: "Example", icon: "globe",
+                             url: "https://example.com/admin"), in: "work")
+        app.browser.open(Tab(id: "other-work", title: "Other", site: "Example", icon: "globe",
+                             url: "https://example.com/other"), in: "work")
+        app.field.openSpaces()
+        app.selectSpacePage("work")
+        let before = app.browser.space("work")?.allTabs.count ?? 0
+        app.choose(NewTabItem(id: "recent-0", icon: .magnifier, title: "Yab admin", subtitle: "", action: .go("admin-work")))
+        XCTAssertEqual(app.browser.tab?.id, "admin-work")
+        XCTAssertEqual(app.browser.space("work")?.allTabs.count, before)
+    }
+
     func testChoosingASpaceKeepsItBeforeOpeningAnyTab() throws {
         let app = try app()
         app.field.openSpaces()

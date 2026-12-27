@@ -20,6 +20,8 @@ final class SettingsStore {
         return store
     }()
     static let websiteDarkeningChanged = Notification.Name("yab.website-darkening.changed")
+    static let aiChanged = Notification.Name("yab.ai.changed")
+    private(set) var aiGeneration = UUID()
     let appIcons: AppIconAccess
     let tablet: TabletLayoutPreferences
 
@@ -170,6 +172,17 @@ final class SettingsStore {
             NotificationCenter.default.post(name: Self.websiteDarkeningChanged, object: self)
         }
     }
+    /// A local choice. Sync and provider choices cannot turn AI back on.
+    var aiEnabled: Bool {
+        get { access(keyPath: \.aiEnabled); return values.aiEnabled }
+        set {
+            guard newValue != values.aiEnabled else { return }
+            withMutation(keyPath: \.aiEnabled) { values.aiEnabled = newValue }
+            aiGeneration = UUID()
+            write(newValue, Key.aiEnabled)
+            NotificationCenter.default.post(name: Self.aiChanged, object: self)
+        }
+    }
     var pageAnswers: PageAnswers {
         get { access(keyPath: \.pageAnswers); return values.pageAnswers }
         set { withMutation(keyPath: \.pageAnswers) { values.pageAnswers = newValue }; write(newValue.rawValue, Key.pageAnswers) }
@@ -274,6 +287,7 @@ final class SettingsStore {
     private struct Values {
         var appearance: Appearance
         var darkenWebsites: Bool
+        var aiEnabled: Bool
         var pageAnswers: PageAnswers
         var agent: Agent
         var faceIDForYes: Bool
@@ -298,6 +312,7 @@ final class SettingsStore {
         static let customSearch = "settings.customSearch"
         static let appearance = "settings.appearance"
         static let darkenWebsites = "settings.darkenWebsites"
+        static let aiEnabled = "settings.aiEnabled"
         static let pageAnswers = "settings.pageAnswers"
         static let agent = "settings.agent"
         static let faceIDForYes = "settings.faceIDForYes"
@@ -357,6 +372,7 @@ final class SettingsStore {
         values = Values(
             appearance: read(Key.appearance, Appearance.system),
             darkenWebsites: flag(Key.darkenWebsites, false),
+            aiEnabled: flag(Key.aiEnabled, true),
             pageAnswers: read(Key.pageAnswers, (supportsOnDeviceAnswers ?? OnDeviceModel.isDeviceEligible) ? PageAnswers.iPhone : .mac),
             agent: read(Key.agent, Agent.claude),
             faceIDForYes: flag(Key.faceIDForYes, true),

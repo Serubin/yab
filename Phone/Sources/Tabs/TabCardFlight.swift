@@ -20,7 +20,7 @@ struct TabCardTrajectory: Equatable {
 
 @MainActor
 final class TabCardFlight: NSObject {
-    private var link: CADisplayLink?
+    private var link: ScreenLink?
     private let trajectory: TabCardTrajectory
     private let update: (CGFloat) -> Void
     private let completion: () -> Void
@@ -42,10 +42,9 @@ final class TabCardFlight: NSObject {
         }
         start = CACurrentMediaTime()
         signpost = MotionSignposts.begin("tabsCardFly")
-        let link = CADisplayLink(target: self, selector: #selector(step(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        link = ScreenLink(target: self, selector: #selector(step(_:))) {
+            $0.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
     }
 
     func stop() {

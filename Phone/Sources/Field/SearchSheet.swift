@@ -187,7 +187,7 @@ struct SearchSheetGround: View {
 
     private func wash() -> some View {
         let spaces = app.browser.spaces.filter { !$0.isPrivate }
-        let pages = [NewTabPager.privatePage, NewTabPager.chatsPage] + spaces.map(\.id)
+        let pages = NewTabPager.pages(spaceIDs: spaces.map(\.id), includePrivate: true, aiEnabled: app.aiEnabled)
         return SpacePagesBackground(spaces: spaces, pages: pages,
                                     position: CGFloat(pages.firstIndex(of: app.searchSheetSpace.id) ?? 2))
     }
@@ -355,7 +355,7 @@ struct SpacesFootBar: View {
             ? TabGalleryLayout(screen: size, count: 0, verticalControls: false, sides: app.workspace.sides(ofSurface: size.width))
             : TabGalleryLayout(screen: size, count: 0, verticalControls: phonePicker ? false : app.workspace.verticalControls,
                                leadingRail: app.workspace.leadingRail)
-        let chats = NewTabPager.shared.onChats
+        let chats = app.aiEnabled && NewTabPager.shared.onChats
         ZStack(alignment: .topLeading) {
             if phonePicker {
                 button(layout.chats, Circle(), id: chats ? "spaces.newChat" : "spaces.new",
@@ -367,9 +367,9 @@ struct SpacesFootBar: View {
                 // pages under a finger and turns them, as it did on top.
                 let pager = NewTabPager.shared
                 let spaces = app.browser.spaces.filter { !$0.isPrivate }
-                let pages = [NewTabPager.chatsPage] + spaces.map(\.id)
+                let pages = NewTabPager.pages(spaceIDs: spaces.map(\.id), includePrivate: false, aiEnabled: app.aiEnabled)
                 let current = pager.onChats ? 0 : (pages.firstIndex(of: pager.spaceID ?? "") ?? 0)
-                CardCapsule(names: ["Chats"] + spaces.map(\.name), current: current,
+                CardCapsule(names: (app.aiEnabled ? ["Chats"] : []) + spaces.map(\.name), current: current,
                             position: min(max(pager.position, 0), CGFloat(pages.count - 1)),
                             width: SpacesFootBar.capsuleWidth(layout), dark: false, bare: true, shared: .foot,
                             pagingByGesture: pager.pagingByGesture) { i in
@@ -377,6 +377,11 @@ struct SpacesFootBar: View {
                     pager.jump = pages[i]
                 } sheetDrag: { _, _, _ in } about: {} settings: {}
                 .position(x: SpacesFootBar.capsuleMidX(layout), y: layout.plus.midY)
+                .onAppear {
+                    CardCapsuleDriver.foot.steer = { [app] f in
+                        NewTabPager.shared.steer(NewTabPager.pages(spaceIDs: app.browser.spaces.filter { !$0.isPrivate }.map(\.id), includePrivate: false, aiEnabled: app.aiEnabled), at: f)
+                    }
+                }
             } else {
             // One glass in each place; only its glyph turns, through a blur, as the page does.
             button(layout.chats, Circle(), id: chats ? "spaces.newChat" : "newtab.settings", label: chats ? "New Chat" : "Settings",

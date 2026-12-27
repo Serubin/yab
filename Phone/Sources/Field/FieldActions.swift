@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 import os
 
 /// What the field's choices do. From the plate's field a choice loads in
@@ -59,7 +60,7 @@ extension AppModel {
         var rows = Words.rows(for: field.words, in: field.place, tabs: tabCandidates, sites: content.frequent,
                               places: places, except: field.mode == .address ? field.pageID : nil,
                               replaces: field.pageIsToday, agent: settings.agent.name,
-                              guesses: settings.guessesFromWords, asks: settings.offersAsk, tasks: settings.offersTask).map { row in
+                              guesses: aiEnabled && settings.guessesFromWords, asks: aiEnabled && settings.offersAsk, tasks: aiEnabled && settings.offersTask).map { row in
             guard row.action == .search else { return row }
             var row = row
             row.subtitle = "Search \(name) · " + (field.place.replacesTab && field.pageIsToday ? "in this tab" : "new tab")
@@ -129,6 +130,7 @@ extension AppModel {
 
     /// A row chosen.
     func choose(_ row: WordRow) {
+        if !aiEnabled, row.action == .ask || row.action == .task { return }
         let words = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let mode = field.mode ?? .address
         // The eyes shut, or the plate's field over a private tab: what opens stays private.
@@ -197,9 +199,15 @@ extension AppModel {
         }
         adoptNewTabSpace()
         field.forget()
+        // A row's page open in another space opens here, as a new tab: the
+        // space on the card is where its picks land (2026-11-10, "Yab admin"
+        // picked in 2labs switched to Personal, where a tab of it stood).
+        var here: Tab?
+        if case let .go(id) = item.action { here = copyHere(id) }
         let new: Bool = switch item.action {
         case .paste, .open: true
-        case .go, .reopen, .search: false
+        case .go: here != nil
+        case .reopen, .search: false
         }
         closeFieldAfterChoice(goesUp: new)
         switch item.action {
@@ -211,12 +219,22 @@ extension AppModel {
             tab.id = PageFixtures.newID()
             show(tab, newTab: true)
         case let .go(id):
-            browser.select(id)
+            if let here { show(here, newTab: true) } else { browser.select(id) }
         case let .reopen(id):
             backStack.undo(id)
         case .search:
             break
         }
+    }
+
+    /// The page of a tab that stands in another space, as a new tab for this
+    /// one; nil when the tab is here, or is not a page to open twice.
+    private func copyHere(_ id: Tab.ID) -> Tab? {
+        guard !browser.space.isPrivate, let tab = browser.tab(id), !tab.isPrivate, !tab.isMail,
+              let owner = browser.space(holding: id), owner.id != browser.spaceID, !owner.isPrivate,
+              let url = tab.navigationURL else { return nil }
+        return fixturesEnabled ? PageFixtures.tab(for: url, in: world, fixturesEnabled: true)
+            : PageFixtures.liveTab(for: url, title: tab.title)
     }
 
     /// A Frequent site: its tab open in this space, else a new one.
@@ -297,6 +315,7 @@ extension AppModel {
     /// A task in words goes to the Mac; the Now line takes it. Words that are
     /// none of the world's tasks are only said sent until the Mac takes any (M8).
     func startTask(for words: String) {
+        guard aiEnabled else { return }
         guard fixturesEnabled else { _ = taskDesk.send(words: words); return }
         guard let id = worldTask(for: words) else { return say("Sent to your Mac", glyph: .macbook) }
         taskDesk.send(id, words: words)
@@ -381,14 +400,11 @@ extension AppModel {
     /// The iOS share sheet for a page.
     func share(_ tab: Tab) {
         guard let url = link(of: tab) else { return }
-        // The page itself beside its address: with its web view among the
-        // items iOS offers Add to Home Screen, as from Safari (#2034).
-        // Never a private page's: the home screen would keep it.
-        let page = tab.isPrivate ? nil : pages.liveView(tab.id)
+        let live = pages.liveView(tab.id)
         // A turn later, so the field or the menu is gone from under it.
         DispatchQueue.main.async {
             guard let root = Self.topController() else { return }
-            let items: [Any] = page.map { [url, $0] } ?? [url]
+            let items = Self.shareItems(url, page: live, title: tab.title, isPrivate: tab.isPrivate)
             let sheet = UIActivityViewController(activityItems: items, applicationActivities: [OpenInSafariActivity()])
             // On iPad it is a popover, and UIKit throws without an anchor
             // (register 1142), as PageDownload's share does.
@@ -396,6 +412,22 @@ extension AppModel {
             sheet.popoverPresentationController?.sourceRect = Self.shareAnchor(in: root.view)
             root.present(sheet, animated: !Motion.disabled)
         }
+    }
+
+    /// The page itself beside its address: with its web view among the items
+    /// iOS offers Add to Home Screen, as from Safari (#2034). Never a private
+    /// page's: the home screen would keep it. Print is offered for a page's
+    /// formatter, not for an address, and a private page has it too.
+    static func shareItems(_ url: URL, page: WKWebView?, title: String, isPrivate: Bool) -> [Any] {
+        guard let page else { return [url] }
+        let print = UIPrintInfo(dictionary: nil)
+        print.outputType = .general
+        print.jobName = title
+        var items: [Any] = [url]
+        if !isPrivate { items.append(page) }
+        items.append(print)
+        items.append(page.viewPrintFormatter())
+        return items
     }
 
     static func topController() -> UIViewController? {

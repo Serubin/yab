@@ -52,26 +52,26 @@ extension StateCatalog {
             if let after = app.surfaces.pageSwipe?.after { await app.pages.waitUntilPainted(after.id, timeout: .seconds(8)) }
         },
         NamedState("page.4e", "First tab", "Nothing further left: the page moves with resistance, the pill only loses ≡ and ↻.") { app in
-            if let first = app.browser.pagingOrder.first { app.browser.select(first.id) }
+            if let first = app.browser.swipeOrder.first { app.browser.select(first.id) }
             Pager.of(app).hold(at: 160)
         },
         NamedState("page.last", "Last tab", "No tabs to the right: a swipe left brings a new one.") { app in
-            if let last = app.browser.pagingOrder.last { app.browser.select(last.id) }
+            if let last = app.browser.swipeOrder.last { app.browser.select(last.id) }
         },
         NamedState("page.5a", "To a new tab", "Past the last tab the spaces screen slides in; ‹ fades, + becomes ✕.") { app in
-            if let last = app.browser.pagingOrder.last { app.browser.select(last.id) }
+            if let last = app.browser.swipeOrder.last { app.browser.select(last.id) }
             Pager.of(app).hold(at: -170)
         },
         NamedState("page.5", "Past the last tab", "The spaces screen almost settled; the pill turned into the New Tab field.") { app in
-            if let last = app.browser.pagingOrder.last { app.browser.select(last.id) }
+            if let last = app.browser.swipeOrder.last { app.browser.select(last.id) }
             Pager.of(app).hold(at: -300)
         },
         NamedState("page.5c", "New tab settling", "The pill settles into the field's place, ✕ where + was.") { app in
-            if let last = app.browser.pagingOrder.last { app.browser.select(last.id) }
+            if let last = app.browser.swipeOrder.last { app.browser.select(last.id) }
             Pager.of(app).hold(at: -380)
         },
         NamedState("page.5d", "New tab", "Let go: New Tab in place, no second growth, the keyboard rising.") { app in
-            if let last = app.browser.pagingOrder.last { app.browser.select(last.id) }
+            if let last = app.browser.swipeOrder.last { app.browser.select(last.id) }
             Pager.of(app).step(1)
             try? await Task.sleep(for: .milliseconds(900))
         },

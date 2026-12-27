@@ -30,7 +30,7 @@ is not known.
 
 - `SpaceRecovery.read` (Sources/Fast/SpaceRecovery.swift) runs only when
   the index is missing or does not decode. It first copies the unreadable
-  index aside, byte for byte, as `spaces.unreadable-<UUID>.json`, and
+  index aside, byte for byte and once, as `spaces.unreadable-<hash>.json`, and
   `Spaces.write` never overwrites an undecodable index without that copy.
 - Spaces that still decode one by one keep their id, name, icon and
   sign-in choice; a bad look is dropped, not the space.
@@ -41,6 +41,35 @@ is not known.
 - A valid list is never second-guessed, an empty one included. Mail, the
   shared pins, window rows and spaces deleted within the last minute (still
   undoable) are never brought back.
+- A list, or a space's row, that is there and can't be read (no permission,
+  a disk error) is unreadable, never empty. The file
+  stays as it is and is read again until it reads (`RowRecovery`); what is
+  written meanwhile goes to `spaces.waiting.json` or `session-….waiting.json`
+  beside it and joins it then. Sync reconciles nothing of a space whose row
+  is unreadable, nor of an unreadable list this run or the file beside it
+  doesn't hold whole, so no removal is sent.
+- A row that reads and won't decode never will. It is moved aside as
+  `session-….unreadable-….json`, kept, and the space goes on as one whose
+  file is gone (below): drawn from sync's journal, or empty without sync.
+- A file beside that can't be read either is never written over: the next is
+  `….waiting-2.json`, and each joins at a launch that can read it. They go
+  only once the joined row is on disk; refused there, the row is tried again.
+- One written by a window that had the whole row says so (`whole`, the time
+  the row's file last changed), and takes the row's place, so a tab closed or
+  moved meanwhile stays so over a relaunch. If the row's file has changed
+  since, the two join instead and a closed tab can come back.
+- What an unread row last told sync is held in the journal. When it reads
+  again, a tab moved or closed on another device meanwhile leaves it.
+- A row whose file is gone lost its tabs, nobody closed them
+  (`Session.lost`, `lost-rows.json`): sync draws them again from its journal. Without sync
+  there is nothing to draw them from. Known limit: should the disk refuse
+  `lost-rows.json` itself (not only its permissions), a row lost in the same
+  run that Yab quits before sync looks is taken for closed.
+- Shared pins whose file can't be read while sharing is off are not sent as
+  closed, and go to the home row once it reads.
+- 0.66.0 to 0.66.2 moved an unreadable row aside instead. Such a copy comes
+  back at the next launch if it reads and the row in its place is missing or
+  empty; with newer tabs there it is renamed `session-….older-….json`, kept.
 - `Spaces.on` counts a damaged list's rows, or another space's row on disk,
   so a repaired profile with its preferences gone still has Spaces on.
 

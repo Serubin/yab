@@ -228,6 +228,16 @@ final class ApprovalTray {
             if request != nil, !departing, phase == .ready { leave(receipt: "Answered on Mac") }
             return
         }
+        if let request, !departing, phase == .ready, let sync = app?.sync {
+            if !sync.assistantApprovals.contains(where: { $0.id == request.id }) {
+                // Answered on the Mac while another waits: that one comes next.
+                leave(receipt: "Answered on Mac")
+            } else if sync.isOpenedApproval(next.id) {
+                // The other question's notification was tapped: it goes first.
+                leave()
+            }
+            return
+        }
         guard request == nil, receiptWords == nil else { return }
         generation += 1
         departing = false
@@ -889,7 +899,7 @@ final class UnitSpring {
 @MainActor
 final class CalmFrames: NSObject {
     private static var waiting: [CalmFrames] = []
-    private var link: CADisplayLink?
+    private var link: ScreenLink?
     private var last: CFTimeInterval = 0
     private var calm = 0
     private let began = CACurrentMediaTime()
@@ -912,9 +922,7 @@ final class CalmFrames: NSObject {
         guard !Motion.disabled else { return done() }
         let waiter = CalmFrames(done)
         waiting.append(waiter)
-        let link = CADisplayLink(target: waiter, selector: #selector(frame(_:)))
-        link.add(to: .main, forMode: .common)
-        waiter.link = link
+        waiter.link = ScreenLink(target: waiter, selector: #selector(frame(_:)))
     }
 
     @objc private func frame(_ link: CADisplayLink) {
@@ -925,7 +933,7 @@ final class CalmFrames: NSObject {
         // comes in bursts for most of a second: wait it out.
         let young = Self.age() < 0.9
         guard (calm >= 4 && !young) || link.timestamp - began > 1.2 else { return }
-        link.invalidate()
+        self.link?.invalidate()
         self.link = nil
         Self.waiting.removeAll { $0 === self }
         done()

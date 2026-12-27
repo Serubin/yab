@@ -114,8 +114,12 @@ int main(int argc, char* argv[]) {
     }
     yc::original_caller::CaptureBeforeCEF(STDIN_FILENO, observeOriginalCaller, deadlineOriginalCaller);
   }
+  CefScopedLibraryLoader loader;
+  if (!loader.LoadInMain()) return 1;
   // Copies of this app Chromium made for a YabCore before and never deleted
   // (clone_sweep.h): off the main thread, as Chromium makes this one's.
+  // After the engine is loaded: it takes over the process's memory while it
+  // loads, and work on another thread then can crash the helper.
   if (NSString* bundleID = NSBundle.mainBundle.bundleIdentifier) {
     std::string id(bundleID.UTF8String);
     pid_t me = getpid();
@@ -123,8 +127,6 @@ int main(int argc, char* argv[]) {
       if (int gone = yc::clones::Sweep(id, me)) fprintf(stderr, "YabCore: removed %d copies of the app left by earlier runs\n", gone);
     });
   }
-  CefScopedLibraryLoader loader;
-  if (!loader.LoadInMain()) return 1;
   @autoreleasepool {
     [YabCoreApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];

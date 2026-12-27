@@ -35,7 +35,7 @@ struct ChatsLayer: View {
         // Going into a chat is where notifications start to matter: an
         // agent's answer or an assistant's question comes later.
         .onChange(of: app.chatSheet.shown) { _, shown in
-            if shown { app.sync.askForAssistantNotifications() } else { app.chatSheet.attachMenu = false }
+            if shown, app.aiEnabled { app.sync.askForAssistantNotifications() } else { app.chatSheet.attachMenu = false }
         }
         .onChange(of: app.chatSheet.chatID) { _, _ in app.chatSheet.attachMenu = false }
         .onChange(of: app.browser.macAsleep) { _, asleep in
@@ -72,6 +72,7 @@ struct ChatsLayer: View {
     /// Someone else opened the sheet through Surfaces (the Now line's task, the
     /// island): show what they asked for, grown out of their origin.
     private func adopt(_ route: Surfaces.ChatRoute?) {
+        guard app.aiEnabled || route == nil else { return }
         guard route != app.sheetRoute else { return }
         let origin = app.surfaces.chatOrigin
         switch route {

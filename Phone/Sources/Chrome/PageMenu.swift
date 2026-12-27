@@ -604,7 +604,7 @@ struct PageMenuMorph: View, Animatable {
     /// Ask opens a chat, and chats are the Mac's: no tile before this iPhone has joined one.
     private var tiles: [Tile] {
         if isPrivate { return [.find, .share] }
-        return (app.hasMac ? [.ask] : []) + [.find, .keep, .share]
+        return (app.aiEnabled && app.hasMac ? [.ask] : []) + [.find, .keep, .share]
     }
     private var listRows: [ListRow] {
         var rows: [ListRow] = []
@@ -623,7 +623,10 @@ struct PageMenuMorph: View, Animatable {
         }
         rows += [.zoom, .desktop]
         // Open on Mac and tasks are the Mac's: no rows before this iPhone has joined one.
-        if !isPrivate, app.hasMac { rows += [.onMac, .task] }
+        if !isPrivate, app.hasMac {
+            rows.append(.onMac)
+            if app.aiEnabled { rows.append(.task) }
+        }
         return rows
     }
 
