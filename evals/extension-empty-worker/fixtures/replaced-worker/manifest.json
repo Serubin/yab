@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "Replaced Worker",
+  "version": "1.0",
+  "description": "A worker that reports at once, then stays busy so its process outlives its host page.",
+  "background": { "service_worker": "background.js" },
+  "permissions": ["storage"]
+}

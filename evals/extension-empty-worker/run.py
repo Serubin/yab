@@ -17,6 +17,21 @@ process, from WebKit's and Pane's own log lines:
     python3 evals/extension-empty-worker/run.py --world t119 --scenario early-close \
         --close-at 5 --first-at 6 --paths revive --repeat 3
 
+`--scenario replaced-worker` is the incident of WebKit bug 324754: the worker's process, page-less
+while a page of the extension elsewhere is its client, dies, and WebKit starts a replacement that
+never showed a page. Run it through world.sh, which gives each repeat a world of its own
+(the restart budget is per world). `--baseline` takes the popup's restarts instead of waiting for Pane's
+own recovery, and counts a repeat when the failure reproduces; run with `YAB_TEST_NO_REPLACED_WORKER=1`
+for the base's behavior in this build:
+
+    evals/extension-empty-worker/world.sh "build/Pane Dev.app" -- --scenario replaced-worker --repeat 3
+    YAB_TEST_NO_REPLACED_WORKER=1 evals/extension-empty-worker/world.sh "build/Pane Dev.app" -- \
+        --scenario replaced-worker --baseline --repeat 3
+
+`--scenario foreign-end` checks that Pane's way of ending a process leaves a website's service-worker process alone.
+
+Every scenario ends with a `{"event": "summary", "pass": bool, ...}` line and exits 0 only when `pass` is true.
+
 `--fixture never-idle` (in a world of its own) is a worker whose start outlasts Pane's wait for its
 process to leave.
 
@@ -27,7 +42,9 @@ then takes the wake path and prints the same verdict:
 """
 import argparse
 import json
+import os
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -39,7 +56,7 @@ import yab_socket  # noqa: E402
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-NAMES = {"slow-report": "Slow Report", "never-idle": "Never Idle"}
+NAMES = {"slow-report": "Slow Report", "never-idle": "Never Idle", "replaced-worker": "Replaced Worker"}
 FRESH = "creating a new service worker process"
 SAID = ("Extensions:", "Created service worker", "registerWorkerClientProcess", "unregisterWorkerClientProcess",
         "WebProcessPool::establishRemoteWorkerContextConnectionToNetworkProcess", "requestTermination", "shutDown")
@@ -69,6 +86,12 @@ def placed(lines, since):
     return last(r"Created service worker \d+ in process PID (\d+)"), last(r"registerWorkerClientProcess.*clientPID=(\d+)")
 
 
+def summary(ok, **fields):
+    """The last line of every scenario; the exit status follows `pass`."""
+    print(json.dumps({"event": "summary", **fields, "pass": bool(ok)}), flush=True)
+    return bool(ok)
+
+
 def failing_wakes(life, a):
     """Five failing wakes in a row: at most three restarts, and one "stopped restarting" line."""
     t = time.time()
@@ -77,8 +100,9 @@ def failing_wakes(life, a):
         print(json.dumps({"event": "force-wake", "n": n + 1, **life("force-wake")}), flush=True)
         time.sleep(a.settle)
     lines = [l for l in pane_log(t - 30) if "Extensions:" in l and "restart (" in l]
-    print(json.dumps({"event": "log", "restart_lines": len([l for l in lines if "refused" not in l]),
-                      "stopped_lines": len([l for l in lines if "stopped restarting" in l]), "lines": lines}), flush=True)
+    restarts = len([l for l in lines if "refused" not in l])
+    return summary(restarts <= 3, scenario="failing-wakes", restart_lines=restarts,
+                   stopped_lines=len([l for l in lines if "stopped restarting" in l]), lines=lines)
 
 
 def fresh_start(ask, life, eid):
@@ -143,12 +167,14 @@ def idle_unload(life, a):
     return take(life, "wake", a, since)
 
 
-def early_close(ask, a):
-    name = NAMES[a.fixture]
+def install_fixture(ask, a, fixture=None):
+    """The fixture extension's id, installing it into the world first when it isn't there."""
+    fixture = fixture or a.fixture
+    name = NAMES[fixture]
     listed = lambda: ask({"do": "extensions"}).get("extensions", [])
     ext = next((x for x in listed() if x.get("name") == name), None)
     if not ext:
-        ask({"do": "ext-folder", "path": str(FIXTURES / a.fixture), "yes": True}, timeout=60)
+        ask({"do": "ext-folder", "path": str(FIXTURES / fixture), "yes": True}, timeout=60)
     for _ in range(120):
         ext = ext or next((x for x in listed() if x.get("name") == name), None)
         if ext and ask({"do": "ext-diagnostics", "id": ext["id"]}).get("loaded"):
@@ -156,7 +182,135 @@ def early_close(ask, a):
         time.sleep(0.5)
     if not ext:
         sys.exit("the fixture didn't install")
-    eid = ext["id"]
+    return ext["id"]
+
+
+def reported_since(life, t):
+    """Whether the worker has reported its listeners since the wall-clock time `t`."""
+    heard = life("heard")
+    return bool(heard.get("reported")) and heard["ago"] < time.time() - t
+
+
+def replaced_worker(ask, a):
+    """One world: the host page moves to a new process, the worker's old process dies, WebKit starts a replacement."""
+    eid = install_fixture(ask, a, "replaced-worker")
+    life = lambda step, **kw: ask({"do": "ext-lifecycle", "id": eid, "step": step, **kw}, timeout=90)
+    fresh_start(ask, life, eid)
+    for _ in range(120):
+        if life("heard").get("reported"):
+            break
+        time.sleep(0.5)
+    else:
+        return summary(False, scenario="replaced-worker", error="the worker never reported")
+    # WebKit unloads the idle host page by itself; the busy worker keeps its process, now with no page.
+    began = time.monotonic()
+    while life("hosts")["current"]:
+        if time.monotonic() - began > 120:
+            return summary(False, scenario="replaced-worker", error="WebKit didn't unload the host page")
+        time.sleep(1)
+    split = life("split-host")
+    census = life("hosts")["census"]
+    olds = [pid for pid in split.get("old", []) if any(r["pid"] == pid and r["pages"] == 0 for r in census)]
+    if len(olds) != 1 or not split.get("new"):
+        return summary(False, scenario="replaced-worker", error="the page did not move out of a page-less worker process", split=split, census=census)
+    old = olds[0]
+    listed = {r["pid"] for r in census}
+    flag = next(r.get("workers") for r in census if r["pid"] == old)
+    print(json.dumps({"event": "split", **split, "old_runs_workers": flag, "census": census}), flush=True)
+    killed = time.time()
+    os.kill(old, signal.SIGKILL)
+    replacement, flags = None, []
+    for _ in range(25):
+        fresh = [r for r in life("hosts")["census"] if r["pid"] not in listed and r["pages"] == 0]
+        if fresh:
+            replacement = fresh[0]["pid"]
+            flags.append(fresh[0].get("workers"))
+            break
+        time.sleep(0.1)
+    print(json.dumps({"event": "killed", "old": old, "replacement": replacement, "replacement_runs_workers": flags}), flush=True)
+    seen = replacement is not None
+    result = {"scenario": "replaced-worker", "old": old, "replacement": replacement, "replacement_seen": seen, "old_runs_workers": flag}
+    if a.baseline:
+        heard = False
+        time.sleep(a.settle)
+        # The toolbar popup, which the person has open: its page asks the worker something, so WebKit starts
+        # the worker in the replacement, and it is open again each time a restart has brought the extension back.
+        popup = ask({"do": "ext-page", "id": eid, "path": "page.html"})
+        time.sleep(3)
+        for n in range(3):
+            print(json.dumps({"event": "force-wake", "n": n + 1, **life("force-wake")}), flush=True)
+            waited = time.monotonic()
+            while time.monotonic() - waited < a.patience and not heard:
+                heard = reported_since(life, killed)
+                if replacement is not None:
+                    flags.append(next((r.get("workers") for r in life("hosts")["census"] if r["pid"] == replacement), "gone"))
+                time.sleep(0.5)
+        ask({"do": "close", "id": popup.get("id")})
+        result.update(reported_after_wakes=heard, replacement_runs_workers=sorted({str(f) for f in flags}))
+        print(json.dumps({"event": "log", "lines": pane_log(killed - 1)}), flush=True)
+        return summary(seen and not heard, **result)
+    waited = time.monotonic()
+    reported, reported_at = False, None
+    while time.monotonic() - waited < a.report_within:
+        if reported_since(life, killed):
+            reported, reported_at = True, time.time()
+            break
+        time.sleep(1)
+    lines = [l for l in pane_log(killed - 1) if "Extensions:" in l]
+    restarts = [l for l in lines if "restart (" in l and "refused" not in l]
+    early = [l for l in restarts if re.search(r"restart \((ping|check|wake|errors)\)", l)
+             and (reported_at is None or l[:12] <= stamp(reported_at)[11:])]
+    named = [l for l in lines if replacement and f"WebKit started {replacement}" in l]
+    died = any("restart (died)" in l for l in restarts)
+    print(json.dumps({"event": "log", "lines": lines}), flush=True)
+    return summary(reported and seen and len(restarts) <= 3 and died and not early and bool(named), **result, reported=reported,
+                   after=round(time.monotonic() - waited, 1), restart_lines=len(restarts), died_restart=died,
+                   early_restarts=len(early), names_replacement=bool(named))
+
+
+def foreign_end(ask, a):
+    """A website's service-worker process, in the tabs' pool, is not one Pane's end can take."""
+    eid = install_fixture(ask, a, "slow-report")
+    server = yab_socket.serve_folder(FIXTURES / "website")
+    try:
+        tab = ask({"do": "open", "url": yab_socket.url(server, "/index.html")})
+        for _ in range(60):
+            if "registered" in json.dumps(ask({"do": "tabs"})):
+                break
+            time.sleep(0.5)
+        else:
+            return summary(False, scenario="foreign-end", error="the website's service worker did not register")
+        out = ask({"do": "ext-lifecycle", "id": eid, "step": "end-foreign", "tab": tab.get("id")}, timeout=60)
+        pid = out.get("pid")
+        time.sleep(2)
+        census = ask({"do": "ext-lifecycle", "id": eid, "step": "hosts"})["census"]
+        row = next((r for r in census if r["pid"] == pid), None)
+        return summary(pid and out.get("ended") is False and row is not None, scenario="foreign-end", pid=pid,
+                       ended=out.get("ended"), still_up=row is not None, runs_workers=(row or {}).get("workers"))
+    finally:
+        server.shutdown()
+
+
+def orchestrate(a):
+    """One world per repeat, through world.sh: the restart budget is fresh each time."""
+    results = []
+    for n in range(a.repeat):
+        args = [a.world_script, a.app, "--", "--scenario", "replaced-worker", "--one", "--repeat", "1",
+                "--settle", str(a.settle), "--patience", str(a.patience), "--report-within", str(a.report_within)]
+        if a.baseline:
+            args.append("--baseline")
+        out = subprocess.run(args, capture_output=True, text=True, check=False).stdout
+        lines = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
+        last = next((l for l in reversed(lines) if l.get("event") == "summary"), {"pass": False, "error": "no summary"})
+        print(json.dumps({"event": "repeat", "n": n + 1, **last}), flush=True)
+        results.append(last)
+    good = sum(1 for r in results if r.get("pass"))
+    key = "reproduced" if a.baseline else "passed"
+    return summary(good == len(results), scenario="replaced-worker", baseline=a.baseline, repeats=len(results), **{key: good})
+
+
+def early_close(ask, a):
+    eid = install_fixture(ask, a)
     life = lambda step, **kw: ask({"do": "ext-lifecycle", "id": eid, "step": step, **kw}, timeout=90)
     verdicts = []
     for n in range(1, a.repeat + 1):
@@ -182,15 +336,20 @@ def early_close(ask, a):
                 time.sleep(2)
             verdicts.append({"repeat": n, **take(life, path, a, closed)})
     good = [v for v in verdicts if v["reported"] and v["onConnect"] and v["beside_client"]]
-    print(json.dumps({"event": "summary", "verdicts": len(verdicts), "reported_beside_client": len(good),
-                      "fresh_worker_processes": sum(v["fresh_worker_processes"] for v in verdicts)}))
+    return summary(verdicts and len(good) == len(verdicts), verdicts=len(verdicts), reported_beside_client=len(good),
+                   fresh_worker_processes=sum(v["fresh_worker_processes"] for v in verdicts))
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--world", required=True)
+    p.add_argument("--world", help="the test world's name (YAB_PROBE); not needed to orchestrate replaced-worker repeats")
+    p.add_argument("--app", help="the app world.sh launched, for replaced-worker's per-repeat worlds")
+    p.add_argument("--world-script", default=str(Path(__file__).resolve().parent / "world.sh"))
+    p.add_argument("--one", action="store_true", help="replaced-worker in this world only, not one world per repeat")
+    p.add_argument("--baseline", action="store_true", help="replaced-worker: the popup's restarts instead of Pane's own recovery")
+    p.add_argument("--report-within", type=float, default=120, help="seconds the fixed worker has to report after the kill")
     p.add_argument("--id")
-    p.add_argument("--scenario", choices=["rounds", "early-close", "failing-wakes", "idle-unload"], default="rounds")
+    p.add_argument("--scenario", choices=["rounds", "early-close", "failing-wakes", "idle-unload", "replaced-worker", "foreign-end"], default="rounds")
     p.add_argument("--close-at", type=float, default=13, help="seconds after the worker starts that its host page is closed")
     p.add_argument("--paths", default="revive,wake,restart")
     p.add_argument("--no-close", action="store_true", help="leave the host page up: the first path lands while it still hosts the starting worker")
@@ -204,6 +363,12 @@ def main():
     p.add_argument("--repeat", type=int, default=1, help="reruns of early-close or idle-unload, each from a fresh worker start")
     p.add_argument("--stall", type=float, default=12)
     a = p.parse_args()
+    if a.scenario == "replaced-worker" and not a.one and a.repeat > 0:
+        if not a.app:
+            sys.exit("--app is needed to start one world per repeat")
+        sys.exit(0 if orchestrate(a) else 1)
+    if not a.world:
+        sys.exit("--world is required")
     sock = None
     for name in ("Pane", "Yab"):
         candidate = Path.home() / "Library/Application Support" / f"{name} ({a.world})" / "bench.sock"
@@ -212,8 +377,12 @@ def main():
     if sock is None:
         sys.exit("no bench socket for world " + a.world)
     ask = yab_socket.asker(sock)
+    if a.scenario == "replaced-worker":
+        sys.exit(0 if replaced_worker(ask, a) else 1)
+    if a.scenario == "foreign-end":
+        sys.exit(0 if foreign_end(ask, a) else 1)
     if a.scenario != "rounds":
-        return early_close(ask, a)
+        sys.exit(0 if early_close(ask, a) else 1)
     if not a.id:
         sys.exit("--id is required")
 
@@ -273,7 +442,8 @@ def main():
         print(json.dumps(row), flush=True)
     empty = [r for r in rows if not r["reported"] or not r["onConnect"]]
     stacked = [r for r in rows if any(v > 1 for v in r["worlds"].values())]
-    print(json.dumps({"rounds": len(rows), "empty_workers": len(empty), "stacked_worlds": len(stacked)}))
+    ok = summary(not empty and not stacked, rounds=len(rows), empty_workers=len(empty), stacked_worlds=len(stacked))
+    sys.exit(0 if ok else 1)
 
 
 if __name__ == "__main__":

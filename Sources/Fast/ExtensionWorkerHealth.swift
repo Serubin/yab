@@ -59,6 +59,10 @@ enum ExtensionWorkerHealth {
         case unknownPages([Int32])
         case allHavePages([Int32])
         case notInCensus([Int32])
+        /// Every recorded process left is another extension's.
+        case claimedElsewhere([Int32])
+        /// Every recorded process left is a replacement that runs a worker, which is not this extension's.
+        case runsAWorker([Int32])
 
         /// The kind alone, for rate limiting.
         var key: String {
@@ -69,6 +73,8 @@ enum ExtensionWorkerHealth {
             case .unknownPages: "unknown-pages"
             case .allHavePages: "has-pages"
             case .notInCensus: "not-in-census"
+            case .claimedElsewhere: "claimed-elsewhere"
+            case .runsAWorker: "runs-a-worker"
             }
         }
 
@@ -80,6 +86,8 @@ enum ExtensionWorkerHealth {
             case .unknownPages: "a recorded process has a page list of unknown shape"
             case .allHavePages: "every recorded process still has a page"
             case .notInCensus: "no recorded process is in the process list"
+            case .claimedElsewhere: "every recorded process is another extension's"
+            case .runsAWorker: "a replacement process runs a worker, so it is not this extension's"
             }
         }
     }
@@ -97,13 +105,28 @@ enum ExtensionWorkerHealth {
         return pids
     }
 
-    /// What to end, or the one reason for ending nothing. A process of unknown page count is never ended.
-    static func staleDecision(_ censuses: [[ContentProcess]], hosts: Set<Int32>, spare: Set<Int32>) -> Decision {
+    /// The `replacements` among `hosts` that run a service worker in either census, or may (nil: WebKit
+    /// does not say). Unloaded, this extension's worker is not among them, so it is someone else's.
+    static func foreignWorkers(_ censuses: [[ContentProcess]], hosts: Set<Int32>, replacements: Set<Int32>) -> Set<Int32> {
+        hosts.intersection(replacements).filter { pid in
+            censuses.contains { census in census.first { $0.pid == pid }.map { $0.workers != false } ?? false }
+        }
+    }
+
+    /// What to end, or the one reason for ending nothing. A process of unknown page count is never ended,
+    /// nor one of `others` (another extension's), nor a `replacements` host that runs a worker.
+    static func staleDecision(_ censuses: [[ContentProcess]], hosts: Set<Int32>, spare: Set<Int32>,
+                              others: Set<Int32> = [], replacements: Set<Int32> = []) -> Decision {
         let known = hosts.filter { $0 > 0 }
         guard !known.isEmpty else { return .skip(.noHosts) }
         guard !censuses.isEmpty else { return .skip(.noCensus) }
-        let candidates = known.subtracting(spare)
-        guard !candidates.isEmpty else { return .skip(.onlySpare) }
+        let unspared = known.subtracting(spare)
+        guard !unspared.isEmpty else { return .skip(.onlySpare) }
+        let foreign = foreignWorkers(censuses, hosts: unspared, replacements: replacements).subtracting(others)
+        let candidates = unspared.subtracting(others).subtracting(foreign)
+        guard !candidates.isEmpty else {
+            return .skip(foreign.isEmpty ? .claimedElsewhere(unspared.sorted()) : .runsAWorker(foreign.sorted()))
+        }
         func pages(_ pid: Int32, in census: [ContentProcess]) -> Int? { census.first { $0.pid == pid }?.pages }
         let stale = candidates.filter { pid in censuses.allSatisfy { pages(pid, in: $0) == 0 } }
         if !stale.isEmpty { return .end(stale.sorted()) }
@@ -227,5 +250,117 @@ enum ExtensionWorkerHealth {
 
         /// The worker reported its listeners: the next exhaustion is a new one.
         mutating func reportedHealthy() { told = false }
+    }
+
+    // MARK: - a worker's process that WebKit replaced (WebKit bug 324754)
+
+    /// The process an extension's worker runs in, for a watch on its exit: its page's when the census says
+    /// it runs workers, else the one page-less recorded host that does. Nil when neither is certain.
+    static func workerProcess(_ census: [ContentProcess], page: Int32, hosts: Set<Int32>, spare: Set<Int32>) -> Int32? {
+        if page > 0, census.first(where: { $0.pid == page })?.workers == true { return page }
+        let holding = hosts.subtracting(spare).subtracting([page]).filter { pid in
+            census.contains { $0.pid == pid && $0.pages == 0 && $0.workers == true }
+        }
+        return holding.count == 1 ? holding.first : nil
+    }
+
+    enum ExitIgnore: String, Equatable {
+        case causedByPane = "Pane ended it"
+        case recovering = "a restart is under way"
+        case noClient = "nothing else shows the extension, so WebKit starts no replacement"
+    }
+
+    enum ExitAction: Equatable {
+        case ignore(ExitIgnore)
+        case look
+    }
+
+    /// What to do when the process a worker ran in is gone. `clients` are the processes showing the
+    /// extension's pages; WebKit starts a replacement only for a client, so with none elsewhere there is none to find.
+    static func exitAction(dead: Int32, endedByPane: Bool, ending: Bool, awaitsLoad: Bool, reviving: Bool,
+                           clients: Set<Int32>) -> ExitAction {
+        if endedByPane { return .ignore(.causedByPane) }
+        if ending || awaitsLoad || reviving { return .ignore(.recovering) }
+        guard !clients.subtracting([dead]).isEmpty else { return .ignore(.noClient) }
+        return .look
+    }
+
+    enum Unclear: String, Equatable {
+        case loading = "an extension is loading"
+        case several = "more than one new page-less process"
+    }
+
+    enum Replacement: Equatable {
+        case found(Int32)
+        case none
+        case unclear(Unclear, [Int32])
+    }
+
+    /// How long before the stamped exit a process may have started and still be the replacement, in microseconds.
+    static let replacementLead: UInt64 = 100_000
+
+    /// The process WebKit started for a worker process that ended at `exitedAt`: page-less in every census, not listed
+    /// when the watch was set (`listed`), started within `replacementLead` before and `window` after the exit, and
+    /// not the spare, the extension's page, the dead one or a host another extension has (`claimed`).
+    /// With an extension `loading`, a page-less process may be about to take its page, so nothing is said to be one.
+    static func replacement(_ censuses: [[ContentProcess]], listed: Set<Int32>, started: [Int32: UInt64], exitedAt: UInt64,
+                            dead: Int32, page: Int32?, claimed: Set<Int32>, spare: Set<Int32>, loading: Bool,
+                            window: UInt64 = relaunchWindow) -> Replacement {
+        guard let first = censuses.first else { return .none }
+        let found = first.filter { process in
+            guard process.pid > 0, process.pid != dead, process.pid != page, !listed.contains(process.pid),
+                  !claimed.contains(process.pid), !spare.contains(process.pid),
+                  let start = started[process.pid],
+                  start + replacementLead >= exitedAt, start <= exitedAt + window else { return false }
+            return censuses.allSatisfy { census in census.contains { $0.pid == process.pid && $0.pages == 0 } }
+        }.map(\.pid).sorted()
+        guard !found.isEmpty else { return .none }
+        if loading { return .unclear(.loading, found) }
+        return found.count == 1 ? .found(found[0]) : .unclear(.several, found)
+    }
+
+    /// Every path that takes an extension up afresh because its worker is gone.
+    enum RevivePath: String {
+        case check, wake, ping, errors, bench
+        /// Its worker's process ended and WebKit started a replacement that never showed its page.
+        case died
+    }
+
+    /// A replacement that stayed after Pane ended it: its pid and start time.
+    struct Blocker: Equatable {
+        let pid: Int32
+        let started: UInt64
+    }
+
+    enum Gate: Equatable {
+        case go
+        case deferred
+    }
+
+    /// A restart that cannot work while a replacement stays is not made, and does not draw from the budget.
+    static func reviveGate(path: RevivePath, blocker: Blocker?, startTime: (Int32) -> UInt64?) -> Gate {
+        guard let blocker, startTime(blocker.pid) == blocker.started else { return .go }
+        switch path {
+        case .check, .wake, .ping, .errors: return .deferred
+        case .bench, .died: return .go
+        }
+    }
+
+    enum Dropped: String, Equatable {
+        case runsAWorker = "runs a worker"
+        case notInPool = "not in the extension pool"
+        case left = "gone"
+    }
+
+    enum AfterEnd: Equatable {
+        case blocker
+        case drop(Dropped)
+    }
+
+    /// What becomes of a replacement once Pane has dealt with it: a blocker only when Pane ended it and it stayed.
+    static func afterEnd(skippedForWorker: Bool, ended: Bool, stillUp: Bool) -> AfterEnd {
+        if skippedForWorker { return .drop(.runsAWorker) }
+        if !ended { return .drop(.notInPool) }
+        return stillUp ? .blocker : .drop(.left)
     }
 }

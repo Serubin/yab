@@ -9594,7 +9594,22 @@ final class Bench {
                 answer(["stalled": true]); return
             }
             guard let id = request["id"] as? String else { answer(["error": "ext-lifecycle needs an id"]); return }
-            Task { @MainActor in answer(await extensions.lifecycleForTesting(id, step)) }
+            var foreign: Int32?
+            if step == "end-foreign" {
+                // The process of a tab (a website's, in the tabs' pool), by the tab's id.
+                guard let tab = find(["id": request["tab"] ?? ""], in: browser),
+                      let view = tab.webKitOnly("WebKit-only bench fixtures", build: false),
+                      let pid = (view.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value else {
+                    answer(["error": "end-foreign needs a tab"]); return
+                }
+                foreign = pid
+            }
+            let target = foreign
+            Task { @MainActor in
+                var out = await extensions.lifecycleForTesting(id, step, pid: target)
+                if let target { out["pid"] = Int(target) }
+                answer(out)
+            }
         case "ext-worlds":
             guard Store.testing, let tab = find(request, in: browser),
                   let controller = tab.webKitOnly("WebKit-only bench fixtures", build: false)?.configuration.userContentController else {
