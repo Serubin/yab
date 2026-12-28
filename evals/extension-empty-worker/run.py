@@ -249,6 +249,7 @@ def replaced_worker(ask, a):
         result.update(reported_after_wakes=heard, replacement_runs_workers=sorted({str(f) for f in flags}))
         print(json.dumps({"event": "log", "lines": pane_log(killed - 1)}), flush=True)
         return summary(seen and not heard, **result)
+    popup = ask({"do": "ext-page", "id": eid, "path": "page.html"}) if a.hold else None
     waited = time.monotonic()
     reported, reported_at = False, None
     while time.monotonic() - waited < a.report_within:
@@ -256,13 +257,22 @@ def replaced_worker(ask, a):
             reported, reported_at = True, time.time()
             break
         time.sleep(1)
-    lines = [l for l in pane_log(killed - 1) if "Extensions:" in l]
+    if popup:
+        ask({"do": "close", "id": popup.get("id")})
+    everything = pane_log(killed - 1)
+    lines = [l for l in everything if "Extensions:" in l]
+    relaunches = [l for l in everything if "creating a new service worker process" in l]
     restarts = [l for l in lines if "restart (" in l and "refused" not in l]
     early = [l for l in restarts if re.search(r"restart \((ping|check|wake|errors)\)", l)
              and (reported_at is None or l[:12] <= stamp(reported_at)[11:])]
     named = [l for l in lines if replacement and f"WebKit started {replacement}" in l]
     died = any("restart (died)" in l for l in restarts)
-    print(json.dumps({"event": "log", "lines": lines}), flush=True)
+    print(json.dumps({"event": "log", "lines": lines + relaunches}), flush=True)
+    if a.hold:
+        # Evidence for plan step 5: whether WebKit starts another process once Pane has ended the replacement.
+        ended = [l for l in lines if "Pane ended" in l]
+        return summary(reported and seen, **result, reported=reported, after=round(time.monotonic() - waited, 1), held=True,
+                       pane_ended=len(ended), webkit_relaunches=len(relaunches), restart_lines=len(restarts), early_restarts=len(early))
     return summary(reported and seen and len(restarts) <= 3 and died and not early and bool(named), **result, reported=reported,
                    after=round(time.monotonic() - waited, 1), restart_lines=len(restarts), died_restart=died,
                    early_restarts=len(early), names_replacement=bool(named))
@@ -299,6 +309,8 @@ def orchestrate(a):
                 "--settle", str(a.settle), "--patience", str(a.patience), "--report-within", str(a.report_within)]
         if a.baseline:
             args.append("--baseline")
+        if a.hold:
+            args.append("--hold")
         out = subprocess.run(args, capture_output=True, text=True, check=False).stdout
         lines = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
         last = next((l for l in reversed(lines) if l.get("event") == "summary"), {"pass": False, "error": "no summary"})
@@ -347,6 +359,7 @@ def main():
     p.add_argument("--world-script", default=str(Path(__file__).resolve().parent / "world.sh"))
     p.add_argument("--one", action="store_true", help="replaced-worker in this world only, not one world per repeat")
     p.add_argument("--baseline", action="store_true", help="replaced-worker: the popup's restarts instead of Pane's own recovery")
+    p.add_argument("--hold", action="store_true", help="replaced-worker: keep an extension page open so the replacement outlives the wait for it to leave")
     p.add_argument("--report-within", type=float, default=120, help="seconds the fixed worker has to report after the kill")
     p.add_argument("--id")
     p.add_argument("--scenario", choices=["rounds", "early-close", "failing-wakes", "idle-unload", "replaced-worker", "foreign-end"], default="rounds")
