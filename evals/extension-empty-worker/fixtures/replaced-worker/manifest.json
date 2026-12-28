@@ -4,5 +4,7 @@
   "version": "1.0",
   "description": "A worker that reports at once, then stays busy so its process outlives its host page.",
   "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "page.html" },
+  "web_accessible_resources": [{ "resources": ["page.html", "page.js"], "matches": ["<all_urls>"] }],
   "permissions": ["storage"]
 }

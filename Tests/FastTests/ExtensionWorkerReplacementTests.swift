@@ -139,23 +139,17 @@ extension ExtensionWorkerHealthTests {
         #expect(Health.workerProcess(unflagged, page: 20, hosts: [30], spare: []) == nil)
     }
 
-    @Test func aReplacementRunningAWorkerWhileItsExtensionIsUnloadedIsNeverEnded() {
+    @Test func aReplacementIsNeverEnded() {
         let running: [Proc] = [.init(pid: 40, pages: 0, workers: true)]
         let idle: [Proc] = [.init(pid: 40, pages: 0, workers: false)]
-        #expect(Health.staleDecision([running, running], hosts: [40], spare: [], replacements: [40]) == .skip(.runsAWorker([40])))
-        // In either census.
-        #expect(Health.staleDecision([idle, running], hosts: [40], spare: [], replacements: [40]) == .skip(.runsAWorker([40])))
-        // A WebKit that doesn't say counts as running one: when unsure, nothing is ended.
         let unsaid: [Proc] = [.init(pid: 40, pages: 0)]
-        #expect(Health.staleDecision([unsaid, unsaid], hosts: [40], spare: [], replacements: [40]) == .skip(.runsAWorker([40])))
-        // Page-less with no worker: this extension's own, and ended.
-        #expect(Health.staleDecision([idle, idle], hosts: [40], spare: [], replacements: [40]) == .end([40]))
-        // A former host that is not a replacement is unaffected by the flag.
+        for census in [running, idle, unsaid] {
+            #expect(Health.staleDecision([census, census], hosts: [40], spare: [], replacements: [40]) == .skip(.replacement([40])))
+        }
+        // A former host that is not a replacement is still ended, whatever it runs.
         #expect(Health.staleDecision([running, running], hosts: [40], spare: []) == .end([40]))
-        // Its real stale host is still ended beside a foreign worker.
         let both: [Proc] = [.init(pid: 40, pages: 0, workers: true), .init(pid: 50, pages: 0, workers: false)]
         #expect(Health.staleDecision([both, both], hosts: [40, 50], spare: [], replacements: [40]) == .end([50]))
-        #expect(Health.foreignWorkers([both, both], hosts: [40, 50], replacements: [40]) == [40])
     }
 
     @Test func staleDecisionNeverEndsAnotherExtensionsHost() {
@@ -165,40 +159,68 @@ extension ExtensionWorkerHealthTests {
         #expect(Health.staleDecision([census, census], hosts: [40, 50], spare: [], others: [40, 50]) == .skip(.claimedElsewhere([40, 50])))
     }
 
-    private var blocker: Health.Blocker { .init(pid: 40, started: 7) }
+    private func tab(_ scheme: String? = "ext", _ host: String? = "abc", asleep: Bool = false) -> Health.TabFacts {
+        .init(id: UUID(), scheme: scheme, host: host, asleep: asleep)
+    }
 
-    @Test func aStayingReplacementDefersRestartsWithoutSpendingTheBudget() {
-        let up: (Int32) -> UInt64? = { $0 == 40 ? 7 : nil }
-        var budget = Health.ReviveBudget()
-        for path in [Health.RevivePath.check, .wake, .ping, .errors] {
-            #expect(Health.reviveGate(path: path, blocker: blocker, startTime: up) == .deferred)
+    private func holders(_ tabs: [Health.TabFacts]) -> [UUID] {
+        Health.holderTabs(tabs, scheme: "ext", host: "abc")
+    }
+
+    @Test func aTabShowingTheExtensionsPageHolds() {
+        let shown = tab()
+        #expect(holders([shown]) == [shown.id])
+    }
+
+    @Test func aClosedOrAsleepTabDoesNotHold() {
+        #expect(holders([]).isEmpty)
+        #expect(holders([tab(asleep: true)]).isEmpty)
+    }
+
+    @Test func aTabNavigatedAwayDoesNotHold() {
+        #expect(holders([tab("https", "example.com")]).isEmpty)
+        #expect(holders([tab(nil, nil)]).isEmpty)
+        #expect(Health.holderTabs([tab()], scheme: nil, host: nil).isEmpty)
+    }
+
+    @Test func anotherExtensionsOrAWebsitesTabDoesNotHold() {
+        #expect(holders([tab("ext", "other"), tab("https", "abc")]).isEmpty)
+    }
+
+    @Test func twoTabsBothHold() {
+        let first = tab(), second = tab(), asleep = tab(asleep: true)
+        #expect(Set(holders([first, second, asleep])) == [first.id, second.id])
+    }
+
+    @Test func everyPathButTheBenchIsHeldWhileTheReplacementIsUp() {
+        for path in [Health.RevivePath.check, .wake, .ping, .errors, .died] {
+            #expect(Health.reviveGate(path: path, replacementUp: true, holders: 1) == .hold)
         }
-        #expect(Health.reviveGate(path: .bench, blocker: blocker, startTime: up) == .go)
-        #expect(Health.reviveGate(path: .died, blocker: blocker, startTime: up) == .go)
-        #expect(Health.reviveGate(path: .check, blocker: nil, startTime: up) == .go)
-        // The gate never asks the budget, so all of it is still there.
+        #expect(Health.reviveGate(path: .bench, replacementUp: true, holders: 1) == .go)
+        // A held restart is refused before the budget is asked, so all of it is still there.
+        var budget = Health.ReviveBudget()
         for _ in 0..<Health.Restarts.limit { #expect(budget.request() == .allowed) }
         #expect(budget.request() == .stopped)
     }
 
-    @Test func aBlockerThatLeftNoLongerDefers() {
-        #expect(Health.reviveGate(path: .wake, blocker: blocker, startTime: { _ in nil }) == .go)
-        // Its pid reused by another process.
-        #expect(Health.reviveGate(path: .wake, blocker: blocker, startTime: { _ in 99 }) == .go)
+    @Test func noHoldOnceTheReplacementLeftOrNoTabHolds() {
+        for path in [Health.RevivePath.check, .wake, .ping, .errors, .died] {
+            #expect(Health.reviveGate(path: path, replacementUp: false, holders: 2) == .go)
+            #expect(Health.reviveGate(path: path, replacementUp: true, holders: 0) == .go)
+        }
     }
 
-    @Test func aSkippedReplacementRunningAWorkerIsDroppedNotABlocker() {
-        #expect(Health.afterEnd(skippedForWorker: true, ended: false, stillUp: true) == .drop(.runsAWorker))
-        #expect(Health.Dropped.runsAWorker.rawValue == "runs a worker")
+    @Test func aReplacementUpAtTheBoundWithATabOpenIsHeldLoaded() {
+        #expect(Health.atBound(replacementUp: true, holders: 1) == .loadAndHold)
+        #expect(Health.atBound(replacementUp: true, holders: 3) == .loadAndHold)
     }
 
-    @Test func aReplacementTheEndCallRefusedIsDroppedNotABlocker() {
-        #expect(Health.afterEnd(skippedForWorker: false, ended: false, stillUp: true) == .drop(.notInPool))
-        #expect(Health.Dropped.notInPool.rawValue == "not in the extension pool")
+    @Test func aReplacementUpAtTheBoundWithNoTabWaitsUnloaded() {
+        #expect(Health.atBound(replacementUp: true, holders: 0) == .waitUnloaded)
     }
 
-    @Test func aReplacementPaneEndedThatStaysIsABlocker() {
-        #expect(Health.afterEnd(skippedForWorker: false, ended: true, stillUp: true) == .blocker)
-        #expect(Health.afterEnd(skippedForWorker: false, ended: true, stillUp: false) == .drop(.left))
+    @Test func aReplacementGoneAtTheBoundProceeds() {
+        #expect(Health.atBound(replacementUp: false, holders: 0) == .proceed)
+        #expect(Health.atBound(replacementUp: false, holders: 2) == .proceed)
     }
 }

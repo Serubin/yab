@@ -46,7 +46,7 @@ for _ in $(seq 1 240); do
   kill -0 "$pid" 2>/dev/null || { echo "world.sh: the app exited before its bench socket appeared:" >&2; tail -5 "$scratch/app.log" >&2; exit 1; }
   sleep 0.5
 done
-python3 -I "$here/run.py" --world "$world" "$@"
+python3 -I "$here/run.py" --world "$world" --app "$app" "$@"
 status=$?
 kill -0 "$pid" 2>/dev/null || { echo "world.sh: the app is gone; the end of its stderr:" >&2; tail -8 "$scratch/app.log" >&2; }
 exit $status

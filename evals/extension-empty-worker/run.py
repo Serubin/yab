@@ -20,17 +20,23 @@ process, from WebKit's and Pane's own log lines:
 `--scenario replaced-worker` is the incident of WebKit bug 324754: the worker's process, page-less
 while a page of the extension elsewhere is its client, dies, and WebKit starts a replacement that
 never showed a page. Run it through world.sh, which gives each repeat a world of its own
-(the restart budget is per world). `--baseline` takes the popup's restarts instead of waiting for Pane's
+(the restart budget is per world). `--baseline` takes the toolbar popup's restarts instead of waiting for Pane's
 own recovery, and counts a repeat when the failure reproduces; run with `YAB_TEST_NO_REPLACED_WORKER=1`
-for the base's behavior in this build:
+for the base's behavior in this build. `--hold MODE` keeps the replacement up with pages of the extension in tabs
+(`close`, `navigate`, `sleep`, `two` ends the hold by closing, navigating away from, or sleeping the tab, or by closing
+two in turn; `frame` embeds the page in a website's tab instead) and checks that Pane spends no restart until the
+hold ends, then recovers by itself:
 
     evals/extension-empty-worker/world.sh "build/Pane Dev.app" -- --scenario replaced-worker --repeat 3
     YAB_TEST_NO_REPLACED_WORKER=1 evals/extension-empty-worker/world.sh "build/Pane Dev.app" -- \
         --scenario replaced-worker --baseline --repeat 3
+    evals/extension-empty-worker/world.sh "build/Pane Dev.app" -- --scenario replaced-worker --hold close --repeat 3
 
 `--scenario foreign-end` checks that Pane's way of ending a process leaves a website's service-worker process alone.
 
-Every scenario ends with a `{"event": "summary", "pass": bool, ...}` line and exits 0 only when `pass` is true.
+Every scenario ends with a `{"event": "summary", "pass": bool, "pane_lines": N, ...}` line and exits 0 only when `pass` is
+true; `pane_lines` counts the log lines read from the app under test, so a run that read none can be told. compare-base.sh
+runs early-close, idle-unload or failing-wakes on origin/canary's build and this one.
 
 `--fixture never-idle` (in a world of its own) is a worker whose start outlasts Pane's wait for its
 process to leave.
@@ -50,6 +56,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import yab_socket  # noqa: E402
@@ -68,15 +75,22 @@ def stamp(at=None):
     return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(at)) + f".{int(at % 1 * 1000):03d}"
 
 
+APP = Path(__file__).resolve().parents[2] / "build" / "Pane Dev.app"
+LINES_READ = 0
+
+
 def pane_log(since):
-    """Pane Dev's and WebKit's lines about its worker, from the wall-clock time `since` on."""
-    app = Path(__file__).resolve().parents[2] / "build" / "Pane Dev.app"
+    """The app under test's and WebKit's lines about its worker, from the wall-clock time `since` on."""
+    global LINES_READ
+    app = APP
     said = " OR ".join(f'eventMessage CONTAINS "{m}"' for m in SAID)
     out = subprocess.run(
         ["/usr/bin/log", "show", "--start", stamp(since)[:19], "--predicate",
          f'process == "pane" AND processImagePath CONTAINS "{app}" AND ({said})',
          "--style", "compact"], capture_output=True, text=True, check=False).stdout
-    return [line[11:] for line in out.splitlines()[1:] if line[:23] >= stamp(since)]
+    lines = [line[11:] for line in out.splitlines()[1:] if line[:23] >= stamp(since)]
+    LINES_READ += len(lines)
+    return lines
 
 
 def placed(lines, since):
@@ -88,6 +102,7 @@ def placed(lines, since):
 
 def summary(ok, **fields):
     """The last line of every scenario; the exit status follows `pass`."""
+    fields.setdefault("pane_lines", LINES_READ)
     print(json.dumps({"event": "summary", **fields, "pass": bool(ok)}), flush=True)
     return bool(ok)
 
@@ -101,7 +116,7 @@ def failing_wakes(life, a):
         time.sleep(a.settle)
     lines = [l for l in pane_log(t - 30) if "Extensions:" in l and "restart (" in l]
     restarts = len([l for l in lines if "refused" not in l])
-    return summary(restarts <= 3, scenario="failing-wakes", restart_lines=restarts,
+    return summary(restarts <= 3, scenario="failing-wakes", restart_lines=restarts, failed_paths=[] if restarts <= 3 else ["budget"],
                    stopped_lines=len([l for l in lines if "stopped restarting" in l]), lines=lines)
 
 
@@ -191,6 +206,15 @@ def reported_since(life, t):
     return bool(heard.get("reported")) and heard["ago"] < time.time() - t
 
 
+def restart_lines(lines):
+    """The restarts Pane made: not the ones it refused or held back."""
+    return [l for l in lines if "restart (" in l and "refused" not in l and "held" not in l]
+
+
+def after(lines, at):
+    return [l for l in lines if l[:12] >= stamp(at)[11:]]
+
+
 def replaced_worker(ask, a):
     """One world: the host page moves to a new process, the worker's old process dies, WebKit starts a replacement."""
     eid = install_fixture(ask, a, "replaced-worker")
@@ -209,8 +233,28 @@ def replaced_worker(ask, a):
             return summary(False, scenario="replaced-worker", error="WebKit didn't unload the host page")
         time.sleep(1)
     split = life("split-host")
+    server = yab_socket.serve_folder(FIXTURES / "website") if a.hold else None
+    try:
+        return replaced_worker_in(ask, a, eid, life, split, server)
+    finally:
+        if server:
+            server.shutdown()
+
+
+def replaced_worker_in(ask, a, eid, life, split, server):
+    holders, site = [], None
+    if a.hold == "frame":
+        page = ask({"do": "ext-diagnostics", "id": eid}).get("background_url", "").rsplit("/", 1)[0] + "/page.html"
+        site = ask({"do": "open", "url": yab_socket.url(server, "/frame.html?src=" + quote(page, safe=""))})
+    elif a.hold:
+        holders = [ask({"do": "ext-page", "id": eid, "path": "page.html"}) for _ in range(2 if a.hold == "two" else 1)]
+        # In front, so a holder tab can be put to sleep.
+        site = ask({"do": "open", "url": yab_socket.url(server, "/index.html")})
+    time.sleep(1)
     census = life("hosts")["census"]
     olds = [pid for pid in split.get("old", []) if any(r["pid"] == pid and r["pages"] == 0 for r in census)]
+    if a.hold and len(olds) != 1:
+        return summary(False, scenario="replaced-worker", error="a tab landed in the worker's process", split=split, census=census)
     if len(olds) != 1 or not split.get("new"):
         return summary(False, scenario="replaced-worker", error="the page did not move out of a page-less worker process", split=split, census=census)
     old = olds[0]
@@ -227,29 +271,14 @@ def replaced_worker(ask, a):
             flags.append(fresh[0].get("workers"))
             break
         time.sleep(0.1)
+    listed_at = time.time()
     print(json.dumps({"event": "killed", "old": old, "replacement": replacement, "replacement_runs_workers": flags}), flush=True)
     seen = replacement is not None
     result = {"scenario": "replaced-worker", "old": old, "replacement": replacement, "replacement_seen": seen, "old_runs_workers": flag}
     if a.baseline:
-        heard = False
-        time.sleep(a.settle)
-        # The toolbar popup, which the person has open: its page asks the worker something, so WebKit starts
-        # the worker in the replacement, and it is open again each time a restart has brought the extension back.
-        popup = ask({"do": "ext-page", "id": eid, "path": "page.html"})
-        time.sleep(3)
-        for n in range(3):
-            print(json.dumps({"event": "force-wake", "n": n + 1, **life("force-wake")}), flush=True)
-            waited = time.monotonic()
-            while time.monotonic() - waited < a.patience and not heard:
-                heard = reported_since(life, killed)
-                if replacement is not None:
-                    flags.append(next((r.get("workers") for r in life("hosts")["census"] if r["pid"] == replacement), "gone"))
-                time.sleep(0.5)
-        ask({"do": "close", "id": popup.get("id")})
-        result.update(reported_after_wakes=heard, replacement_runs_workers=sorted({str(f) for f in flags}))
-        print(json.dumps({"event": "log", "lines": pane_log(killed - 1)}), flush=True)
-        return summary(seen and not heard, **result)
-    popup = ask({"do": "ext-page", "id": eid, "path": "page.html"}) if a.hold else None
+        return baseline_run(ask, a, eid, life, killed, replacement, flags, seen, result)
+    if a.hold:
+        return hold_run(ask, a, life, killed, listed_at, replacement, flags, seen, result, holders, site, server)
     waited = time.monotonic()
     reported, reported_at = False, None
     while time.monotonic() - waited < a.report_within:
@@ -257,25 +286,104 @@ def replaced_worker(ask, a):
             reported, reported_at = True, time.time()
             break
         time.sleep(1)
-    if popup:
-        ask({"do": "close", "id": popup.get("id")})
     everything = pane_log(killed - 1)
     lines = [l for l in everything if "Extensions:" in l]
-    relaunches = [l for l in everything if "creating a new service worker process" in l]
-    restarts = [l for l in lines if "restart (" in l and "refused" not in l]
+    restarts = restart_lines(lines)
     early = [l for l in restarts if re.search(r"restart \((ping|check|wake|errors)\)", l)
              and (reported_at is None or l[:12] <= stamp(reported_at)[11:])]
     named = [l for l in lines if replacement and f"WebKit started {replacement}" in l]
     died = any("restart (died)" in l for l in restarts)
-    print(json.dumps({"event": "log", "lines": lines + relaunches}), flush=True)
-    if a.hold:
-        # Evidence for plan step 5: whether WebKit starts another process once Pane has ended the replacement.
-        ended = [l for l in lines if "Pane ended" in l]
-        return summary(reported and seen, **result, reported=reported, after=round(time.monotonic() - waited, 1), held=True,
-                       pane_ended=len(ended), webkit_relaunches=len(relaunches), restart_lines=len(restarts), early_restarts=len(early))
+    print(json.dumps({"event": "log", "lines": lines + [l for l in everything if FRESH in l]}), flush=True)
     return summary(reported and seen and len(restarts) <= 3 and died and not early and bool(named), **result, reported=reported,
                    after=round(time.monotonic() - waited, 1), restart_lines=len(restarts), died_restart=died,
                    early_restarts=len(early), names_replacement=bool(named))
+
+
+def baseline_run(ask, a, eid, life, killed, replacement, flags, seen, result):
+    """The person's toolbar popup is open through three restarts: unload closes it and each restart opens it again."""
+    heard = False
+    time.sleep(a.settle)
+    ask({"do": "ext-press", "id": eid})
+    time.sleep(3)
+    if not ask({"do": "ext-popup-where"}).get("shown"):
+        return summary(False, **result, error="the popup did not open")
+    for n in range(3):
+        print(json.dumps({"event": "force-wake", "n": n + 1, **life("force-wake")}), flush=True)
+        waited = time.monotonic()
+        while time.monotonic() - waited < a.patience and not heard:
+            heard = reported_since(life, killed)
+            if replacement is not None:
+                flags.append(next((r.get("workers") for r in life("hosts")["census"] if r["pid"] == replacement), "gone"))
+            time.sleep(0.5)
+    result.update(reported_after_wakes=heard, replacement_runs_workers=sorted({str(f) for f in flags}))
+    everything = pane_log(killed - 1)
+    print(json.dumps({"event": "log", "lines": everything}), flush=True)
+    return summary(seen and not heard, **result)
+
+
+def hold_run(ask, a, life, killed, listed_at, replacement, flags, seen, result, holders, site, server):
+    """Pages of the extension in tabs keep the replacement up: Pane spends no restart until the hold ends."""
+    if not seen:
+        return summary(False, **result, error="no replacement appeared")
+    woke = False
+    while time.time() - killed < 30:
+        if a.hold != "frame" and not woke and time.time() - killed >= 10:
+            print(json.dumps({"event": "force-wake", **life("force-wake")}), flush=True)
+            woke = True
+        flags.append(next((r.get("workers") for r in life("hosts")["census"] if r["pid"] == replacement), "gone"))
+        time.sleep(0.5)
+    before = pane_log(killed - 1)
+    extension = [l for l in before if "Extensions:" in l]
+    held = [l for l in extension if f"keep {replacement} up" in l]
+    wake_held = [l for l in extension if "restart (wake) held" in l]
+    index = yab_socket.url(server, "/index.html")
+    ended = time.time()
+    quiet = True
+    if a.hold == "close":
+        for tab in holders:
+            ask({"do": "close", "id": tab.get("id")})
+    elif a.hold == "navigate":
+        ask({"do": "go", "id": holders[0].get("id"), "url": index})
+    elif a.hold == "sleep":
+        slept = ask({"do": "sleep", "id": holders[0].get("id")})
+        if not slept.get("asleep"):
+            return summary(False, **result, error="the tab did not sleep", said=slept.get("said"))
+    elif a.hold == "two":
+        ask({"do": "close", "id": holders[0].get("id")})
+        time.sleep(15)
+        quiet = not restart_lines(after(pane_log(ended - 1), ended))
+        ask({"do": "close", "id": holders[1].get("id")})
+    elif a.hold == "frame":
+        ask({"do": "go", "id": site.get("id"), "url": index})
+    waited = time.monotonic()
+    reported = False
+    while time.monotonic() - waited < a.after_hold:
+        if reported_since(life, killed):
+            reported = True
+            break
+        flags.append(next((r.get("workers") for r in life("hosts")["census"] if r["pid"] == replacement), "gone"))
+        time.sleep(1)
+    after_end = round(time.monotonic() - waited, 1)
+    everything = pane_log(killed - 1)
+    lines = [l for l in everything if "Extensions:" in l]
+    restarts = restart_lines(lines)
+    relaunches = [l for l in everything if FRESH in l and l[:12] > stamp(listed_at)[11:]]
+    sorted_flags = sorted({str(f) for f in flags})
+    fields = dict(result, held=a.hold, reported=reported, after_end_s=after_end, held_lines=len(held), restart_lines=len(restarts),
+                  restarts_before_end=len(restart_lines(extension)),
+                  restarts_after_end=len(restart_lines(after(lines, ended))), webkit_relaunches=len(relaunches),
+                  replacement_runs_workers=sorted_flags)
+    print(json.dumps({"event": "log", "lines": lines + relaunches}), flush=True)
+    wrong = [l for l in restarts if re.search(r"restart \((ping|check|wake|errors)\)", l)]
+    if a.hold == "frame":
+        frame_held = any("loads the extension once it leaves" in l for l in lines)
+        others = [l for l in restarts if "restart (died)" not in l]
+        return summary(reported and len(restarts) <= 1 and not others, **fields, frame_held=frame_held)
+    died_after = [l for l in after(lines, ended) if "restart (died)" in l]
+    closed = any("the last tab showing its pages closed" in l for l in lines)
+    ok = (reported and held and wake_held and not restart_lines(extension) and len(died_after) == 1 and closed and quiet
+          and len(restarts) <= 3 and not wrong)
+    return summary(ok, **fields, closed_line=closed, wake_held=len(wake_held), quiet_after_first=quiet)
 
 
 def foreign_end(ask, a):
@@ -310,15 +418,17 @@ def orchestrate(a):
         if a.baseline:
             args.append("--baseline")
         if a.hold:
-            args.append("--hold")
+            args += ["--hold", a.hold]
         out = subprocess.run(args, capture_output=True, text=True, check=False).stdout
         lines = [json.loads(l) for l in out.splitlines() if l.startswith("{")]
         last = next((l for l in reversed(lines) if l.get("event") == "summary"), {"pass": False, "error": "no summary"})
-        print(json.dumps({"event": "repeat", "n": n + 1, **last}), flush=True)
+        log = next((l["lines"] for l in reversed(lines) if l.get("event") == "log"), [])
+        print(json.dumps({**last, "event": "repeat", "n": n + 1, "log": log}), flush=True)
         results.append(last)
     good = sum(1 for r in results if r.get("pass"))
     key = "reproduced" if a.baseline else "passed"
-    return summary(good == len(results), scenario="replaced-worker", baseline=a.baseline, repeats=len(results), **{key: good})
+    return summary(good == len(results), scenario="replaced-worker", baseline=a.baseline, hold=a.hold, repeats=len(results),
+                   pane_lines=sum(r.get("pane_lines", 0) for r in results), **{key: good})
 
 
 def early_close(ask, a):
@@ -348,8 +458,11 @@ def early_close(ask, a):
                 time.sleep(2)
             verdicts.append({"repeat": n, **take(life, path, a, closed)})
     good = [v for v in verdicts if v["reported"] and v["onConnect"] and v["beside_client"]]
+    failed = sorted({v["path"] for v in verdicts if v not in good})
+    if a.scenario == "idle-unload" and failed:
+        failed = ["idle"]
     return summary(verdicts and len(good) == len(verdicts), verdicts=len(verdicts), reported_beside_client=len(good),
-                   fresh_worker_processes=sum(v["fresh_worker_processes"] for v in verdicts))
+                   fresh_worker_processes=sum(v["fresh_worker_processes"] for v in verdicts), failed_paths=failed)
 
 
 def main():
@@ -359,7 +472,9 @@ def main():
     p.add_argument("--world-script", default=str(Path(__file__).resolve().parent / "world.sh"))
     p.add_argument("--one", action="store_true", help="replaced-worker in this world only, not one world per repeat")
     p.add_argument("--baseline", action="store_true", help="replaced-worker: the popup's restarts instead of Pane's own recovery")
-    p.add_argument("--hold", action="store_true", help="replaced-worker: keep an extension page open so the replacement outlives the wait for it to leave")
+    p.add_argument("--hold", choices=["close", "navigate", "sleep", "two", "frame"],
+                   help="replaced-worker: keep the replacement up with the extension's pages in tabs, then end the hold this way")
+    p.add_argument("--after-hold", type=float, default=60, help="seconds the worker has to report once the hold has ended")
     p.add_argument("--report-within", type=float, default=120, help="seconds the fixed worker has to report after the kill")
     p.add_argument("--id")
     p.add_argument("--scenario", choices=["rounds", "early-close", "failing-wakes", "idle-unload", "replaced-worker", "foreign-end"], default="rounds")
@@ -376,6 +491,9 @@ def main():
     p.add_argument("--repeat", type=int, default=1, help="reruns of early-close or idle-unload, each from a fresh worker start")
     p.add_argument("--stall", type=float, default=12)
     a = p.parse_args()
+    global APP
+    if a.app:
+        APP = Path(a.app)
     if a.scenario == "replaced-worker" and not a.one and a.repeat > 0:
         if not a.app:
             sys.exit("--app is needed to start one world per repeat")

@@ -61,8 +61,8 @@ enum ExtensionWorkerHealth {
         case notInCensus([Int32])
         /// Every recorded process left is another extension's.
         case claimedElsewhere([Int32])
-        /// Every recorded process left is a replacement that runs a worker, which is not this extension's.
-        case runsAWorker([Int32])
+        /// Every recorded process left is a replacement WebKit started, which Pane never ends.
+        case replacement([Int32])
 
         /// The kind alone, for rate limiting.
         var key: String {
@@ -74,7 +74,7 @@ enum ExtensionWorkerHealth {
             case .allHavePages: "has-pages"
             case .notInCensus: "not-in-census"
             case .claimedElsewhere: "claimed-elsewhere"
-            case .runsAWorker: "runs-a-worker"
+            case .replacement: "replacement"
             }
         }
 
@@ -87,7 +87,7 @@ enum ExtensionWorkerHealth {
             case .allHavePages: "every recorded process still has a page"
             case .notInCensus: "no recorded process is in the process list"
             case .claimedElsewhere: "every recorded process is another extension's"
-            case .runsAWorker: "a replacement process runs a worker, so it is not this extension's"
+            case .replacement: "a process WebKit started as a replacement is never ended"
             }
         }
     }
@@ -105,16 +105,8 @@ enum ExtensionWorkerHealth {
         return pids
     }
 
-    /// The `replacements` among `hosts` that run a service worker in either census, or may (nil: WebKit
-    /// does not say). Unloaded, this extension's worker is not among them, so it is someone else's.
-    static func foreignWorkers(_ censuses: [[ContentProcess]], hosts: Set<Int32>, replacements: Set<Int32>) -> Set<Int32> {
-        hosts.intersection(replacements).filter { pid in
-            censuses.contains { census in census.first { $0.pid == pid }.map { $0.workers != false } ?? false }
-        }
-    }
-
     /// What to end, or the one reason for ending nothing. A process of unknown page count is never ended,
-    /// nor one of `others` (another extension's), nor a `replacements` host that runs a worker.
+    /// nor one of `others` (another extension's), nor a `replacements` host, whatever it runs.
     static func staleDecision(_ censuses: [[ContentProcess]], hosts: Set<Int32>, spare: Set<Int32>,
                               others: Set<Int32> = [], replacements: Set<Int32> = []) -> Decision {
         let known = hosts.filter { $0 > 0 }
@@ -122,10 +114,10 @@ enum ExtensionWorkerHealth {
         guard !censuses.isEmpty else { return .skip(.noCensus) }
         let unspared = known.subtracting(spare)
         guard !unspared.isEmpty else { return .skip(.onlySpare) }
-        let foreign = foreignWorkers(censuses, hosts: unspared, replacements: replacements).subtracting(others)
-        let candidates = unspared.subtracting(others).subtracting(foreign)
+        let kept = unspared.intersection(replacements).subtracting(others)
+        let candidates = unspared.subtracting(others).subtracting(replacements)
         guard !candidates.isEmpty else {
-            return .skip(foreign.isEmpty ? .claimedElsewhere(unspared.sorted()) : .runsAWorker(foreign.sorted()))
+            return .skip(kept.isEmpty ? .claimedElsewhere(unspared.sorted()) : .replacement(kept.sorted()))
         }
         func pages(_ pid: Int32, in census: [ContentProcess]) -> Int? { census.first { $0.pid == pid }?.pages }
         let stale = candidates.filter { pid in censuses.allSatisfy { pages(pid, in: $0) == 0 } }
@@ -326,41 +318,45 @@ enum ExtensionWorkerHealth {
         case died
     }
 
-    /// A replacement that stayed after Pane ended it: its pid and start time.
-    struct Blocker: Equatable {
-        let pid: Int32
-        let started: UInt64
-    }
-
     enum Gate: Equatable {
         case go
-        case deferred
+        case hold
     }
 
-    /// A restart that cannot work while a replacement stays is not made, and does not draw from the budget.
-    static func reviveGate(path: RevivePath, blocker: Blocker?, startTime: (Int32) -> UInt64?) -> Gate {
-        guard let blocker, startTime(blocker.pid) == blocker.started else { return .go }
-        switch path {
-        case .check, .wake, .ping, .errors: return .deferred
-        case .bench, .died: return .go
-        }
+    /// A restart cannot work while a replacement stays up for a tab's sake, so none is made and none is
+    /// drawn from the budget. The bench's restart is the tester's own.
+    static func reviveGate(path: RevivePath, replacementUp: Bool, holders: Int) -> Gate {
+        guard path != .bench, replacementUp, holders > 0 else { return .go }
+        return .hold
     }
 
-    enum Dropped: String, Equatable {
-        case runsAWorker = "runs a worker"
-        case notInPool = "not in the extension pool"
-        case left = "gone"
+    /// What a tab shows, for `holderTabs`.
+    struct TabFacts: Equatable {
+        let id: UUID
+        let scheme: String?
+        let host: String?
+        let asleep: Bool
     }
 
-    enum AfterEnd: Equatable {
-        case blocker
-        case drop(Dropped)
+    /// The tabs showing one of the extension's own pages, awake: each is a client of its worker, so the
+    /// replacement stays up for it. An asleep tab has no page.
+    static func holderTabs(_ tabs: [TabFacts], scheme: String?, host: String?) -> [UUID] {
+        guard let scheme, let host else { return [] }
+        return tabs.filter { !$0.asleep && $0.scheme == scheme && $0.host == host }.map(\.id)
     }
 
-    /// What becomes of a replacement once Pane has dealt with it: a blocker only when Pane ended it and it stayed.
-    static func afterEnd(skippedForWorker: Bool, ended: Bool, stillUp: Bool) -> AfterEnd {
-        if skippedForWorker { return .drop(.runsAWorker) }
-        if !ended { return .drop(.notInPool) }
-        return stillUp ? .blocker : .drop(.left)
+    enum AtBound: Equatable {
+        /// Its replacement is gone: load.
+        case proceed
+        /// Up with a tab holding it: load, and restart once the tabs close.
+        case loadAndHold
+        /// Up with no tab Pane can see holding it: stay unloaded until it leaves.
+        case waitUnloaded
+    }
+
+    /// What to do when the wait for the replacement to leave ends.
+    static func atBound(replacementUp: Bool, holders: Int) -> AtBound {
+        guard replacementUp else { return .proceed }
+        return holders > 0 ? .loadAndHold : .waitUnloaded
     }
 }
