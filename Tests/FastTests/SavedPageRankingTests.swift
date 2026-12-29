@@ -107,4 +107,44 @@ struct SavedPageRankingTests {
             }
         }
     }
+
+    /// The rows are read from the tree once a change, so every kind of
+    /// change must reach them on the next key.
+    @Test func savedRowsFollowTheBookmarks() {
+        _ = NSApplication.shared
+        let browser = Browser(windowID: UUID())
+        let bookmarks = browser.bookmarks
+        let before = bookmarks.roots
+        defer {
+            bookmarks.replaceAll(with: before)
+            browser.dismiss(); browser.letGo()
+            browser.dozing?.invalidate(); browser.stuck.timer?.invalidate(); browser.pressure?.cancel()
+            if let id = browser.windowID {
+                try? FileManager.default.removeItem(at: Store.file("session-window-\(id.uuidString).json"))
+            }
+        }
+        func titles(_ text: String) -> [String] { browser.savedPageRows(matching: text).map(\.title) }
+        let page = Bookmark(title: "Quokka Notes", url: "https://one.example/a")
+        bookmarks.replaceAll(with: [
+            Bookmark.folder("Quokka Folder", [page, Bookmark(title: "Plain", url: "https://quokka.example/")]),
+            Bookmark(title: "First Name", url: "https://two.example/same"),
+            Bookmark(title: "Quokka Second Name", url: "https://two.example/same"),
+            Bookmark(title: "Quokka Third Name", url: "https://two.example/same"),
+            Bookmark(title: "Quokka Script", url: "javascript:void(0)"),
+        ])
+        // The tree's order; one row an address, the first the words find.
+        #expect(titles("quo") == ["Quokka Notes", "Plain", "Quokka Second Name"])
+        #expect(titles("QUOKKA not") == ["Quokka Notes"])
+        #expect(titles("uokka").isEmpty)
+        #expect(titles(" - ").isEmpty)
+        bookmarks.update(page.id, title: "Wombat Notes", url: nil)
+        #expect(titles("quo") == ["Plain", "Quokka Second Name"])
+        #expect(titles("wombat") == ["Wombat Notes"])
+        bookmarks.update(page.id, title: nil, url: "https://moved.example/")
+        #expect(browser.savedPageRows(matching: "wombat").map(\.key) == ["moved.example"])
+        bookmarks.remove(page.id)
+        #expect(titles("wombat").isEmpty)
+        bookmarks.insert(Bookmark(title: "Wombat Again", url: "https://three.example/"), into: nil)
+        #expect(titles("wombat") == ["Wombat Again"])
+    }
 }
