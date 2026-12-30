@@ -571,6 +571,22 @@ struct McpToolsTests {
         }
     }
 
+    /// Yab's own task waits for a yes as long as the iPhone can give it;
+    /// an outside agent gets its turn back soon, to tell its user.
+    @Test @MainActor func aTaskWaitsForItsYesAsLongAsTheQuestionStands() throws {
+        let mock = try MockBrowser()
+        defer { mock.stop() }
+        withCleanMcp(mock.path) {
+            Mcp.inner = true
+            #expect(Mcp.yesWait == AssistantApprovals.taskLifetime)
+            #expect(Double(Mcp.callLimit) > Mcp.yesWait)
+            #expect(Mcp.personWait == 300)
+            Mcp.inner = false
+            #expect(Mcp.yesWait == Mcp.personWait)
+            #expect(Mcp.yesWait == 15)
+        }
+    }
+
     @Test func doesNotReattachOnExpiredOrClearedSession() throws {
         let mock = try MockBrowser()
         defer { mock.stop() }

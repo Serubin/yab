@@ -71,7 +71,7 @@ enum SettingsMenu {
         guard let view, view.window != nil else { return }
         let menu = make(entries)
         // Return from AXPress before AppKit starts tracking the menu.
-        DispatchQueue.main.async { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: view) }
+        MenuTurn.next { menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: view) }
     }
 }
 

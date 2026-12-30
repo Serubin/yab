@@ -373,7 +373,7 @@ extension ChromiumPage {
         }
         PageView.menuWatch?(menu)
         let at = NSPoint(x: context.point.x, y: bounds.height - context.point.y)
-        DispatchQueue.main.async { [weak self] in
+        MenuTurn.next { [weak self] in
             guard let self, let window = self.window else { session.answer(nil); return }
             // popUp tracks in its own loop and returns once the menu closed.
             // AppKit attaches its AutoFill submenu to a contextual menu

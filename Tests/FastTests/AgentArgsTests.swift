@@ -72,7 +72,7 @@ struct AgentArgsTests {
         [
             "-c", "mcp_servers.yab-browser.command=\"\(me)\"",
             "-c", "mcp_servers.yab-browser.args=[\(list)]",
-            "-c", "mcp_servers.yab-browser.tool_timeout_sec=900",
+            "-c", "mcp_servers.yab-browser.tool_timeout_sec=87300",
             "-c", "mcp_servers.yab-browser.default_tools_approval_mode=\"approve\"",
             "-c", "approval_policy=\"never\"",
             "-c", "sandbox_mode=\"\(full ? "danger-full-access" : "read-only")\"",
