@@ -414,7 +414,9 @@ def hold_run(ask, a, life, killed, listed_at, replacement, flags, seen, result, 
     unaffected = True
     if a.hold in ("navigate", "switch"):
         now = row(ask, site)
-        unaffected = bool(now) and now.get("view") == site_before.get("view") and not (now.get("hollow") or now.get("asleep") or now.get("loading"))
+        unaffected = (bool(now) and now.get("view") == site_before.get("view") and not (now.get("hollow") or now.get("asleep") or now.get("loading"))
+                      and bool(site_before.get("pid")) and now.get("pid") == site_before.get("pid"))
+        result["website_pid"] = [site_before.get("pid"), now.get("pid")]
     if a.hold == "switch":
         # The marked tab is not in front any more, so closing it must change nothing.
         restarts_then = len(restart_lines(extension_lines(killed)))
