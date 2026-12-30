@@ -67,11 +67,20 @@ final class Bookmarks: ObservableObject {
     static let shared = Bookmarks()
     private static let writes = DispatchQueue(label: "yab.bookmarks", qos: .utility)
     @Published private(set) var roots: [Bookmark] = [] {
-        didSet { revision &+= 1 }
+        didSet { revision &+= 1; savedPages = nil }
     }
     /// Bumped with every change, for a list made from the tree to know
     /// it is stale without comparing the tree.
     private(set) var revision = 0
+    private var savedPages: [SavedPageMatch.Saved]?
+    /// The pages the field looks through by name (Browser.savedPageRows),
+    /// read from the tree once a change, not once a key.
+    var saved: [SavedPageMatch.Saved] {
+        if let savedPages { return savedPages }
+        let made = SavedPageMatch.saved(roots)
+        savedPages = made
+        return made
+    }
     private var spotlightRevision: UInt64 = 0
 
     init() {
