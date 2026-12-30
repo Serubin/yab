@@ -2160,6 +2160,8 @@ final class Extensions: NSObject, ObservableObject {
             case .refused: return
             }
         }
+        // A restart that got past the gate has nothing held up, and a stale hold would keep it from waiting for the replacement.
+        dropHold(id)
         revived[id] = Date()
         say("\(id) restart (\(path.rawValue)): \(reason)")
         noteError("had to restart: \(reason)", for: id)

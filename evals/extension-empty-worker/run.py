@@ -81,22 +81,27 @@ LINES_READ = 0
 
 
 def pane_log(since):
-    """The app under test's and WebKit's lines about its worker, from the wall-clock time `since` on."""
+    """The app under test's and WebKit's lines about its worker, from the wall-clock time `since` on, each led by its full timestamp.
+
+    With T409_APP_PID set (world.sh does) only that process's lines, so a run never reads the one before it.
+    """
     global LINES_READ
     app = APP
+    pid = os.environ.get("T409_APP_PID", "")
+    only = f" AND processID == {int(pid)}" if pid.isdigit() else ""
     said = " OR ".join(f'eventMessage CONTAINS "{m}"' for m in SAID)
     out = subprocess.run(
         ["/usr/bin/log", "show", "--start", stamp(since)[:19], "--predicate",
-         f'process == "pane" AND processImagePath CONTAINS "{app}" AND ({said})',
+         f'process == "pane" AND processImagePath CONTAINS "{app}"{only} AND ({said})',
          "--style", "compact"], capture_output=True, text=True, check=False).stdout
-    lines = [line[11:] for line in out.splitlines()[1:] if line[:23] >= stamp(since)]
+    lines = [line for line in out.splitlines()[1:] if line[:23] >= stamp(since)]
     LINES_READ += len(lines)
     return lines
 
 
 def placed(lines, since):
     """The last worker WebKit created from `since` on, and the client that registered for one."""
-    after = [line for line in lines if line[:12] >= stamp(since)[11:]]
+    after = [line for line in lines if line[:23] >= stamp(since)]
     last = lambda pattern: next((int(m.group(1)) for m in (re.search(pattern, l) for l in reversed(after)) if m), None)
     return last(r"Created service worker \d+ in process PID (\d+)"), last(r"registerWorkerClientProcess.*clientPID=(\d+)")
 
@@ -115,7 +120,7 @@ def failing_wakes(life, a):
     for n in range(5):
         print(json.dumps({"event": "force-wake", "n": n + 1, **life("force-wake")}), flush=True)
         time.sleep(a.settle)
-    lines = [l for l in pane_log(t - 30) if "Extensions:" in l and "restart (" in l]
+    lines = [l for l in pane_log(t) if "Extensions:" in l and "restart (" in l]
     restarts = len([l for l in lines if "refused" not in l])
     return summary(restarts <= 3, scenario="failing-wakes", restart_lines=restarts, failed_paths=[] if restarts <= 3 else ["budget"],
                    stopped_lines=len([l for l in lines if "stopped restarting" in l]), lines=lines)
@@ -213,7 +218,7 @@ def restart_lines(lines):
 
 
 def after(lines, at):
-    return [l for l in lines if l[:12] >= stamp(at)[11:]]
+    return [l for l in lines if l[:23] >= stamp(at)]
 
 
 def replaced_worker(ask, a):
@@ -294,7 +299,7 @@ def replaced_worker_in(ask, a, eid, life, split, server):
     lines = [l for l in everything if "Extensions:" in l]
     restarts = restart_lines(lines)
     early = [l for l in restarts if re.search(r"restart \((ping|check|wake|errors)\)", l)
-             and (reported_at is None or l[:12] <= stamp(reported_at)[11:])]
+             and (reported_at is None or l[:23] <= stamp(reported_at))]
     named = [l for l in lines if replacement and f"WebKit started {replacement}" in l]
     died = any("restart (died)" in l for l in restarts)
     print(json.dumps({"event": "log", "lines": lines + [l for l in everything if FRESH in l]}), flush=True)
@@ -426,9 +431,9 @@ def hold_run(ask, a, life, killed, listed_at, replacement, flags, seen, result, 
     everything = pane_log(killed - 1)
     lines = [l for l in everything if "Extensions:" in l]
     restarts = restart_lines(lines)
-    relaunches = [l for l in everything if FRESH in l and l[:12] > stamp(listed_at)[11:]]
+    relaunches = [l for l in everything if FRESH in l and l[:23] > stamp(listed_at)]
     sorted_flags = sorted({str(f) for f in flags})
-    until_end = [l for l in lines if l[:12] < stamp(ended)[11:]]
+    until_end = [l for l in lines if l[:23] < stamp(ended)]
     fields = dict(result, held=a.hold, reported=reported, after_end_s=after_end, held_lines=len(held), restart_lines=len(restarts),
                   restarts_before_end=len(restart_lines(until_end)),
                   restarts_after_end=len(restart_lines(after(lines, ended))), webkit_relaunches=len(relaunches),

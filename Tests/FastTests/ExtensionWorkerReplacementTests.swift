@@ -223,19 +223,32 @@ extension ExtensionWorkerHealthTests {
     }
 
     @Test func aMarkIsDroppedOnceTheTabLeavesTheFront() {
+        let front = tab("https", "example.com", marked: true, inFront: true)
         let behind = tab("https", "example.com", marked: true, inFront: false)
         let asleep = tab("https", "example.com", asleep: true, marked: true, inFront: true)
-        #expect(Health.stillMarked([behind.id, asleep.id], facts: [behind, asleep]).isEmpty)
-        // Back in front, the tab is no longer marked, so it holds nothing.
-        let again = tab("https", "example.com", marked: false, inFront: true)
-        #expect(holders([again]).isEmpty)
+        let closed = UUID()
+        let marked: Set<UUID> = [front.id, behind.id, asleep.id, closed]
+        // The tab in front keeps its mark; one behind, one asleep and one that closed lose theirs.
+        let kept = Health.stillMarked(marked, facts: [front, behind, asleep])
+        #expect(kept == [front.id])
+        // Selected again later, a tab that lost its mark holds nothing: the next facts read the kept set.
+        func facts(_ marks: Set<UUID>) -> [Health.TabFacts] {
+            [front, behind, asleep].map { .init(id: $0.id, scheme: $0.scheme, host: $0.host, asleep: $0.asleep, marked: marks.contains($0.id), inFront: true) }
+        }
+        #expect(Health.stillMarked(kept, facts: facts(kept)) == [front.id])
+        #expect(holders(facts(kept)) == [front.id])
     }
 
     @Test func aMarkedTabDoesNotHoldOnceTheReplacementLeft() {
         let swapped = tab("https", "example.com", marked: true, inFront: true)
-        let count = holders([swapped]).count
-        #expect(Health.reviveGate(path: .ping, replacementUp: false, holders: count) == .go)
-        #expect(Health.atBound(replacementUp: false, holders: count) == .proceed)
+        #expect(holders([swapped]) == [swapped.id])
+        for path in [Health.RevivePath.check, .wake, .ping, .errors, .died] {
+            // While the replacement is up the marked tab holds; once it left, nothing does.
+            #expect(Health.reviveGate(path: path, replacementUp: true, holders: 1) == .hold)
+            #expect(Health.reviveGate(path: path, replacementUp: false, holders: 1) == .go)
+        }
+        #expect(Health.atBound(replacementUp: false, holders: 1) == .proceed)
+        #expect(Health.atBound(replacementUp: true, holders: 1) == .loadAndHold)
     }
 
     @Test func anotherExtensionsOrAWebsitesTabDoesNotHold() {
