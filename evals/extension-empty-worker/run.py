@@ -23,8 +23,9 @@ never showed a page. Run it through world.sh, which gives each repeat a world of
 (the restart budget is per world). `--baseline` takes the toolbar popup's restarts instead of waiting for Pane's
 own recovery, and counts a repeat when the failure reproduces; run with `YAB_TEST_NO_REPLACED_WORKER=1`
 for the base's behavior in this build. `--hold MODE` keeps the replacement up with pages of the extension in tabs
-(`close`, `navigate`, `sleep`, `two` ends the hold by closing, navigating away from, or sleeping the tab, or by closing
-two in turn; `frame` embeds the page in a website's tab instead) and checks that Pane spends no restart until the
+(`close`, `navigate`, `switch`, `sleep`, `two` ends the hold by closing the tab, navigating it to a website and closing it,
+navigating it and selecting another tab, sleeping it, or closing two in turn; `frame` embeds the page in a website's tab
+instead) and checks that Pane spends no restart until the
 hold ends, then recovers by itself:
 
     evals/extension-empty-worker/world.sh "build/Pane Dev.app" -- --scenario replaced-worker --repeat 3
@@ -250,6 +251,9 @@ def replaced_worker_in(ask, a, eid, life, split, server):
         holders = [ask({"do": "ext-page", "id": eid, "path": "page.html"}) for _ in range(2 if a.hold == "two" else 1)]
         # In front, so a holder tab can be put to sleep.
         site = ask({"do": "open", "url": yab_socket.url(server, "/index.html")})
+        if a.hold in ("navigate", "switch"):
+            # In a real window's stage, as a person's tab is: a tab the bench never selected is kept by its offscreen room.
+            ask({"do": "select", "id": holders[0].get("id")})
     time.sleep(1)
     census = life("hosts")["census"]
     olds = [pid for pid in split.get("old", []) if any(r["pid"] == pid and r["pages"] == 0 for r in census)]
@@ -321,6 +325,26 @@ def baseline_run(ask, a, eid, life, killed, replacement, flags, seen, result):
     return summary(seen and not heard, **result)
 
 
+def row(ask, tab):
+    """The bench's row of a tab, empty once it is gone."""
+    return next((t for t in ask({"do": "tabs"}).get("tabs", []) if t.get("id") == tab.get("id")), {})
+
+
+def extension_lines(since):
+    return after([l for l in pane_log(since - 1) if "Extensions:" in l], since)
+
+
+def trouble(lines):
+    """What Pane must not do while a tab holds the replacement: restart, restart for want of a tab, or wait unloaded."""
+    return restart_lines(lines) + [l for l in lines if "no tab keeps" in l or "loads the extension once it leaves" in l]
+
+
+def quiet_for(seconds):
+    since = time.time()
+    time.sleep(seconds)
+    return not trouble(extension_lines(since))
+
+
 def hold_run(ask, a, life, killed, listed_at, replacement, flags, seen, result, holders, site, server):
     """Pages of the extension in tabs keep the replacement up: Pane spends no restart until the hold ends."""
     if not seen:
@@ -337,21 +361,44 @@ def hold_run(ask, a, life, killed, listed_at, replacement, flags, seen, result, 
     held = [l for l in extension if f"keep {replacement} up" in l]
     wake_held = [l for l in extension if "restart (wake) held" in l]
     index = yab_socket.url(server, "/index.html")
+    site_before = row(ask, site) if site else {}
+    steady, still_held, quiet = True, True, True
     ended = time.time()
-    quiet = True
     if a.hold == "close":
+        # A tab event while the extension is unloaded: the hold must still count its tab.
+        life("unload")
+        ask({"do": "select", "id": site.get("id")})
+        steady = quiet_for(5)
+        life("load")
+        ended = time.time()
         for tab in holders:
             ask({"do": "close", "id": tab.get("id")})
-    elif a.hold == "navigate":
+    elif a.hold in ("navigate", "switch"):
         ask({"do": "go", "id": holders[0].get("id"), "url": index})
+        steady = quiet_for(20)
+        # The tab still holds when WebKit starts a second replacement, which Pane must find.
+        again = time.time()
+        os.kill(replacement, signal.SIGKILL)
+        still_held = False
+        for _ in range(30):
+            if any("still held" in l for l in extension_lines(again)):
+                still_held = True
+                break
+            time.sleep(0.5)
+        quiet = not restart_lines(extension_lines(again))
+        ended = time.time()
+        if a.hold == "navigate":
+            ask({"do": "close", "id": holders[0].get("id")})
+        else:
+            ask({"do": "select", "id": site.get("id")})
     elif a.hold == "sleep":
-        slept = ask({"do": "sleep", "id": holders[0].get("id")})
+        slept = ask({"do": "sleep", "id": holders[0].get("id"), "waive": "a bench tab"})
         if not slept.get("asleep"):
             return summary(False, **result, error="the tab did not sleep", said=slept.get("said"))
     elif a.hold == "two":
         ask({"do": "close", "id": holders[0].get("id")})
         time.sleep(15)
-        quiet = not restart_lines(after(pane_log(ended - 1), ended))
+        quiet = not restart_lines(extension_lines(ended))
         ask({"do": "close", "id": holders[1].get("id")})
     elif a.hold == "frame":
         ask({"do": "go", "id": site.get("id"), "url": index})
@@ -364,13 +411,24 @@ def hold_run(ask, a, life, killed, listed_at, replacement, flags, seen, result, 
         flags.append(next((r.get("workers") for r in life("hosts")["census"] if r["pid"] == replacement), "gone"))
         time.sleep(1)
     after_end = round(time.monotonic() - waited, 1)
+    unaffected = True
+    if a.hold in ("navigate", "switch"):
+        now = row(ask, site)
+        unaffected = bool(now) and now.get("view") == site_before.get("view") and not (now.get("hollow") or now.get("asleep") or now.get("loading"))
+    if a.hold == "switch":
+        # The marked tab is not in front any more, so closing it must change nothing.
+        restarts_then = len(restart_lines(extension_lines(killed)))
+        ask({"do": "close", "id": holders[0].get("id")})
+        time.sleep(15)
+        quiet = quiet and len(restart_lines(extension_lines(killed))) == restarts_then
     everything = pane_log(killed - 1)
     lines = [l for l in everything if "Extensions:" in l]
     restarts = restart_lines(lines)
     relaunches = [l for l in everything if FRESH in l and l[:12] > stamp(listed_at)[11:]]
     sorted_flags = sorted({str(f) for f in flags})
+    until_end = [l for l in lines if l[:12] < stamp(ended)[11:]]
     fields = dict(result, held=a.hold, reported=reported, after_end_s=after_end, held_lines=len(held), restart_lines=len(restarts),
-                  restarts_before_end=len(restart_lines(extension)),
+                  restarts_before_end=len(restart_lines(until_end)),
                   restarts_after_end=len(restart_lines(after(lines, ended))), webkit_relaunches=len(relaunches),
                   replacement_runs_workers=sorted_flags)
     print(json.dumps({"event": "log", "lines": lines + relaunches}), flush=True)
@@ -380,10 +438,11 @@ def hold_run(ask, a, life, killed, listed_at, replacement, flags, seen, result, 
         others = [l for l in restarts if "restart (died)" not in l]
         return summary(reported and len(restarts) <= 1 and not others, **fields, frame_held=frame_held)
     died_after = [l for l in after(lines, ended) if "restart (died)" in l]
-    closed = any("the last tab showing its pages closed" in l for l in lines)
-    ok = (reported and held and wake_held and not restart_lines(extension) and len(died_after) == 1 and closed and quiet
-          and len(restarts) <= 3 and not wrong)
-    return summary(ok, **fields, closed_line=closed, wake_held=len(wake_held), quiet_after_first=quiet)
+    closed = any("no tab keeps its replacement up any more" in l for l in lines)
+    ok = (reported and held and wake_held and not restart_lines(until_end) and len(died_after) == 1 and closed and quiet
+          and steady and still_held and unaffected and len(restarts) <= 3 and not wrong)
+    return summary(ok, **fields, closed_line=closed, wake_held=len(wake_held), quiet_after_first=quiet, steady_while_held=steady,
+                   still_held_line=still_held, website_unaffected=unaffected)
 
 
 def foreign_end(ask, a):
@@ -472,7 +531,7 @@ def main():
     p.add_argument("--world-script", default=str(Path(__file__).resolve().parent / "world.sh"))
     p.add_argument("--one", action="store_true", help="replaced-worker in this world only, not one world per repeat")
     p.add_argument("--baseline", action="store_true", help="replaced-worker: the popup's restarts instead of Pane's own recovery")
-    p.add_argument("--hold", choices=["close", "navigate", "sleep", "two", "frame"],
+    p.add_argument("--hold", choices=["close", "navigate", "switch", "sleep", "two", "frame"],
                    help="replaced-worker: keep the replacement up with the extension's pages in tabs, then end the hold this way")
     p.add_argument("--after-hold", type=float, default=60, help="seconds the worker has to report once the hold has ended")
     p.add_argument("--report-within", type=float, default=120, help="seconds the fixed worker has to report after the kill")

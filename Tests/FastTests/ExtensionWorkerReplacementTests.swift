@@ -159,8 +159,9 @@ extension ExtensionWorkerHealthTests {
         #expect(Health.staleDecision([census, census], hosts: [40, 50], spare: [], others: [40, 50]) == .skip(.claimedElsewhere([40, 50])))
     }
 
-    private func tab(_ scheme: String? = "ext", _ host: String? = "abc", asleep: Bool = false) -> Health.TabFacts {
-        .init(id: UUID(), scheme: scheme, host: host, asleep: asleep)
+    private func tab(_ scheme: String? = "ext", _ host: String? = "abc", asleep: Bool = false,
+                     marked: Bool = false, inFront: Bool = false) -> Health.TabFacts {
+        .init(id: UUID(), scheme: scheme, host: host, asleep: asleep, marked: marked, inFront: inFront)
     }
 
     private func holders(_ tabs: [Health.TabFacts]) -> [UUID] {
@@ -177,10 +178,64 @@ extension ExtensionWorkerHealthTests {
         #expect(holders([tab(asleep: true)]).isEmpty)
     }
 
-    @Test func aTabNavigatedAwayDoesNotHold() {
-        #expect(holders([tab("https", "example.com")]).isEmpty)
-        #expect(holders([tab(nil, nil)]).isEmpty)
+    @Test func anUnmarkedTabOnAWebsiteDoesNotHold() {
+        for front in [true, false] {
+            #expect(holders([tab("https", "example.com", inFront: front)]).isEmpty)
+            #expect(holders([tab(nil, nil, inFront: front)]).isEmpty)
+        }
         #expect(Health.holderTabs([tab()], scheme: nil, host: nil).isEmpty)
+    }
+
+    @Test func aMarkedTabInFrontHolds() {
+        let swapped = tab("https", "example.com", marked: true, inFront: true)
+        #expect(holders([swapped]) == [swapped.id])
+    }
+
+    @Test func aMarkedTabNotInFrontDoesNotHold() {
+        #expect(holders([tab("https", "example.com", marked: true, inFront: false)]).isEmpty)
+    }
+
+    @Test func aMarkedAsleepTabDoesNotHold() {
+        #expect(holders([tab("https", "example.com", asleep: true, marked: true, inFront: true)]).isEmpty)
+    }
+
+    @Test func aSwapFromTheExtensionsOwnPageMarksTheTab() {
+        let id = UUID()
+        #expect(Health.markedAfterSwap([], tab: id, outgoingWasOwnPage: true) == [id])
+    }
+
+    @Test func aSwapFromAnotherExtensionsPageOrAWebsiteMarksNothing() {
+        let other = UUID()
+        #expect(Health.markedAfterSwap([], tab: UUID(), outgoingWasOwnPage: false).isEmpty)
+        #expect(Health.markedAfterSwap([other], tab: UUID(), outgoingWasOwnPage: false) == [other])
+    }
+
+    @Test func aMarkSurvivesAnotherSwapOfTheSameTab() {
+        let id = UUID()
+        let once = Health.markedAfterSwap([], tab: id, outgoingWasOwnPage: true)
+        #expect(Health.markedAfterSwap(once, tab: id, outgoingWasOwnPage: false) == [id])
+    }
+
+    @Test func aClosedTabsMarkIsDropped() {
+        let open = tab("https", "example.com", marked: true, inFront: true)
+        #expect(Health.stillMarked([open.id, UUID()], facts: [open]) == [open.id])
+        #expect(Health.stillMarked([UUID()], facts: []).isEmpty)
+    }
+
+    @Test func aMarkIsDroppedOnceTheTabLeavesTheFront() {
+        let behind = tab("https", "example.com", marked: true, inFront: false)
+        let asleep = tab("https", "example.com", asleep: true, marked: true, inFront: true)
+        #expect(Health.stillMarked([behind.id, asleep.id], facts: [behind, asleep]).isEmpty)
+        // Back in front, the tab is no longer marked, so it holds nothing.
+        let again = tab("https", "example.com", marked: false, inFront: true)
+        #expect(holders([again]).isEmpty)
+    }
+
+    @Test func aMarkedTabDoesNotHoldOnceTheReplacementLeft() {
+        let swapped = tab("https", "example.com", marked: true, inFront: true)
+        let count = holders([swapped]).count
+        #expect(Health.reviveGate(path: .ping, replacementUp: false, holders: count) == .go)
+        #expect(Health.atBound(replacementUp: false, holders: count) == .proceed)
     }
 
     @Test func anotherExtensionsOrAWebsitesTabDoesNotHold() {

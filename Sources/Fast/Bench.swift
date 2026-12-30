@@ -3217,7 +3217,9 @@ final class Bench {
             // Now rather than after four hours, but past every other check
             // a tab has to clear, the answer says which one kept it awake.
             guard let tab = find(request, in: browser) else { answer(missing(request)); return }
-            browser.sleep(tab) { said in answer(["said": said, "asleep": tab.asleep]) }
+            // A test run may waive the refusal of a bench tab, to sleep the one an eval holds.
+            let waived = Store.testing && request["waive"] as? String == "a bench tab"
+            browser.sleep(tab, waiving: waived ? ["a bench tab"] : []) { said in answer(["said": said, "asleep": tab.asleep]) }
 
         case "select":
             // Picking a tab takes the window over, which the bench never does

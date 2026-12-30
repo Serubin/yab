@@ -336,13 +336,30 @@ enum ExtensionWorkerHealth {
         let scheme: String?
         let host: String?
         let asleep: Bool
+        /// It went from this extension's own page to somewhere else, and its old page may still be alive.
+        var marked = false
+        /// It is the tab in front of its window.
+        var inFront = false
     }
 
-    /// The tabs showing one of the extension's own pages, awake: each is a client of its worker, so the
-    /// replacement stays up for it. An asleep tab has no page.
+    /// The tabs keeping a page of the extension alive in its worker's process, awake: one showing the
+    /// extension's own page, or a marked one still in front (WebKit frees its old page once it is not).
     static func holderTabs(_ tabs: [TabFacts], scheme: String?, host: String?) -> [UUID] {
         guard let scheme, let host else { return [] }
-        return tabs.filter { !$0.asleep && $0.scheme == scheme && $0.host == host }.map(\.id)
+        return tabs.filter { tab in
+            guard !tab.asleep else { return false }
+            return (tab.scheme == scheme && tab.host == host) || (tab.marked && tab.inFront)
+        }.map(\.id)
+    }
+
+    /// The marks after a tab was swapped for a new one: added only when the outgoing page was this extension's own.
+    static func markedAfterSwap(_ marked: Set<UUID>, tab: UUID, outgoingWasOwnPage: Bool) -> Set<UUID> {
+        outgoingWasOwnPage ? marked.union([tab]) : marked
+    }
+
+    /// The marks that stay: a marked tab that closed, fell asleep or is not in front has lost its old page for good.
+    static func stillMarked(_ marked: Set<UUID>, facts: [TabFacts]) -> Set<UUID> {
+        Set(facts.filter { marked.contains($0.id) && !$0.asleep && $0.inFront }.map(\.id))
     }
 
     enum AtBound: Equatable {

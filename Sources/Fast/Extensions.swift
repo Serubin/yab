@@ -698,6 +698,14 @@ final class Extensions: NSObject, ObservableObject {
     /// The tab that took another's place under the same id (see
     /// Browser.replaceBlank): WebKit keeps knowing it as the tab it was.
     func rehome(_ tab: Tab) {
+        if let outgoing = adapters[tab.id]?.tab {
+            let page = outgoing.builtPage?.url ?? outgoing.address
+            for item in installed {
+                let own = page?.scheme == Self.scheme && page?.host == item.id
+                let marked = ExtensionWorkerHealth.markedAfterSwap(swappedFrom[item.id] ?? [], tab: tab.id, outgoingWasOwnPage: own)
+                if !marked.isEmpty { swappedFrom[item.id] = marked }
+            }
+        }
         adapters[tab.id]?.tab = tab
     }
 
@@ -881,6 +889,7 @@ final class Extensions: NSObject, ObservableObject {
         for id in Array(contexts.keys) { unload(id) }
         for id in Array(watches.keys) { stopWatching(worker: id) }
         for id in Array(holds.keys) { dropHold(id) }
+        swappedFrom = [:]
         for id in Array(unloadedWaits.keys) { cancelUnloadedWait(id) }
         for key in windowOrder { unfollow(key) }
         bag.removeAll()
@@ -2310,6 +2319,8 @@ final class Extensions: NSObject, ObservableObject {
         let listed: Set<Int32>
     }
     private var holds: [String: Hold] = [:]
+    /// Tabs that went from the extension's own page to somewhere else, whose old page may still be alive.
+    private var swappedFrom: [String: Set<UUID>] = [:]
 
     /// An extension left unloaded until a replacement that nothing Pane can see keeps up has left.
     private struct UnloadedWait {
@@ -2453,13 +2464,26 @@ final class Extensions: NSObject, ObservableObject {
         }
     }
 
-    /// The tabs of this sign-in showing one of the extension's own pages, awake.
+    /// The tabs of this sign-in keeping a page of the extension alive, awake. Read from the id, so they
+    /// count while the extension is unloaded.
     private func holderTabs(of id: String) -> [UUID] {
-        guard let context = contexts[id] else { return [] }
-        let facts = adapters.values.compactMap(\.tab).map {
-            ExtensionWorkerHealth.TabFacts(id: $0.id, scheme: $0.address?.scheme, host: $0.address?.host, asleep: $0.asleep)
+        guard installed.contains(where: { $0.id == id }) else { return [] }
+        return ExtensionWorkerHealth.holderTabs(tabFacts(marked: swappedFrom[id] ?? []), scheme: Self.scheme, host: id)
+    }
+
+    private func tabFacts(marked: Set<UUID>) -> [ExtensionWorkerHealth.TabFacts] {
+        adapters.values.compactMap(\.tab).map {
+            ExtensionWorkerHealth.TabFacts(id: $0.id, scheme: $0.address?.scheme, host: $0.address?.host, asleep: $0.asleep,
+                                           marked: marked.contains($0.id), inFront: ($0.delegate as? Browser)?.activeID == $0.id)
         }
-        return ExtensionWorkerHealth.holderTabs(facts, scheme: context.baseURL.scheme, host: context.baseURL.host)
+    }
+
+    /// Drops the mark of every tab that closed, fell asleep or is not in front.
+    private func pruneMarks() {
+        for (id, marked) in swappedFrom {
+            let kept = ExtensionWorkerHealth.stillMarked(marked, facts: tabFacts(marked: marked))
+            swappedFrom[id] = kept.isEmpty ? nil : kept
+        }
     }
 
     /// The replacement WebKit started for it that is still running, if one is recorded.
@@ -2487,11 +2511,12 @@ final class Extensions: NSObject, ObservableObject {
         holds.removeValue(forKey: id)?.exit.cancel()
     }
 
-    /// Restarts each held extension whose last tab showing its pages has gone.
+    /// Restarts each held extension that no tab keeps its replacement up for any more.
     private func recheckHolds() {
+        pruneMarks()
         for id in holds.keys.sorted() where holderTabs(of: id).isEmpty && !reviving.contains(id) && !endingHosts.contains(id) {
             dropHold(id)
-            say("\(id) the last tab showing its pages closed; Pane is restarting it")
+            say("\(id) no tab keeps its replacement up any more; Pane is restarting it")
             revive(id, because: "the last tab showing its pages closed", via: .died)
         }
     }
@@ -3515,6 +3540,7 @@ final class Extensions: NSObject, ObservableObject {
         unload(id)
         stopWatching(id)
         dropHold(id)
+        swappedFrom[id] = nil
         cancelUnloadedWait(id)
         replacementMarks[id] = nil
         errors[id] = nil
@@ -3720,6 +3746,7 @@ final class Extensions: NSObject, ObservableObject {
             starting.remove(id)
             asleep.remove(id)
             dropHold(id)
+            swappedFrom[id] = nil
             cancelUnloadedWait(id)
         }
         if on, installed[index].wants != nil {
