@@ -45,7 +45,7 @@ extension ChromiumPage {
         selectToken = Int(token)
         // Present after this event is handled: the menu tracks in a nested
         // run loop, during which select.closed can still cancel it.
-        Task { @MainActor [weak self] in
+        MenuTurn.next { [weak self] in
             guard let self, self.selectToken == Int(token) else { return }
             let item = menu.items.first { $0.tag == selected && $0.action != nil }
             menu.popUp(positioning: item, at: anchor, in: self)

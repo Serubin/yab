@@ -1372,6 +1372,10 @@ def release(root, argv, store, attempts=2):
             raise ValueError('another deferred release coordinator is already running')
         run = Path(tempfile.mkdtemp(prefix='release-', dir=store))
         env = dict(os.environ, YAB_QA_COORDINATED='1', YAB_QA_RELEASE_DIR=str(run))
+        # Daily fixes require their own review and red/green evidence. Never
+        # synthesize a new release candidate inside its immutable attempt.
+        if os.environ.get('YAB_DAILY_DAY'):
+            attempts = 0
         for attempt in range(attempts + 1):
             failure = run / 'failure.json'
             failure.unlink(missing_ok=True)

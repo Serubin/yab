@@ -11,6 +11,7 @@ the real binary's MCP server and CLI against a stand-in browser socket:
   itself once the user answers;
 - as Codex (no progress token, 60 s limit): the call comes back within about
   15 seconds saying what Yab asks and to tell the user;
+- Yab's own task: the call waits past five minutes for the yes;
 - `yab "task"` run by an agent: exit 3 within about 15 seconds, the same.
 
     python3 evals/agent-needs-user/check.py --bin build/Yab.app/Contents/MacOS/Yab --out OUT
@@ -91,9 +92,9 @@ def serve(path, heard):
     threading.Thread(target=loop, daemon=True).start()
 
 
-def mcp_call(binary, path, tool, arguments, client, progress=False):
+def mcp_call(binary, path, tool, arguments, client, progress=False, own=False):
     """The call's answer, how long it took, and each progress line with when it came."""
-    proc = subprocess.Popen([binary, "mcp", "--socket", path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    proc = subprocess.Popen([binary, "mcp", "--socket", path] + (["--session", "task-1", "--inner"] if own else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
 
     def send(message):
@@ -136,7 +137,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin")
     parser.add_argument("--out", default=os.environ.get("YAB_FARM_OUT", "work/agent-needs-user"))
+    parser.add_argument("--only", choices=["codex", "claude", "own", "cli"],
+                        help="one part; the parts don't share anything, so they can run side by side")
     args = parser.parse_args()
+    runs = lambda part: args.only in (None, part)
     binary = args.bin or next(p for p in sorted(glob.glob("build/*.app/Contents/MacOS/*")) if not p.endswith("YabUpdater"))
     results = []
     with tempfile.TemporaryDirectory(prefix="yab-needs-") as scratch:
@@ -145,14 +149,15 @@ def main():
         serve(path, heard)
 
         # Codex: no progress line, so the call itself says it in 15 s.
-        for tool, arguments in [("handoff", {"tab": "t1", "reason": QUESTION}), ("sign_in", {"tab": "t1"})]:
+        both = [("handoff", {"tab": "t1", "reason": QUESTION}), ("sign_in", {"tab": "t1"})]
+        for tool, arguments in both if runs("codex") else []:
             took, text, lines = mcp_call(binary, path, tool, arguments, "codex-mcp-client")
             passed = took < 25 and "status: needs_user" in text and QUESTION in text and "Tell the user" in text
             results.append(dict(case=f"codex {tool}", seconds=round(took, 1), text=text, progress=lines, passed=passed))
 
         # Claude Code: the line at once, the call waiting on, done by itself
         # once the user answers (here after 40 s, past the old 15 s).
-        for tool, arguments in [("handoff", {"tab": "t1", "reason": QUESTION}), ("sign_in", {"tab": "t1"})]:
+        for tool, arguments in both if runs("claude") else []:
             ANSWERED["at"] = time.time() + 40
             took, text, lines = mcp_call(binary, path, tool, arguments, "claude-code", progress=True)
             ANSWERED["at"] = None
@@ -161,18 +166,27 @@ def main():
                       and took >= 38 and "needs_user" not in text)
             results.append(dict(case=f"claude {tool}", seconds=round(took, 1), text=text, progress=lines, passed=passed))
 
-        started = time.time()
-        # A farm job sets its own person wait (YAB_WAIT_PERSON): the default is what's checked.
-        env = {k: v for k, v in os.environ.items() if k != "YAB_WAIT_PERSON"}
-        proc = subprocess.run([binary, "agent", "--socket", path, "sign in to google for me"], stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=120, env=env)
-        took = time.time() - started
-        passed = proc.returncode == 3 and took < 25 and QUESTION in proc.stdout and "tell your user now" in proc.stdout
-        results.append(dict(case="cli task", seconds=round(took, 1), exit=proc.returncode, text=proc.stdout + proc.stderr, passed=passed))
+        if runs("own"):
+            # Yab's own task: the yes comes after the five minutes it used to wait.
+            ANSWERED["at"] = time.time() + 320
+            took, text, lines = mcp_call(binary, path, "sign_in", {"tab": "t1"}, "claude-code", own=True)
+            ANSWERED["at"] = None
+            passed = took >= 318 and "hasn't answered" not in text
+            results.append(dict(case="own task sign_in, yes after 320 s", seconds=round(took, 1), text=text, progress=lines, passed=passed))
+
+        if runs("cli"):
+            started = time.time()
+            # A farm job sets its own person wait (YAB_WAIT_PERSON): the default is what's checked.
+            env = {k: v for k, v in os.environ.items() if k != "YAB_WAIT_PERSON"}
+            proc = subprocess.run([binary, "agent", "--socket", path, "sign in to google for me"], stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=120, env=env)
+            took = time.time() - started
+            passed = proc.returncode == 3 and took < 25 and QUESTION in proc.stdout and "tell your user now" in proc.stdout
+            results.append(dict(case="cli task", seconds=round(took, 1), exit=proc.returncode, text=proc.stdout + proc.stderr, passed=passed))
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / "agent-needs-user.json").write_text(json.dumps(results, indent=2) + "\n")
+    (out / f"agent-needs-user{'-' + args.only if args.only else ''}.json").write_text(json.dumps(results, indent=2) + "\n")
     for r in results:
         print(f"{'PASS' if r['passed'] else 'FAIL'}  {r['case']}  {r['seconds']} s")
         for at, line in r.get("progress", [])[:2]:

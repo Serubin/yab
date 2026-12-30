@@ -118,8 +118,11 @@ An answer in either place closes both.
 
 `Mcp.patient` and `handoff-wait` wait on `chat` when the answer carries it:
 `waiting` while `root.permit` stands, `done` once it doesn't, `stopped` once
-the asking session isn't live. After five minutes the agent hears "hasn't
-answered yet" and the question stays.
+the asking session isn't live. A task of Yab's own waits for the yes as long
+as the question stands on the other devices, a day (`Mcp.yesWait`); until
+December 25, 2026 it went on after five minutes, and its end took the question
+off the iPhone before the person got to it. An agent outside Yab hears "hasn't
+answered yet" sooner (`Mcp.personWait`) and the question stays.
 
 ## Another app's agent: once a session
 
