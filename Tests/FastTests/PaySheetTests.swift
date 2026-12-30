@@ -199,6 +199,18 @@ struct PaySheetTests {
         #expect(model.phase == .paying)
     }
 
+    @Test func aYesFromAnotherDeviceClosesTheListOpenHere() {
+        var model = sheet()
+        model.open(.places)
+        let yes = model.answered(.yes)
+        #expect(yes)
+        #expect(model.pane == .main, "the sheet shows the site being pressed")
+        let down = model.key(.down)
+        let enter = model.key(.enter)
+        #expect(down == .ignored && enter == .none)
+        #expect(model.place == "h", "nothing changes once the yes is given")
+    }
+
     @Test func paidRewordsTotalAndKeepsAmount() {
         var model = sheet()
         model.arm()

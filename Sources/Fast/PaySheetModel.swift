@@ -329,6 +329,10 @@ struct PaySheetModel: Equatable {
         case .yes:
             misses = 0
             phase = .paying
+            // A yes from another device can come while a list or a form is
+            // open here: the sheet goes back to what is being paid for,
+            // where nothing can change any more.
+            pane = .main
             return true
         case .miss:
             misses += 1
