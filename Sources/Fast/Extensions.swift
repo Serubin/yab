@@ -698,6 +698,14 @@ final class Extensions: NSObject, ObservableObject {
     /// The tab that took another's place under the same id (see
     /// Browser.replaceBlank): WebKit keeps knowing it as the tab it was.
     func rehome(_ tab: Tab) {
+        if let outgoing = adapters[tab.id]?.tab {
+            let page = outgoing.builtPage?.url ?? outgoing.address
+            for item in installed {
+                let own = page?.scheme == Self.scheme && page?.host == item.id
+                let marked = ExtensionWorkerHealth.markedAfterSwap(swappedFrom[item.id] ?? [], tab: tab.id, outgoingWasOwnPage: own)
+                if !marked.isEmpty { swappedFrom[item.id] = marked }
+            }
+        }
         adapters[tab.id]?.tab = tab
     }
 
@@ -871,6 +879,7 @@ final class Extensions: NSObject, ObservableObject {
             if let adapter = adapters.removeValue(forKey: id) { controller.didCloseTab(adapter, windowIsClosing: true) }
         }
         controller.didCloseWindow(window)
+        recheckHolds()
     }
 
     /// Its sign-in gone (ExtensionSignIns.forget): every extension unloaded
@@ -878,6 +887,10 @@ final class Extensions: NSObject, ObservableObject {
     /// carrying this controller as they close (`keepOneLoaded`).
     func shutDown() {
         for id in Array(contexts.keys) { unload(id) }
+        for id in Array(watches.keys) { stopWatching(worker: id) }
+        for id in Array(holds.keys) { dropHold(id) }
+        swappedFrom = [:]
+        for id in Array(unloadedWaits.keys) { cancelUnloadedWait(id) }
         for key in windowOrder { unfollow(key) }
         bag.removeAll()
         installed = []
@@ -1175,6 +1188,7 @@ final class Extensions: NSObject, ObservableObject {
             guard let adapter = adapters[id] else { continue }
             controller.didChangeTabProperties(properties, for: adapter)
         }
+        recheckHolds()
     }
 
     /// Every tab WebKit was told of, open for a context that just loaded.
@@ -1283,6 +1297,10 @@ final class Extensions: NSObject, ObservableObject {
             tab.changes(\.address).dropFirst().removeDuplicates().sink { _ in changed(.URL) },
             tab.changes(\.loading).dropFirst().removeDuplicates().sink { _ in changed(.loading) },
             tab.changes(\.pin).dropFirst().map { $0 != nil }.removeDuplicates().sink { _ in changed(.pinned) },
+            // A tab put to sleep or woken: its page is no longer, or again, a client of an extension's worker.
+            tab.changes(\.pending).dropFirst().map { $0 != nil }.removeDuplicates().sink { [weak self] _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.recheckHolds() } }
+            },
         ]
         // A tab opened straight onto an address is already loading it here,
         // and the drops above would leave tabs.onUpdated with only its
@@ -1345,6 +1363,7 @@ final class Extensions: NSObject, ObservableObject {
 
     @discardableResult
     private func load(_ item: Installed) async -> Bool {
+        cancelUnloadedWait(item.id)
         // At rest for Chromium (`restsForChromium`): an install or a switch
         // turned on writes the list, and the launch that wakes these loads it.
         if Extensions.restsForChromium, !launchBegan { return false }
@@ -1564,6 +1583,7 @@ final class Extensions: NSObject, ObservableObject {
         healthy[id] = nil
         workerStarted[id] = nil
         unplaced[id] = nil
+        stopWatching(worker: id)
         guard let context = contexts[id] else {
             if signIn == nil { ExtensionRules.forget(id, owner: controller) }
             return
@@ -2110,14 +2130,23 @@ final class Extensions: NSObject, ObservableObject {
     private weak var pressedIn: NSWindow?
 
     /// Every path that takes an extension up afresh because its worker is gone. All but the bench's
-    /// draw from one budget (ExtensionWorkerHealth.ReviveBudget); all but `.check` wait a minute between.
-    enum RevivePath: String {
-        case check, wake, ping, errors, bench
-    }
+    /// draw from one budget (ExtensionWorkerHealth.ReviveBudget); all but `.check` and `.died` wait a minute between.
+    typealias RevivePath = ExtensionWorkerHealth.RevivePath
 
     func revive(_ id: String, because reason: String, via path: RevivePath) {
         guard let item = installed.first(where: { $0.id == id }), item.enabled else { return }
-        if path != .check, path != .bench, Date().timeIntervalSince(revived[id] ?? .distantPast) <= 60 {
+        if let wait = unloadedWaits[id] {
+            logOnce(id, "unloaded-wait-\(path.rawValue)", "restart (\(path.rawValue)) not made: it waits unloaded for \(wait.pid) to leave")
+            return
+        }
+        let holders = holderTabs(of: id).count
+        let standing = standingReplacement(of: id)
+        if case .hold = ExtensionWorkerHealth.reviveGate(path: path, replacementUp: standing != nil, holders: holders), let standing {
+            hold(id, on: standing)
+            logOnce(id, "held-\(path.rawValue)", "restart (\(path.rawValue)) held: \(standing) stays while \(holders) tab(s) show its pages; Pane restarts it once they close")
+            return
+        }
+        if path != .check, path != .bench, path != .died, Date().timeIntervalSince(revived[id] ?? .distantPast) <= 60 {
             logOnce(id, "refused-minute", "restart (\(path.rawValue)) refused: one within the last minute")
             return
         }
@@ -2131,6 +2160,8 @@ final class Extensions: NSObject, ObservableObject {
             case .refused: return
             }
         }
+        // A restart that got past the gate has nothing held up, and a stale hold would keep it from waiting for the replacement.
+        dropHold(id)
         revived[id] = Date()
         say("\(id) restart (\(path.rawValue)): \(reason)")
         noteError("had to restart: \(reason)", for: id)
@@ -2139,13 +2170,22 @@ final class Extensions: NSObject, ObservableObject {
         let (anchor, home) = ExtensionPopup.shared.place
         noteHost(id)
         unload(id)
+        reviving.insert(id)
         Task {
-            let recovery = await awaitFormerHostsGone(of: id) { [weak self] in self?.awaitsLoad(id) == true }
-            guard await load(item), let loaded = contexts[id] else { return }
-            if let recovery { await settleWorker(of: id, in: loaded, after: recovery) }
-            confirmWorker(id)
-            guard let popup, let context = contexts[id] else { return }
-            ExtensionPopup.shared.show(popup, for: context, from: anchor, in: home)
+            defer {
+                reviving.remove(id)
+                recheckHolds()
+            }
+            let recovery = await awaitFormerHostsGone(of: id, mayWaitUnloaded: true) { [weak self] in self?.awaitsLoad(id) == true }
+            let finish: () async -> Void = { [weak self] in
+                guard let self, await self.load(item), let loaded = self.contexts[id] else { return }
+                if let recovery { await self.settleWorker(of: id, in: loaded, after: recovery) }
+                self.confirmWorker(id)
+                guard let popup, let context = self.contexts[id] else { return }
+                ExtensionPopup.shared.show(popup, for: context, from: anchor, in: home)
+            }
+            if let left = recovery?.waitFor, startUnloadedWait(id, on: left.pid, started: left.started, resume: finish) { return }
+            await finish()
         }
     }
 
@@ -2161,7 +2201,7 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     /// The steps a watchdog takes, on demand, for the bench in a test world.
-    func lifecycleForTesting(_ id: String, _ step: String) async -> [String: Any] {
+    func lifecycleForTesting(_ id: String, _ step: String, pid foreign: Int32? = nil) async -> [String: Any] {
         guard Store.testing, let item = installed.first(where: { $0.id == id }) else { return ["error": "not installed"] }
         let before = contexts[id].map(ObjectIdentifier.init)
         switch step {
@@ -2189,6 +2229,21 @@ final class Extensions: NSObject, ObservableObject {
             let pid = (page.value(forKey: "_webProcessIdentifier") as? NSNumber)?.intValue ?? 0
             page.perform(NSSelectorFromString("_close"))
             return ["closed": true, "pid": pid]
+        case "split-host":
+            // The page WebKit unloaded loads again at once, as WebKit's own reload did, with no wait for the
+            // process it left: the page lands in a new process and the worker stays in the old, page-less one.
+            guard let context = contexts[id], !Self.hostIsUp(context) else { return ["error": "the host page is still up"] }
+            noteHost(id)
+            let old = (hosts[id] ?? [:]).keys.filter { $0 > 0 }.sorted()
+            var answer = "none"
+            context.loadBackgroundContent { error in MainActor.assumeIsolated { answer = error == nil ? "ok" : "error" } }
+            for _ in 0..<100 where Self.pagePID(context) <= 0 { try? await Task.sleep(for: .milliseconds(100)) }
+            noteHost(id)
+            return ["old": old.map(Int.init), "new": Int(Self.pagePID(context)), "load": answer]
+        case "end-foreign":
+            // A website's process, which the extension pool must refuse to end.
+            guard let foreign, foreign > 0 else { return ["error": "needs a pid"] }
+            return ["ended": Self.endPageProcess(foreign)]
         case "heard":
             guard let said = reported[id] else { return ["reported": false] }
             return ["reported": true, "ago": Date().timeIntervalSince(said.at), "events": said.events]
@@ -2244,6 +2299,51 @@ final class Extensions: NSObject, ObservableObject {
 
     /// Each one's background-page processes, by pid and start time so a reused pid isn't taken for one.
     private var hosts: [String: [Int32: UInt64]] = [:]
+    /// The hosts that are WebKit's replacements for a worker process that ended, not seen showing a page.
+    private var replacementMarks: [String: Set<Int32>] = [:]
+    /// Each one's revive that is under way, from the unload to the check of its worker.
+    private var reviving: Set<String> = []
+
+    /// The process each one's worker runs in, watched for its exit.
+    private struct WorkerWatch {
+        let exit: ProcessExitWatch
+        /// Every process listed when the watch was set or last refreshed: the replacement is not among them.
+        let listed: Set<Int32>
+    }
+    private var watches: [String: WorkerWatch] = [:]
+
+    /// A replacement kept up by a tab showing the extension's page: no restart is made until the tabs close.
+    private struct Hold {
+        let pid: Int32
+        let started: UInt64
+        let exit: ProcessExitWatch
+        /// The processes listed when the hold began, for the search should the replacement leave.
+        let listed: Set<Int32>
+    }
+    private var holds: [String: Hold] = [:]
+    /// Tabs that went from the extension's own page to somewhere else, whose old page may still be alive.
+    private var swappedFrom: [String: Set<UUID>] = [:]
+
+    /// An extension left unloaded until a replacement that nothing Pane can see keeps up has left.
+    private struct UnloadedWait {
+        let pid: Int32
+        let exit: ProcessExitWatch
+        let timer: Task<Void, Never>
+        let resume: () async -> Void
+    }
+    private var unloadedWaits: [String: UnloadedWait] = [:]
+    private static let unloadedWaitBound: Duration = .seconds(15 * 60)
+
+    /// Processes Pane asked WebKit to end, by pid and start time: their exits are Pane's own doing.
+    private static var endRequests: [Int32: UInt64] = [:]
+
+    /// `YAB_TEST_NO_REPLACED_WORKER=1` in a test world turns off the exit watch and the replacement step,
+    /// for the eval's base behavior.
+    private static let replacedWorkerStepOff = Store.testing && ProcessInfo.processInfo.environment["YAB_TEST_NO_REPLACED_WORKER"] == "1"
+
+    private func stopWatching(worker id: String) {
+        watches.removeValue(forKey: id)?.exit.cancel()
+    }
 
     func workerDidStart(_ id: String, in context: WKWebExtensionContext) {
         guard contexts[id] === context else { return }
@@ -2255,7 +2355,9 @@ final class Extensions: NSObject, ObservableObject {
         guard contexts[id] === context else { return }
         reported[id] = (Date(), events.sorted())
         reviveBudgets[id]?.reportedHealthy()
+        dropHold(id)
         noteHost(id)
+        watchWorker(id, in: context)
         let page = Self.pagePID(context)
         if page > 0, let suspects = unplaced[id], let census = Self.contentProcesses() {
             let found = ExtensionWorkerHealth.placement([census.all], page: page, suspects: suspects, spare: census.spare)
@@ -2278,8 +2380,236 @@ final class Extensions: NSObject, ObservableObject {
         }
     }
 
+    /// Watches the process its worker runs in, for its exit, so a death is noticed when it happens.
+    private func watchWorker(_ id: String, in context: WKWebExtensionContext) {
+        guard !Self.replacedWorkerStepOff, let census = Self.contentProcesses() else { return }
+        let page = Self.pagePID(context)
+        let listed = Set(census.all.map(\.pid))
+        guard let pid = ExtensionWorkerHealth.workerProcess(census.all, page: page, hosts: Set(liveHosts(of: id).keys),
+                                                           spare: census.spare),
+              let started = Self.startTime(of: pid) else {
+            if watches[id] == nil { logOnce(id, "watch-none", "its worker's process is not known, so Pane is not watching it (page in \(page))") }
+            return
+        }
+        if let held = watches[id]?.exit, held.pid == pid, held.started == started {
+            watches[id] = WorkerWatch(exit: held, listed: listed)
+            return
+        }
+        watches.removeValue(forKey: id)?.exit.cancel()
+        guard let exit = ProcessExitWatch(pid: pid, started: started, startTime: Self.startTime(of:), exited: { [weak self] at in
+            self?.workerProcessExited(id, pid: pid, started: started, at: at)
+        }) else { return }
+        watches[id] = WorkerWatch(exit: exit, listed: listed)
+        say("\(id) watching its worker's process \(pid)")
+    }
+
+    /// The process its worker ran in is gone. Looks for the process WebKit started in its place, when it
+    /// has a client to start one for, and restarts the extension once it is found.
+    private func workerProcessExited(_ id: String, pid: Int32, started: UInt64, at: UInt64) {
+        guard let watch = watches[id], watch.exit.pid == pid, watch.exit.started == started else { return }
+        watches[id] = nil
+        guard let context = contexts[id] else { return }
+        var clients = Set(attributedHosts(context))
+        let page = Self.pagePID(context)
+        if page > 0 { clients.insert(page) }
+        let action = ExtensionWorkerHealth.exitAction(
+            dead: pid, endedByPane: Self.endRequests[pid] == started, ending: endingHosts.contains(id),
+            awaitsLoad: awaitsLoad(id), reviving: reviving.contains(id), clients: clients)
+        if case .ignore(let why) = action {
+            if why != .causedByPane { say("\(id) its worker's process \(pid) ended; Pane looks no further: \(why.rawValue)") }
+            return
+        }
+        Task { await lookForReplacement(of: id, in: context, dead: pid, at: at, listed: watch.listed) }
+    }
+
+    /// The process WebKit started for a worker process that ended, by two censuses half a second apart.
+    /// Nil once `context` is gone or WebKit gives no process list.
+    private func findReplacement(of id: String, in context: WKWebExtensionContext, dead: Int32, at: UInt64, listed: Set<Int32>)
+        async -> (found: ExtensionWorkerHealth.Replacement, started: [Int32: UInt64])? {
+        // WebKit lists its replacement a few tens of milliseconds after the exit, which the first census must not miss.
+        let sinceExit = Int64(Self.microseconds(since1970: Date())) - Int64(at)
+        if sinceExit < 300_000 { try? await Task.sleep(for: .microseconds(300_000 - sinceExit)) }
+        guard let first = Self.contentProcesses() else { return nil }
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let second = Self.contentProcesses(), contexts[id] === context else { return nil }
+        let started = Dictionary(first.all.map(\.pid).compactMap { pid in Self.startTime(of: pid).map { (pid, $0) } },
+                                 uniquingKeysWith: { a, _ in a })
+            .merging(second.all.map(\.pid).compactMap { pid in Self.startTime(of: pid).map { (pid, $0) } }, uniquingKeysWith: { a, _ in a })
+        let page = Self.pagePID(context)
+        let found = ExtensionWorkerHealth.replacement(
+            [first.all, second.all], listed: listed, started: started, exitedAt: at, dead: dead, page: page > 0 ? page : nil,
+            claimed: Self.claimedHosts(), spare: first.spare.union(second.spare),
+            loading: Extensions.all.contains { !$0.loading.isEmpty })
+        return (found, started)
+    }
+
+    private func lookForReplacement(of id: String, in context: WKWebExtensionContext, dead: Int32, at: UInt64, listed: Set<Int32>) async {
+        guard let (found, started) = await findReplacement(of: id, in: context, dead: dead, at: at, listed: listed) else { return }
+        let head = "\(id) its worker's process \(dead) ended"
+        switch found {
+        case .none:
+            say("\(head); no replacement process found, so nothing is restarted")
+        case .unclear(let why, let pids):
+            say("\(head); unclear: \(why.rawValue) [\(Self.list(pids))], so nothing is restarted")
+        case .found(let pid):
+            guard let start = started[pid] else { return }
+            hosts[id, default: [:]][pid] = start
+            replacementMarks[id, default: []].insert(pid)
+            let holders = holderTabs(of: id).count
+            let said = "\(head); WebKit started \(pid) for it, which never showed its page (WebKit bug 324754); "
+            if holders > 0, hold(id, on: pid) {
+                say(said + "\(holders) tab(s) showing its pages keep \(pid) up, so Pane restarts it once they close")
+                return
+            }
+            say(said + "Pane is restarting it")
+            revive(id, because: "its worker's process \(dead) ended and WebKit started \(pid) for it", via: .died)
+        }
+    }
+
+    /// The tabs of this sign-in keeping a page of the extension alive, awake. Read from the id, so they
+    /// count while the extension is unloaded.
+    private func holderTabs(of id: String) -> [UUID] {
+        guard installed.contains(where: { $0.id == id }) else { return [] }
+        return ExtensionWorkerHealth.holderTabs(tabFacts(marked: swappedFrom[id] ?? []), scheme: Self.scheme, host: id)
+    }
+
+    private func tabFacts(marked: Set<UUID>) -> [ExtensionWorkerHealth.TabFacts] {
+        adapters.values.compactMap(\.tab).map {
+            ExtensionWorkerHealth.TabFacts(id: $0.id, scheme: $0.address?.scheme, host: $0.address?.host, asleep: $0.asleep,
+                                           marked: marked.contains($0.id), inFront: ($0.delegate as? Browser)?.activeID == $0.id)
+        }
+    }
+
+    /// Drops the mark of every tab that closed, fell asleep or is not in front.
+    private func pruneMarks() {
+        for (id, marked) in swappedFrom {
+            let kept = ExtensionWorkerHealth.stillMarked(marked, facts: tabFacts(marked: marked))
+            swappedFrom[id] = kept.isEmpty ? nil : kept
+        }
+    }
+
+    /// The replacement WebKit started for it that is still running, if one is recorded.
+    private func standingReplacement(of id: String) -> Int32? {
+        let marked = replacementMarks[id] ?? []
+        return liveHosts(of: id).keys.filter(marked.contains).min()
+    }
+
+    /// Keeps the extension loaded and its restarts back while `pid`, a replacement, stays up for a tab.
+    /// False when the process is already gone.
+    @discardableResult
+    private func hold(_ id: String, on pid: Int32) -> Bool {
+        guard let started = hosts[id]?[pid], Self.startTime(of: pid) == started else { return false }
+        if let held = holds[id], held.pid == pid, held.started == started { return true }
+        holds.removeValue(forKey: id)?.exit.cancel()
+        guard let exit = ProcessExitWatch(pid: pid, started: started, startTime: Self.startTime(of:), exited: { [weak self] at in
+            self?.holdExited(id, pid: pid, started: started, at: at)
+        }) else { return false }
+        holds[id] = Hold(pid: pid, started: started, exit: exit, listed: Set(Self.contentProcesses()?.all.map(\.pid) ?? []))
+        noteError("its worker cannot start until its open pages are closed (WebKit bug 324754)", for: id, counted: false)
+        return true
+    }
+
+    private func dropHold(_ id: String) {
+        holds.removeValue(forKey: id)?.exit.cancel()
+    }
+
+    /// Restarts each held extension that no tab keeps its replacement up for any more.
+    private func recheckHolds() {
+        pruneMarks()
+        for id in holds.keys.sorted() where holderTabs(of: id).isEmpty && !reviving.contains(id) && !endingHosts.contains(id) {
+            dropHold(id)
+            say("\(id) no tab keeps its replacement up any more; Pane is restarting it")
+            revive(id, because: "the last tab showing its pages closed", via: .died)
+        }
+    }
+
+    /// The held replacement left. With a tab still open WebKit may have started another for it.
+    private func holdExited(_ id: String, pid: Int32, started: UInt64, at: UInt64) {
+        guard let held = holds[id], held.pid == pid, held.started == started else { return }
+        holds[id] = nil
+        hosts[id]?[pid] = nil
+        replacementMarks[id]?.remove(pid)
+        guard let context = contexts[id] else { return }
+        if holderTabs(of: id).isEmpty {
+            say("\(id) \(pid) left, and no tab shows its pages")
+            restartUnlessHealthy(id, because: "the process that stayed for an open tab left")
+            return
+        }
+        Task {
+            let found = await findReplacement(of: id, in: context, dead: pid, at: at, listed: held.listed)
+            guard contexts[id] === context else { return }
+            if let found, case .found(let next) = found.found, let start = found.started[next], holds[id] == nil {
+                hosts[id, default: [:]][next] = start
+                replacementMarks[id, default: []].insert(next)
+                if hold(id, on: next) {
+                    say("\(id) \(pid) ended; WebKit started \(next) for it; still held")
+                    return
+                }
+            }
+            say("\(id) \(pid) left; no replacement is up, so Pane is restarting it")
+            restartUnlessHealthy(id, because: "the process that stayed for an open tab left")
+        }
+    }
+
+    private func restartUnlessHealthy(_ id: String, because reason: String) {
+        guard !endingHosts.contains(id), !awaitsLoad(id), !reviving.contains(id), contexts[id] != nil, holds[id] == nil,
+              !ExtensionWorkerHealth.healthy(started: workerStarted[id], reported: reported[id]?.at) else { return }
+        revive(id, because: reason, via: .died)
+    }
+
+    /// Leaves it unloaded until `pid`, a replacement nothing Pane can see keeps up, leaves, then runs `resume`.
+    /// One timer bounds the wait. False when the process is already gone.
+    private func startUnloadedWait(_ id: String, on pid: Int32, started: UInt64, resume: @escaping () async -> Void) -> Bool {
+        cancelUnloadedWait(id)
+        guard let exit = ProcessExitWatch(pid: pid, started: started, startTime: Self.startTime(of:), exited: { [weak self] _ in
+            self?.unloadedWaitEnded(id, pid: pid, timedOut: false)
+        }) else { return false }
+        let timer = Task { [weak self] in
+            try? await Task.sleep(for: Self.unloadedWaitBound)
+            guard !Task.isCancelled else { return }
+            self?.unloadedWaitEnded(id, pid: pid, timedOut: true)
+        }
+        unloadedWaits[id] = UnloadedWait(pid: pid, exit: exit, timer: timer, resume: resume)
+        noteError("its worker cannot start until WebKit's replacement process leaves (WebKit bug 324754)", for: id, counted: false)
+        return true
+    }
+
+    private func cancelUnloadedWait(_ id: String) {
+        guard let wait = unloadedWaits.removeValue(forKey: id) else { return }
+        wait.exit.cancel()
+        wait.timer.cancel()
+    }
+
+    private func unloadedWaitEnded(_ id: String, pid: Int32, timedOut: Bool) {
+        guard let wait = unloadedWaits[id], wait.pid == pid else { return }
+        cancelUnloadedWait(id)
+        if !timedOut {
+            hosts[id]?[pid] = nil
+            replacementMarks[id]?.remove(pid)
+        }
+        say("\(id) \(pid) " + (timedOut ? "still up after 15 minutes; loading" : "left; loading"))
+        guard awaitsLoad(id) else { return }
+        reviving.insert(id)
+        Task {
+            defer { reviving.remove(id) }
+            await wait.resume()
+        }
+    }
+
+    /// Every pid any sign-in's extension has recorded as a host.
+    private static func claimedHosts() -> Set<Int32> {
+        Set(Extensions.all.flatMap { $0.hosts.values.flatMap(\.keys) })
+    }
+
+    /// The pids another extension, in this or any other sign-in, has recorded as a host.
+    private func hostsOfOthers(than id: String) -> Set<Int32> {
+        Set(Extensions.all.flatMap { owner in
+            owner.hosts.filter { owner !== self || $0.key != id }.values.flatMap(\.keys)
+        })
+    }
+
     /// When `pid` started, in microseconds; nil once it is gone.
-    private static func startTime(of pid: Int32) -> UInt64? {
+    static func startTime(of pid: Int32) -> UInt64? {
         var info = proc_bsdinfo()
         let size = Int32(MemoryLayout<proc_bsdinfo>.size)
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
@@ -2325,6 +2655,8 @@ final class Extensions: NSObject, ObservableObject {
         var suspects: Set<Int32> = []
         /// A host stayed past the bound, so a worker outside its page's process gets one reload.
         var boundPassed = false
+        /// A replacement that stayed up with no tab holding it: the extension is not loaded until it leaves.
+        var waitFor: (pid: Int32, started: UInt64)?
     }
 
     /// Recoveries whose worker's place is not logged yet, with their suspects.
@@ -2394,15 +2726,17 @@ final class Extensions: NSObject, ObservableObject {
     /// Before the next background page loads: lets the former hosts leave on their own, since ending one
     /// makes WebKit relaunch a page-less process that takes the worker (bug 324754). One that stays past
     /// `bound` is ended; one a page holds (an extension tab) isn't waited for. Nil when `wanted` stopped being true.
-    private func awaitFormerHostsGone(of id: String, bound: Duration = .seconds(20), while wanted: () -> Bool) async -> HostRecovery? {
+    private func awaitFormerHostsGone(of id: String, bound: Duration = .seconds(20), mayWaitUnloaded: Bool = false,
+                                      while wanted: () -> Bool) async -> HostRecovery? {
         await holdingHosts(of: id) {
             guard wanted() else { return nil }
             let loaded = contexts[id]
             var recovery = HostRecovery()
             unplaced[id] = nil
-            let known = liveHosts(of: id)
+            // A replacement held up by a tab cannot leave, so it is not waited for.
+            let known = liveHosts(of: id).filter { $0.key != holds[id]?.pid }
             guard !known.isEmpty, Self.contentProcesses() != nil else {
-                skipped(known.isEmpty ? .noHosts : .noCensus, of: id, hosts: known, seen: [])
+                if !(known.isEmpty && holds[id] != nil) { skipped(known.isEmpty ? .noHosts : .noCensus, of: id, hosts: known, seen: []) }
                 unplaced[id] = []
                 return recovery
             }
@@ -2416,7 +2750,15 @@ final class Extensions: NSObject, ObservableObject {
             guard !up.isEmpty else {
                 if !gone.isEmpty {
                     let took = Int((ContinuousClock.now - began) / .seconds(1))
-                    say("\(id) former background-page process \(Self.list(gone)) exited on its own after \(took) s; its worker starts beside its page (WebKit bug 324754)")
+                    let replaced = gone.filter { replacementMarks[id]?.contains($0) == true }
+                    for pid in replaced { say("\(id) \(pid) left on its own after \(took) s"); replacementMarks[id]?.remove(pid) }
+                    let former = gone.filter { !replaced.contains($0) }
+                    let others = liveHosts(of: id).keys.filter { !gone.contains($0) }.sorted()
+                    if !former.isEmpty, others.isEmpty {
+                        say("\(id) former background-page process \(Self.list(former)) exited on its own after \(took) s; its worker starts beside its page (WebKit bug 324754)")
+                    } else if !former.isEmpty {
+                        say("\(id) former background-page process \(Self.list(former)) exited on its own after \(took) s; \(Self.list(others)) is still recorded")
+                    }
                 }
                 unplaced[id] = []
                 return recovery
@@ -2427,15 +2769,33 @@ final class Extensions: NSObject, ObservableObject {
                 return recovery
             }
             say("\(id) former background-page process \(Self.list(up.sorted())) still up after \(bound.components.seconds) s (WebKit bug 324754)")
-            let relaunched = await endStaleHosts(of: id)
-            // Ending it can make WebKit reload the page itself, so only a new context calls this off.
+            let marked = replacementMarks[id] ?? []
             let same = { [weak self] in self?.contexts[id] === loaded }
-            let staying = await stillUp(relaunched, after: .seconds(5), while: same).up
-            guard same() else { return nil }
-            for pid in relaunched.subtracting(staying) { hosts[id]?[pid] = nil }
+            var relaunched: Set<Int32> = []
+            if !up.subtracting(marked).isEmpty {
+                relaunched = await endStaleHosts(of: id)
+                // Ending it can make WebKit reload the page itself, so only a new context calls this off.
+                let staying = await stillUp(relaunched, after: .seconds(5), while: same).up
+                guard same() else { return nil }
+                for pid in relaunched.subtracting(staying) { hosts[id]?[pid] = nil }
+            }
             recovery.boundPassed = true
             recovery.suspects = up.union(relaunched)
             unplaced[id] = recovery.suspects
+            let holders = holderTabs(of: id).count
+            if let standing = standingReplacement(of: id), let started = hosts[id]?[standing] {
+                switch ExtensionWorkerHealth.atBound(replacementUp: true, holders: holders) {
+                case .proceed: break
+                case .loadAndHold:
+                    if hold(id, on: standing) {
+                        say("\(id) \(standing) is still up for \(holders) tab(s) showing its pages; Pane loads the extension and restarts it once they close")
+                    }
+                case .waitUnloaded:
+                    guard mayWaitUnloaded else { break }
+                    recovery.waitFor = (standing, started)
+                    say("\(id) \(standing) is still up after \(bound.components.seconds) s with no tab showing its pages; Pane does not end a replacement, and loads the extension once it leaves")
+                }
+            }
             return recovery
         }
     }
@@ -2448,6 +2808,10 @@ final class Extensions: NSObject, ObservableObject {
         guard recovery.boundPassed, case .outside(let stray) = found else {
             if unplaced[id] != nil { logPlacement(found, of: id, page: page) }
             if found == .beside { unplaced[id] = nil }
+            return context
+        }
+        if holds[id] != nil {
+            say("\(id) its worker is in \(stray), held by an open tab; not reloading its page")
             return context
         }
         say("\(id) its worker started in \(stray), not beside its page in \(page) (WebKit bug 324754); Pane is reloading its page")
@@ -2535,8 +2899,10 @@ final class Extensions: NSObject, ObservableObject {
             return []
         }
         let spare = before.spare.union(after.spare)
+        let marked = Set(known.keys).intersection(replacementMarks[id] ?? [])
         let stale: [Int32]
-        switch ExtensionWorkerHealth.staleDecision([before.all, after.all], hosts: Set(known.keys), spare: spare) {
+        switch ExtensionWorkerHealth.staleDecision([before.all, after.all], hosts: Set(known.keys), spare: spare,
+                                                   others: hostsOfOthers(than: id), replacements: marked) {
         case .skip(let why):
             skipped(why, of: id, hosts: known, seen: after.all)
             return []
@@ -2644,9 +3010,12 @@ final class Extensions: NSObject, ObservableObject {
     }
 
     /// Through WebKit, which ends only a process of this pool. True can still leave one running (`endStaleHosts`).
-    private static func endPageProcess(_ pid: Int32) -> Bool {
+    static func endPageProcess(_ pid: Int32) -> Bool {
         let end = NSSelectorFromString("_requestWebProcessTermination:")
         guard let method = class_getInstanceMethod(WKProcessPool.self, end) else { return false }
+        // Recorded first: its exit watch may fire before this returns, and an exit Pane asked for is not a death.
+        if endRequests.count > 32 { endRequests = endRequests.filter { startTime(of: $0.key) == $0.value } }
+        if let started = startTime(of: pid) { endRequests[pid] = started }
         typealias End = @convention(c) (AnyObject, Selector, Int32) -> Bool
         return unsafeBitCast(method_getImplementation(method), to: End.self)(Web.extensionPool, end, pid)
     }
@@ -3172,6 +3541,10 @@ final class Extensions: NSObject, ObservableObject {
         forgetFace(id)
         unload(id)
         stopWatching(id)
+        dropHold(id)
+        swappedFrom[id] = nil
+        cancelUnloadedWait(id)
+        replacementMarks[id] = nil
         errors[id] = nil
         unconnected.remove(id)
         stoppedByMacOS.remove(id)
@@ -3371,7 +3744,13 @@ final class Extensions: NSObject, ObservableObject {
     func setEnabled(_ id: String, _ on: Bool) {
         if on, ApplePasswordExtensionRoute.intercept(id, browser: browser) { return }
         guard let index = installed.firstIndex(where: { $0.id == id }) else { return }
-        if !on { starting.remove(id); asleep.remove(id) }
+        if !on {
+            starting.remove(id)
+            asleep.remove(id)
+            dropHold(id)
+            swappedFrom[id] = nil
+            cancelUnloadedWait(id)
+        }
         if on, installed[index].wants != nil {
             Task { await allow(id) }
             return

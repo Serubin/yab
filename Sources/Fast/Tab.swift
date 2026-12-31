@@ -1966,6 +1966,7 @@ final class Tab: ObservableObject, Identifiable, Relaying {
     /// it, which is the difference between a browser that starts in half a
     /// second with twenty tabs and one that doesn't.
     private(set) var pending: URL? {
+        willSet { relay.send(\.pending, newValue) }
         didSet {
             if pending != oldValue { settleAddressFlags() }
             if pending == nil { unopened = false }

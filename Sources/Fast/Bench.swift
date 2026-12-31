@@ -3217,7 +3217,9 @@ final class Bench {
             // Now rather than after four hours, but past every other check
             // a tab has to clear, the answer says which one kept it awake.
             guard let tab = find(request, in: browser) else { answer(missing(request)); return }
-            browser.sleep(tab) { said in answer(["said": said, "asleep": tab.asleep]) }
+            // A test run may waive the refusal of a bench tab, to sleep the one an eval holds.
+            let waived = Store.testing && request["waive"] as? String == "a bench tab"
+            browser.sleep(tab, waiving: waived ? ["a bench tab"] : []) { said in answer(["said": said, "asleep": tab.asleep]) }
 
         case "select":
             // Picking a tab takes the window over, which the bench never does
@@ -9594,7 +9596,22 @@ final class Bench {
                 answer(["stalled": true]); return
             }
             guard let id = request["id"] as? String else { answer(["error": "ext-lifecycle needs an id"]); return }
-            Task { @MainActor in answer(await extensions.lifecycleForTesting(id, step)) }
+            var foreign: Int32?
+            if step == "end-foreign" {
+                // The process of a tab (a website's, in the tabs' pool), by the tab's id.
+                guard let tab = find(["id": request["tab"] ?? ""], in: browser),
+                      let view = tab.webKitOnly("WebKit-only bench fixtures", build: false),
+                      let pid = (view.value(forKey: "_webProcessIdentifier") as? NSNumber)?.int32Value else {
+                    answer(["error": "end-foreign needs a tab"]); return
+                }
+                foreign = pid
+            }
+            let target = foreign
+            Task { @MainActor in
+                var out = await extensions.lifecycleForTesting(id, step, pid: target)
+                if let target { out["pid"] = Int(target) }
+                answer(out)
+            }
         case "ext-worlds":
             guard Store.testing, let tab = find(request, in: browser),
                   let controller = tab.webKitOnly("WebKit-only bench fixtures", build: false)?.configuration.userContentController else {
