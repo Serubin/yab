@@ -474,7 +474,7 @@ enum Calc {
         }
         let answer = said(result, to)
         return Answer(question: question, questionNote: name(from), result: answer,
-                      resultNote: name(to) + rates.age, copy: shown(result, places: crypto(to) ? 8 : 2).replacingOccurrences(of: ",", with: ""), kind: .currency)
+                      resultNote: name(to) + rates.age, copy: shown(result, places: max(places(result, to), 2)).replacingOccurrences(of: ",", with: ""), kind: .currency)
     }
 
     static let cryptos: [String: String] = ["BTC": "Bitcoin", "ETH": "Ethereum", "SOL": "Solana", "USDT": "Tether", "USDC": "USD Coin",
@@ -485,10 +485,29 @@ enum Calc {
         cryptos[code] ?? Locale(identifier: "en_US").localizedString(forCurrencyCode: code) ?? code
     }
 
+    /// The places an amount is written to: a coin's eight, a currency's
+    /// cents, or none in one with no cents. An amount smaller than the
+    /// smallest of those goes on to its first two digits that say something,
+    /// or one if the second is nought: 1 won in dollars is $0.00067, and
+    /// was $0.00.
+    static func places(_ value: Double, _ code: String) -> Int {
+        let usual = crypto(code) ? 8 : code == "JPY" || code == "KRW" ? 0 : 2
+        let size = abs(value)
+        guard size > 0, size.isFinite, size < pow(10, -Double(usual)) else { return usual }
+        var places = 1 - Int(floor(log10(size)))
+        var digits = (size * pow(10, Double(places))).rounded()
+        while places > usual, digits.truncatingRemainder(dividingBy: 10) == 0 {
+            digits /= 10
+            places -= 1
+        }
+        return places
+    }
+
     /// An amount as its currency writes it: "$1,204.50", "€91.45", "0.0015 BTC".
     static func said(_ value: Double, _ code: String) -> String {
-        if code == "SAT" { return shown(value, places: 8) + " sats" }
-        if crypto(code) { return shown(value, places: value >= 1 ? 4 : 8) + " " + code }
+        let places = places(value, code)
+        if code == "SAT" { return shown(value, places: places) + " sats" }
+        if crypto(code) { return shown(value, places: value >= 1 ? 4 : places) + " " + code }
         let format = NumberFormatter()
         format.locale = Locale(identifier: "en_US")
         format.numberStyle = .currency
@@ -496,9 +515,8 @@ enum Calc {
         // The sign its own country writes, where English only has letters.
         let signs = ["RUB": "₽", "UAH": "₴", "KZT": "₸", "TRY": "₺", "ILS": "₪", "INR": "₹", "KRW": "₩", "CNY": "¥", "AED": "AED ", "CHF": "CHF "]
         if let sign = signs[code] { format.currencySymbol = sign }
-        let small = code == "JPY" || code == "KRW"
-        format.maximumFractionDigits = small ? 0 : 2
-        format.minimumFractionDigits = small ? 0 : 2
+        format.maximumFractionDigits = places
+        format.minimumFractionDigits = places
         let said = format.string(from: NSNumber(value: value)) ?? "\(shown(value)) \(code)"
         return said.replacingOccurrences(of: "\u{00A0}", with: " ")
     }

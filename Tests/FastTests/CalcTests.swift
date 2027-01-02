@@ -180,6 +180,30 @@ struct CalcTests {
         #expect(converted("100 usd in usdt")?.copy != "100")
     }
 
+    /// An amount smaller than a cent has its own digits: one won in
+    /// dollars was $0.00, and Return copied 0.
+    @Test func anAmountSmallerThanACentIsNotNothing() {
+        let rates = Rates(kept: false)
+        rates.set(["EUR": 0.9, "KRW": 1500, "VND": 25_000, "JPY": 150, "BTC": 0.00001])
+        func converted(_ words: String) -> Calc.Answer? { Calc.answer(words, now: noon, rates: rates) }
+        #expect(converted("1 krw in usd")?.result == "$0.00067")
+        #expect(converted("1 krw in usd")?.copy == "0.00067")
+        #expect(converted("1 vnd to usd")?.result == "$0.00004")
+        #expect(converted("1 sat in usd")?.result == "$0.001")
+        #expect(converted("0.001 usd in jpy")?.result == "¥0.15")
+        #expect(converted("0.001 usd in eur")?.question == "$0.001")
+        #expect(converted("1 vnd in btc")?.result == "0.0000000004 BTC")
+        #expect(converted("1 vnd in btc")?.copy == "0.0000000004")
+        #expect(converted("0.00999999 usd in eur")?.question == "$0.01")
+        // From a cent up, and nothing at all, as before.
+        #expect(converted("15 krw in usd")?.result == "$0.01")
+        #expect(converted("100 usd in eur")?.result == "€90.00")
+        #expect(converted("1 usd in jpy")?.result == "¥150")
+        #expect(converted("1.003 usd in jpy")?.result == "¥150")
+        #expect(converted("1.003 usd in jpy")?.copy == "150.45")
+        #expect(converted("0 usd in eur")?.result == "€0.00")
+    }
+
     @Test func satoshisNeverInventRatesOrTreatInvalidQuotesAsMoney() async {
         let rates = Rates(kept: false)
         rates.fetch = { nil }
