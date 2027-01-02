@@ -1329,9 +1329,15 @@ final class Extensions: NSObject, ObservableObject {
     /// Whether the extension's worker is up now, rather than asleep until
     /// an event wakes it. For the bench.
     static func workerAwake(_ context: WKWebExtensionContext) -> Bool {
+        worker(of: context) != nil
+    }
+
+    /// The view WebKit runs its worker in, another one at each start: which
+    /// worker this is, not only whether one is up.
+    static func worker(of context: WKWebExtensionContext) -> AnyObject? {
         let key = "_backgroundWebView"
-        guard context.responds(to: NSSelectorFromString(key)) else { return false }
-        return context.value(forKey: key) != nil
+        guard context.responds(to: NSSelectorFromString(key)) else { return nil }
+        return context.value(forKey: key) as AnyObject?
     }
 
     static func backgroundViewForTesting(_ context: WKWebExtensionContext) -> WKWebView? {

@@ -5978,13 +5978,20 @@
   // fresh, locked worker: its field icon said locked while its popup had
   // just been unlocked (Danny Peck, Oct 14 2026). So a worker that called
   // one of these in the last 30 s opens a port to the browser
-  // (ExtensionKeep) every 10 s; one that stops calling goes as before.
-  // YAB_WORKER_KEEP=0: as WebKit does.
+  // (ExtensionKeep) every 10 s; one that stops calling goes once WebKit's
+  // two minutes on that port are up. YAB_WORKER_KEEP=0: as WebKit does.
   if (worker && __YAB_KEEP__ && runtime && typeof runtime.connectNative === "function") {
     // A port of its own each time, the last one let go first: one port
     // held from the start, with a word on it a second before, didn't keep
     // NordPass's worker 30 s past the close of one of its own pages (farm
     // 427630e0); a port added afresh each time did (farm c6223dac).
+    // Both for one reason: when any port of a worker closes, WebKit forgets
+    // all the worker's open ports (WebExtensionContext::removePort), until
+    // the next one opens. So the last port is never closed without another
+    // in its place: closed once the worker went quiet, it left a worker
+    // that still held a port to an app looking as if it had none, let go
+    // 30 s later, its app's host left running, a new one at each start
+    // (#1514).
     let last = 0, said = 0, port = null;
     const say = () => {
       said = Date.now();
@@ -6043,7 +6050,6 @@
     }
     setInterval(() => {
       if (last && Date.now() - last <= 30000) say();
-      else if (port) { try { port.disconnect(); } catch (e) {} port = null; }
     }, 10000);
   }
 

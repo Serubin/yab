@@ -38,6 +38,29 @@ struct ExtensionNativeTests {
         #expect(pipe.stoppedByUs)
     }
 
+    /// A port WebKit leaves reading as connected goes with the worker that
+    /// opened it, one that never posted on it too (#1514).
+    @Test func aWorkersPortGoesWithItsWorker() {
+        var worker: NSObject? = NSObject()
+        let quiet = ExtensionNative.Opener(worker: worker), asked = ExtensionNative.Opener(worker: worker)
+        asked.heard(["__yabNative": "here?"])
+        asked.heard(["hello": 1])
+        #expect(!quiet.gone(now: worker) && !asked.gone(now: worker))
+        // Started over, then let go.
+        #expect(quiet.gone(now: NSObject()) && asked.gone(now: NSObject()))
+        worker = nil
+        #expect(quiet.gone(now: nil) && asked.gone(now: nil))
+    }
+
+    @Test func aPagesPortOutlivesTheWorker() {
+        let worker = NSObject()
+        let page = ExtensionNative.Opener(worker: worker), alone = ExtensionNative.Opener(worker: nil)
+        page.heard(["hello": 1])
+        #expect(!page.gone(now: nil) && !page.gone(now: NSObject()))
+        // Opened with no worker up.
+        #expect(!alone.gone(now: nil) && !alone.gone(now: worker))
+    }
+
     @MainActor @Test func cancelledOneShotStopsItsHost() async throws {
         let pipe = HostPipe(program: URL(fileURLWithPath: "/bin/sleep"), origin: "30")
         let call = Task { try await ExtensionNative.send(["hello": true], using: pipe, timeout: .seconds(60)) }
