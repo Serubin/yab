@@ -131,3 +131,46 @@ import Testing
         #expect(History(file: file).everything().count == 2_510)
     }
 }
+
+/// GitHub #1340: a change waits a second and a half to be written, and
+/// quitting in that time lost it.
+@MainActor struct HistoryQuitTests {
+    private func file(_ id: UUID) -> URL { Store.file("history-" + id.uuidString + ".json") }
+
+    private func remove(_ id: UUID) {
+        try? FileManager.default.removeItem(at: file(id))
+        try? FileManager.default.removeItem(at: file(id).appendingPathExtension("journal"))
+    }
+
+    @Test func quittingWritesTheLastPagesOfEveryProfile() throws {
+        let ids = [UUID(), UUID()]
+        defer { ids.forEach(remove) }
+        let page = URL(string: "https://last.example/page")!
+        for id in ids {
+            History.profile(id).record(page, title: "Last page")
+            #expect(!FileManager.default.fileExists(atPath: file(id).path))
+        }
+        History.saveNow()
+        for id in ids { #expect(History(file: file(id)).title(of: page) == "Last page") }
+        // A page forgotten just before doesn't come back either.
+        for id in ids { History.profile(id).forget("last.example/page") }
+        History.saveNow()
+        for id in ids { #expect(History(file: file(id)).title(of: page) == nil) }
+    }
+
+    /// The queue is held for as long as saveNow runs: it comes back all the
+    /// same, and what it handed over is written once the queue moves again.
+    @Test func aBusyQueueDoesNotHoldTheQuit() throws {
+        let id = UUID()
+        defer { remove(id) }
+        let page = URL(string: "https://last.example/page")!
+        let busy = DispatchSemaphore(value: 0)
+        History.writes.async { busy.wait() }
+        History.profile(id).record(page, title: "Last page")
+        History.saveNow(within: 0.05)
+        #expect(!FileManager.default.fileExists(atPath: file(id).path))
+        busy.signal()
+        History.writes.sync {}
+        #expect(History(file: file(id)).title(of: page) == "Last page")
+    }
+}

@@ -180,7 +180,7 @@ final class History: ObservableObject {
 
     static var current: History { BrowserWindows.shared.activeBrowser?.history ?? shared }
     static let anyIndexReady = PassthroughSubject<History, Never>()
-    private static let writes = DispatchQueue(label: "yab.history", qos: .utility)
+    static let writes = DispatchQueue(label: "yab.history", qos: .utility)
     /// Changed in place: an observer that read `oldValue` would copy the
     /// whole dictionary, tens of thousands of places brought in from
     /// another browser, on the main thread at every page load.
@@ -1712,6 +1712,22 @@ final class History: ObservableObject {
         await withCheckedContinuation { continuation in
             persist { continuation.resume() }
         }
+    }
+
+    /// Quitting: the places whose delayed write hasn't come yet, written
+    /// now, and a write already on its way waited for. Not for longer than
+    /// `limit`: a disk that doesn't answer never holds the quit.
+    static func saveNow(within limit: TimeInterval = 2) {
+        for history in [shared] + profiles.values {
+            guard let waiting = history.pendingSave else { continue }
+            waiting.cancel()
+            history.pendingSave = nil
+            history.persist()
+        }
+        // The queue is serial: once this has run, everything before it has.
+        let last = DispatchWorkItem {}
+        writes.async(execute: last)
+        _ = last.wait(timeout: .now() + limit)
     }
 
     /// Somewhere to start on the first day, before there is any history to go
