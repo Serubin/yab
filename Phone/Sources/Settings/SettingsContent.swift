@@ -321,7 +321,7 @@ struct SettingsContent {
             ])]
         case .search:
             let selection = store.searchSelection
-            return [SettingsSectionModel(id: "search", title: "Search Engine", rows: store.searchEngines.map { engine in
+            let sections = [SettingsSectionModel(id: "search", title: "Search Engine", rows: store.searchEngines.map { engine in
                 let name = engine == .custom ? store.customSearchSelection.name : engine.title
                 return choice("search.engine.\(engine.rawValue)", name, selection.engine == engine) { store.chooseSearchEngine(engine) }
             }, footer: selection.fallbackNote ?? "Type a web address to open a page, or words to search \(selection.name). This choice is kept on this iPhone; your Mac's setting is unchanged."),
@@ -335,13 +335,19 @@ struct SettingsContent {
                 SettingsRowModel(id: "search.offersTask", icon: .face, title: "Task for \(store.agent.name)", value: nil,
                                  kind: .toggle(Binding(get: { store.offersTask }, set: { store.offersTask = $0 }))),
             ], footer: "Rows shown under the search as you type. Your Mac's Settings › Field sets them until you change them here.")]
+            return store.aiEnabled ? sections : Array(sections.prefix(1))
         case .tabs:
             return [SettingsSectionModel(id: "tabs", title: nil, rows: [
                 row("today", .glyph(.squareBehindSquare1), "Today", todayValue, .page(.today)),
                 row("privateTabs", .glyph(.incognito), "Private Tabs", privateTabsValue, .page(.privateTabs)),
             ], footer: "Pins, kept tabs, folders and Today belong to their space.")]
         case .ai:
-            return [SettingsSectionModel(id: "ai.answers", title: "Answers", rows: [
+            let enabled = SettingsSectionModel(id: "ai.enabled", title: nil, rows: [
+                SettingsRowModel(id: "ai.enabled", icon: .glyph(.sparkle), title: "Enable AI", value: nil,
+                                 kind: .toggle(Binding(get: { store.aiEnabled }, set: { store.aiEnabled = $0 }))),
+            ], footer: "Turn off AI answers, suggestions and new tasks on this iPhone. Your chats and provider choices are kept. This does not change your Mac.")
+            guard store.aiEnabled else { return [enabled] }
+            return [enabled, SettingsSectionModel(id: "ai.answers", title: "Answers", rows: [
                 row("aboutPage", .glyph(.sparkle), "About a page", pageAnswersValue, .page(.aboutPage)),
                 row("everythingElse", .face, "Everything else", everythingElseValue, .page(.everythingElse)),
                 row("agent", .face, "Agent", agentValue, .page(.agent)),
@@ -500,7 +506,7 @@ struct SettingsContent {
                     SettingsRowModel(id: "today.state", icon: .glyph(.squareBehindSquare1), title: "Today", value: todayValue, kind: .info),
                     SettingsRowModel(id: "today.autoClear", icon: .glyph(.broom), title: "Clear after 12 hours", value: nil,
                                      kind: .toggle(Binding(get: { store.autoClearToday }, set: { store.autoClearToday = $0 }))),
-                ], footer: "Clear removes only inactive tabs created on this iPhone with verified safe pages. The page in front, pins, kept tabs, drafts, media, tasks, shared and unverified pages stay. Undo is available for 6 seconds. Automatic Clear checks actual activity after 12 hours when Yab returns or you change spaces; it does not clear unknown Mac tabs."),
+                ], footer: "Tabs you haven’t used for 12 hours close when you come back to Yab or change spaces. The page in front, pins, kept tabs, unfinished forms and playing media stay, and so do your Mac’s tabs. Undo is there for 6 seconds."),
                 SettingsSectionModel(id: "today.mac", title: nil, rows: [
                     SettingsRowModel(id: "today.macTabs", icon: .glyph(.macbook), title: "Your Mac’s Tabs", value: nil,
                                      kind: .toggle(Binding(get: { store.macTabs }, set: { store.macTabs = $0 }))),

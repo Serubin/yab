@@ -47,7 +47,7 @@ final class PagingCrashTests: XCTestCase {
 
     func testRapidAndShortPublicSwipesKeepRealPageAndTouchesAlive() throws {
         launch()
-        try exercise(order: [0,1,2,3,4], initial: 2)
+        try exercise(order: [4,3,2,1,0], initial: 2)
         XCTAssertTrue(wait { self.savedCurrent() == "paging.2" })
         let data = try Data(contentsOf: folder.appendingPathComponent("profile.json"))
         let profile = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
@@ -68,7 +68,7 @@ final class PagingCrashTests: XCTestCase {
     func testRapidAndShortPrivateSwipesKeepPrivatePagesTransient() throws {
         launch(privateAuthentication: "off")
         for index in [10,11,12] { openPrivate(index) }
-        try exercise(order: [12,11,10], initial: 0)
+        try exercise(order: [10,11,12], initial: 2)
         let data = try Data(contentsOf: folder.appendingPathComponent("profile.json"))
         let text = String(decoding: data, as: UTF8.self)
         for index in [10,11,12] {
@@ -86,12 +86,22 @@ final class PagingCrashTests: XCTestCase {
         app.launchEnvironment = ["YAB_TEST": "1", "YAB_HAPTICS_SILENT": "1"]
         app.terminate()
         app.launch()
-        let notNow = app.buttons["welcome.skip"]
+        let notNow = app.buttons["welcome.start"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 10))
         app.passWelcome()
         let input = app.textFields["field.input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertTrue(app.closeField(), "the welcome's New Tab field stayed over the page")
+        // The first run ends with no tab in front: the profile's tab waits in
+        // the stack, in its held menu.
+        let stack = app.buttons["chrome.plus"]
+        XCTAssertTrue(wait { stack.isHittable && stack.label == "Previous tab, Swipe page 2" }, "the stack offers \(stack.label)")
+        stack.press(forDuration: 0.8)
+        let first = app.buttons["chrome.menu.tab.paging.2"]
+        // On a loaded Mac UIKit can miss the first hold.
+        if !first.waitForExistence(timeout: 3) { stack.press(forDuration: 1.2) }
+        XCTAssertTrue(first.waitForExistence(timeout: 5), "the stack's menu has no page 2")
+        first.tap()
         XCTAssertTrue(app.webViews.staticTexts["Swipe page 2"].waitForExistence(timeout: 15))
     }
 

@@ -349,6 +349,70 @@ final class TabStackTests: XCTestCase {
         XCTAssertEqual(app.browser.spaces, before, "Done keeps the selected kept page too")
     }
 
+    func testTheGroundTurnsAllTabsThroughTheSpacesAsPages() async throws {
+        let app = try mira()
+        app.browser.showSpace("work")
+        let stack = TabStack.of(app)
+        stack.openGallery()
+        let pages = stack.galleryPages
+        let at = try XCTUnwrap(pages.firstIndex(of: "work"))
+        let way = at + 1 < pages.count ? 1 : -1
+        let beside = pages[at + way]
+        XCTAssertNotEqual(beside, NewTabPager.chatsPage, "the test needs a space beside Work")
+        stack.scrollGallery(to: 0)
+        stack.settleScroll(0)
+        // A short pull shows the space beside and goes back.
+        stack.pageGallery(by: CGFloat(way) * 0.1)
+        XCTAssertEqual(stack.pageOffset, CGFloat(way) * 0.1, accuracy: 0.001)
+        XCTAssertEqual(stack.restingGallery(beside)?.space, beside)
+        stack.settlePage(thrown: CGFloat(way) * 0.1)
+        XCTAssertEqual(stack.gallery?.space, "work")
+        XCTAssertEqual(stack.pageOffset, 0)
+        // Carried far enough, the space beside is the one shown, where its deck stood.
+        let coming = try XCTUnwrap(stack.restingGallery(beside))
+        stack.pageGallery(by: CGFloat(way) * 0.3)
+        stack.settlePage(thrown: CGFloat(way) * 0.3)
+        XCTAssertEqual(stack.gallery, coming)
+        XCTAssertEqual(app.browser.spaceID, beside)
+        XCTAssertEqual(stack.pageOffset, 0)
+        // Work comes back as it was left, on its oldest card.
+        stack.selectGallerySpace("work")
+        XCTAssertEqual(stack.gallery?.focus, 0)
+        // Past the last space the decks resist and stay.
+        let last = try XCTUnwrap(pages.last)
+        stack.selectGallerySpace(last)
+        stack.pageGallery(by: 1)
+        XCTAssertEqual(stack.pageOffset, Metrics.TabGallery.spaceResist, accuracy: 0.001)
+        stack.settlePage(thrown: 1)
+        XCTAssertEqual(stack.gallery?.space, last)
+        XCTAssertEqual(stack.pageOffset, 0)
+        // Chats is the page before the first space: All Tabs shows it in
+        // place, keeps its space, and turns back the same way.
+        stack.selectGallerySpace(pages[1])
+        stack.pageGallery(by: -0.3)
+        stack.settlePage(thrown: -0.3)
+        XCTAssertTrue(stack.galleryOnChats)
+        XCTAssertEqual(stack.gallery?.space, pages[1])
+        XCTAssertEqual(stack.pageOffset, 0)
+        stack.pageGallery(by: -1)
+        XCTAssertEqual(stack.pageOffset, -Metrics.TabGallery.spaceResist, accuracy: 0.001)
+        stack.settlePage(thrown: -1)
+        XCTAssertTrue(stack.galleryOnChats)
+        stack.pageGallery(by: 0.3)
+        stack.settlePage(thrown: 0.3)
+        XCTAssertFalse(stack.galleryOnChats)
+        XCTAssertEqual(stack.gallery?.space, pages[1])
+        // From Chats the capsule goes to any space, and Done closes on the gallery's own.
+        XCTAssertTrue(stack.showGalleryChats())
+        XCTAssertTrue(stack.selectGallerySpace(last))
+        XCTAssertFalse(stack.galleryOnChats)
+        XCTAssertEqual(app.browser.spaceID, last)
+        stack.showGalleryChats()
+        stack.chooseFront()
+        XCTAssertFalse(stack.galleryOnChats)
+        XCTAssertEqual(app.browser.spaceID, last)
+    }
+
     func testPhoneGalleryContainsOnlyMobileTodayAndPreservesKeptTabs() async throws {
         let app = try mira()
         let stack = TabStack.of(app)
@@ -464,6 +528,46 @@ final class TabStackTests: XCTestCase {
         let gone = await until { stack.gallery == nil }
         XCTAssertTrue(gone)
         XCTAssertEqual(app.surfaces.chromeOpacity, 1)
+    }
+
+    /// Register 3424: a chat card on All Tabs' Chats page froze the app. Its
+    /// cover is presented from that page, and the chat surface it opens used
+    /// to take All Tabs away under it, the cover's presenter with it: the
+    /// cover stood with nothing to dismiss it. All Tabs now stays under the
+    /// chat, which closes back into its card; a link out of it still leaves
+    /// the tab in front.
+    func testAChatOpenedFromAllTabsChatsStandsOverItAndClosesBackIntoIt() async throws {
+        let app = try mira()
+        let stack = TabStack.of(app)
+        await turn()
+        stack.openGallery()
+        XCTAssertTrue(stack.showGalleryChats())
+        XCTAssertTrue(stack.galleryOnChats)
+        let id = try XCTUnwrap(app.chats.listed.first?.id)
+        app.openChatFromSpaces(id)
+        let page = try XCTUnwrap(app.chatSheet.page, "the card didn't open its chat's cover")
+        XCTAssertNotNil(app.surfaces.chat)
+        await turn()
+        XCTAssertNotNil(stack.gallery, "All Tabs, the cover's presenter, went from under the chat")
+        XCTAssertTrue(stack.galleryOnChats, "All Tabs left its Chats page under the chat")
+        XCTAssertEqual(app.chatSheet.page, page)
+        // ‹: back into its card, All Tabs on Chats as it was.
+        app.closeChatPage(page)
+        await turn()
+        XCTAssertNil(app.chatSheet.page)
+        XCTAssertNil(app.surfaces.chat)
+        XCTAssertFalse(app.chatSheet.shown)
+        XCTAssertNotNil(stack.gallery, "the chat didn't close back into All Tabs")
+        XCTAssertTrue(stack.galleryOnChats)
+        // A link out of the chat: the cover goes and the tab is in front.
+        app.openChatFromSpaces(id)
+        XCTAssertNotNil(app.chatSheet.page)
+        await turn()
+        XCTAssertNotNil(stack.gallery)
+        app.closeSheet()
+        let gone = await until { stack.gallery == nil }
+        XCTAssertTrue(gone, "All Tabs stayed over the link's tab")
+        XCTAssertNil(app.chatSheet.page)
     }
 
     // MARK: - Arc's look, measured (Metrics.TabGallery, TabGalleryTiming)

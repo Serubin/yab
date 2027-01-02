@@ -148,17 +148,17 @@ final class BottomTabSwipeTests: XCTestCase {
 
     func testCapturedSidePanRejectsChangedSpaceAndPrivateCurtainWithoutSelectingItsOldNeighbor() async throws {
         let (app, gestures, pan, _, plus) = try await host(privately: true)
-        try begin(gestures, pan: pan, view: plus, translation: CGPoint(x: -20, y: 0))
-        XCTAssertNotNil(app.surfaces.pageSwipe); XCTAssertEqual(app.surfaces.pageSwipe?.offset, -20)
+        try begin(gestures, pan: pan, view: plus, translation: CGPoint(x: 20, y: 0))
+        XCTAssertNotNil(app.surfaces.pageSwipe); XCTAssertEqual(app.surfaces.pageSwipe?.offset, 20)
         app.privateLock.willResignActive()
         XCTAssertTrue(app.privateContentBlocked)
-        gestures.follow(.ended, translation: CGPoint(x: -240, y: 0), velocity: CGPoint(x: -1000, y: 0))
+        gestures.follow(.ended, translation: CGPoint(x: 240, y: 0), velocity: CGPoint(x: 1000, y: 0))
         XCTAssertEqual(app.browser.tab?.id, "one"); XCTAssertNil(app.surfaces.pageSwipe)
         app.privateLock.didBecomeActive()
-        try begin(gestures, pan: pan, view: plus, translation: CGPoint(x: -20, y: 0))
-        XCTAssertNotNil(app.surfaces.pageSwipe); XCTAssertEqual(app.surfaces.pageSwipe?.offset, -20)
+        try begin(gestures, pan: pan, view: plus, translation: CGPoint(x: 20, y: 0))
+        XCTAssertNotNil(app.surfaces.pageSwipe); XCTAssertEqual(app.surfaces.pageSwipe?.offset, 20)
         app.browser.showSpace("other")
-        gestures.follow(.ended, translation: CGPoint(x: -240, y: 0), velocity: CGPoint(x: -1000, y: 0))
+        gestures.follow(.ended, translation: CGPoint(x: 240, y: 0), velocity: CGPoint(x: 1000, y: 0))
         XCTAssertEqual(app.browser.spaceID, "other"); XCTAssertEqual(app.browser.tab?.id, "other")
         XCTAssertNil(app.surfaces.pageSwipe); XCTAssertNil(app.surfaces.field)
     }
@@ -168,7 +168,7 @@ final class BottomTabSwipeTests: XCTestCase {
         Motion.disabled = false
         let pager = Pager.of(app)
         XCTAssertFalse(Motion.reduced, "this case requires the actual native spring rather than a reduced-motion immediate completion")
-        pager.start(); pager.follow(by: -200); pager.finish(-200, velocity: -600)
+        pager.start(); pager.follow(by: 200); pager.finish(200, velocity: 600)
         XCTAssertNotNil(app.surfaces.pageSwipe, "the production spring must still own its asynchronous completion")
         app.browser.showSpace("other")
         let returned = await until { app.surfaces.pageSwipe == nil }

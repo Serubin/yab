@@ -66,4 +66,34 @@ struct ChildExitTests {
         #expect(ChromiumProcess.helperEnd(endedBy: nil, exit: ChildExit.End(status: 1, reason: .exit), starting: true) == (.notStarted, 1))
         #expect(ChromiumProcess.helperEnd(endedBy: nil, exit: nil, starting: true) == (.notStarted, nil))
     }
+
+    /// Pages waiting on a helper that crashed while its engine loaded were
+    /// left with "YabCore did not start": it is started once more, no more.
+    @MainActor @Test func aHelperThatCrashesAsItStartsIsStartedOnceMore() async throws {
+        #expect(try await starts(of: "kill -SEGV $$") == 2)
+    }
+
+    /// Its own refusal, or someone ending it, is not asked again.
+    @MainActor @Test func aHelperThatRefusesOrIsEndedIsNotStartedAgain() async throws {
+        #expect(try await starts(of: "exit 2") == 1)
+        #expect(try await starts(of: "kill -TERM $$") == 1)
+    }
+
+    /// How often a stand-in helper with this script was run before its pages got their answer.
+    @MainActor private func starts(of script: String) async throws -> Int {
+        let app = FileManager.default.temporaryDirectory.appendingPathComponent("again-" + UUID().uuidString)
+        let folder = app.appendingPathComponent("Contents/Frameworks/YabCore.app/Contents/MacOS")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let runs = app.appendingPathComponent("runs"), helper = folder.appendingPathComponent("YabCore")
+        try "#!/bin/sh\necho run >> '\(runs.path)'\n\(script)\n".write(to: helper, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
+        let before = ProcessInfo.processInfo.environment["YAB_TEST_CEF_APP"]
+        setenv("YAB_TEST_CEF_APP", app.path, 1)
+        defer {
+            if let before { setenv("YAB_TEST_CEF_APP", before, 1) } else { unsetenv("YAB_TEST_CEF_APP") }
+            try? FileManager.default.removeItem(at: app)
+        }
+        await #expect(throws: YabCoreError.self) { _ = try await ChromiumProcess().connection() }
+        return try String(contentsOf: runs, encoding: .utf8).split(separator: "\n").count
+    }
 }

@@ -1354,6 +1354,9 @@ final class Share: ObservableObject {
 extension Browser {
     /// A question from a page's getDisplayMedia (ShareScript.page).
     func shareAsked(_ tab: Tab, _ body: [String: Any], _ frame: PageFrame) {
+        // Whether the page lets this frame capture the screen, as the engine
+        // counts it: the bridge's word, never the page's (share-bridge.js).
+        let capture = body["capture"] as? Bool == true
         switch body["kind"] as? String {
         case "ask":
             guard let token = body["token"] as? String else { return }
@@ -1369,9 +1372,10 @@ extension Browser {
                 return shareOwn(tab, frame: frame, token: token, most: most, label: grant.label, source: grant.source,
                                 recorder: grant.extensionName)
             }
-            // The page's own frames only, just after your click or key in its
-            // tab or in a window it draws (RelayGuard, shareHand).
-            guard let (hand, pressed) = shareHand(frame, on: tab) else { return shareAnswer(tab, frame, token, ["choice": "cancel"]) }
+            // The page's own frames, or one it lets capture the screen, just
+            // after your click or key in its tab or in a window it draws
+            // (RelayGuard, shareHand).
+            guard let (hand, pressed) = shareHand(frame, on: tab, capture: capture) else { return shareAnswer(tab, frame, token, ["choice": "cancel"]) }
             let host = frame.origin.host.isEmpty ? (tab.address?.host() ?? "This page") : frame.origin.host
             let picker = SharePicker(token: token, frame: frame, host: host, audio: body["audio"] as? Bool ?? false)
             let wide = body["width"] as? Double ?? 0, tall = body["height"] as? Double ?? 0
@@ -1407,12 +1411,12 @@ extension Browser {
         case "stop":
             if let id = body["id"] as? String { Share.shared.end(id, tellPage: false) }
         case "key":
-            guard let id = body["id"] as? String, RelayGuard.ownFrame(frame, of: tab),
+            guard let id = body["id"] as? String, RelayGuard.shareFrame(frame, of: tab, capture: capture),
                   let session = Share.shared.sessions[id], session.caller === tab else { return }
             session.feed?.key()
         case "fallback":
             Share.shared.note("fallback asked")
-            guard let id = body["id"] as? String, let token = body["token"] as? String, RelayGuard.ownFrame(frame, of: tab),
+            guard let id = body["id"] as? String, let token = body["token"] as? String, RelayGuard.shareFrame(frame, of: tab, capture: capture),
                   let session = Share.shared.sessions[id], session.caller === tab, session.source != nil,
                   session.token == token else { return Share.shared.note("fallback refused") }
             if case .tab = session.source {
@@ -1427,10 +1431,10 @@ extension Browser {
                 shareSystem(tab, frame: session.frame, token: token)
             }
         case "started":
-            guard let id = body["id"] as? String, RelayGuard.ownFrame(frame, of: tab) else { return }
+            guard let id = body["id"] as? String, RelayGuard.shareFrame(frame, of: tab, capture: capture) else { return }
             Share.shared.add(Share.Session(id: id, caller: tab, browser: self, frame: frame, source: nil))
         case "native":
-            guard let id = body["id"] as? String, RelayGuard.ownFrame(frame, of: tab),
+            guard let id = body["id"] as? String, RelayGuard.shareFrame(frame, of: tab, capture: capture),
                   let session = Share.shared.sessions[id], session.native, session.caller === tab else { return }
             nativeStarted(session, stay: body["stay"] as? Bool ?? false)
         default:
@@ -1446,8 +1450,8 @@ extension Browser {
     /// for getDisplayMedia; Yab asks one, and finds it where it was made.
     /// A Document Picture-in-Picture window's click counts as its page's,
     /// as a Chromium browser hands its activation to the opener; the box stays on the tab.
-    func shareHand(_ frame: PageFrame, on tab: Tab) -> (RelayGuard.Hand, Tab?)? {
-        guard RelayGuard.ownFrame(frame, of: tab) else { return nil }
+    func shareHand(_ frame: PageFrame, on tab: Tab, capture: Bool = false) -> (RelayGuard.Hand, Tab?)? {
+        guard RelayGuard.shareFrame(frame, of: tab, capture: capture) else { return nil }
         if let hand = RelayGuard.take(tab.builtPage) { return (hand, nil) }
         for window in everyTab + outside where window !== tab && RelayGuard.drawn(window, by: tab) {
             if let hand = RelayGuard.take(window.builtPage) { return (hand, window) }

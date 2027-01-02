@@ -156,7 +156,7 @@ final class FieldCloseTests: XCTestCase {
         app.launchEnvironment = ["YAB_TEST": "1", "YAB_HAPTICS_SILENT": "1"]
         app.terminate()
         app.launch()
-        let notNow = app.buttons["welcome.skip"]
+        let notNow = app.buttons["welcome.start"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 10))
         app.passWelcome()
         XCTAssertTrue(app.textFields["field.input"].waitForExistence(timeout: 5))

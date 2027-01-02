@@ -12,7 +12,7 @@ final class WatchdogPersistenceTests: XCTestCase {
         let browser = BrowserStore(world: World(name: "owned", space: space.id, spaces: [space]))
         let ledger = TabActivityProfile(profile: profile)
         for tab in tabs {
-            ledger.put(.init(space: space.id, address: tab.url, last: .now, localOnly: true), for: tab, space: space)
+            ledger.put(.init(space: space.id, address: tab.url, last: .now), for: tab, space: space)
         }
         ledger.save(browser: browser)
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appendingPathComponent("tab-activity.json").path),

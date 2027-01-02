@@ -76,11 +76,11 @@ extension Browser {
             // Read both the browser's policy and the live frame before invoking it.
             guard let site = SiteNotices.origin(webKit: origin), SiteNotices.said(site) == true else { finish(nil, "Allow this site's notifications before emulating Push."); return true }
             var permissionFailed = false
-            wire("application.notificationPermission", ["origin": origin], failed: { error in permissionFailed = true; finish(nil, error) }) { value in
+            wire("application.notificationPermission", ["origin": origin], failed: { error in permissionFailed = true; finish(nil, error) }) { [weak self] value in
                 guard !permissionFailed else { return }
                 let permission = (value as? String).flatMap(DevWorkbench.parse) as? String ?? value as? String
                 guard permission == "granted" else { finish(nil, "Allow this site's notifications before emulating Push."); return }
-                DevApplicationPlatform.push(web, scope: scope, payload: params["payload"] as? String ?? "") { [weak self] processed, error in
+                DevApplicationPlatform.push(web, scope: scope, payload: params["payload"] as? String ?? "") { processed, error in
                     if let app = self?.workbench?.application, app.recordingEvents {
                         app.events.append(["kind": "Push emulation", "origin": origin, "scope": scope, "payload": String((params["payload"] as? String ?? "").prefix(4000)), "time": Date().timeIntervalSince1970 * 1000, "processed": processed ?? false])
                         if app.events.count > 2000 { app.events.removeFirst(app.events.count - 2000) }

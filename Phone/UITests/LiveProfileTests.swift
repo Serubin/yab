@@ -50,7 +50,7 @@ final class LiveProfileTests: XCTestCase {
         // then close the New Tab field it opens before touching the page:
         // by its ✕, since New Tab's spaces fill the screen around the field
         // and a tap beside it lands on a row.
-        let notNow = app.buttons["welcome.skip"]
+        let notNow = app.buttons["welcome.start"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 10))
         app.passWelcome()
         XCTAssertTrue(wait { !app.alerts["welcome"].exists })
@@ -180,14 +180,14 @@ final class LiveProfileTests: XCTestCase {
         let vertical = plateCenter()
         vertical.press(forDuration: 0.05, thenDragTo: vertical.withOffset(CGVector(dx: 0, dy: -160)),
                        withVelocity: .slow, thenHoldForDuration: 0.05)
-        XCTAssertTrue(wait { app.descendants(matching: .any)["newtab.spaces"].exists },
-                      "an upward folded-plate gesture must bring the spaces")
+        XCTAssertTrue(wait { app.descendants(matching: .any)["tabs.gallery"].exists },
+                      "an upward folded-plate gesture must bring All Tabs")
         XCTAssertEqual(savedTab()?["id"] as? String, id)
         XCTAssertEqual(savedURL(), url.absoluteString)
         let after = try XCTUnwrap(savedNavigation(id))
         XCTAssertEqual(after.urls, before.urls)
         XCTAssertEqual(after.index, before.index)
-        record(app.screenshot(), name: "Folded upward movement brought the spaces over the same page")
+        record(app.screenshot(), name: "Folded upward movement brought All Tabs over the same page")
     }
 
     private func checkFoldedAddressTap(isPrivate: Bool) throws {

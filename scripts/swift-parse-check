@@ -4,6 +4,17 @@
 # needs no build, and reads the staged content, not the working copy.
 # Types are not checked: a call that no longer fits its callee still waits
 # for a build (./farm build --low). Skip once with YAB_SKIP_PARSE=1.
+# Daily never takes the optional local skip path. The worker receives
+# only a manifest and must parse every file, including renamed sources.
+if [ "${1:-}" = --daily-worker ]; then
+  exec python3 -B scripts/daily/parse_swift.py --worker "$2"
+fi
+if [ "${YAB_DAILY_CLIENT:-}" = 1 ]; then
+  root="$(git rev-parse --show-toplevel)" || exit 1
+  base=""
+  if [ "${1:-}" = --base ]; then base="${2:?missing base}"; fi
+  exec /opt/homebrew/bin/python3 -B "$root/scripts/daily/parse_swift.py" "$base"
+fi
 [ "$YAB_SKIP_PARSE" = 1 ] && exit 0
 root="$(git rev-parse --show-toplevel)" || exit 0
 # --base REF (CI): the .swift files this branch changed since REF, as

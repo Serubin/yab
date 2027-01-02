@@ -340,13 +340,63 @@ enum Spaces {
 
     /// Every space in its kept order, the first one made on the spot, on
     /// top, if there is no list yet.
-    static func read() -> [Space] {
+    static func read() -> [Space] { reading().spaces }
+
+    /// The list is there and can't be read: `read` gives what is known of
+    /// it. Unless that is all of it (`good`), sync is told nothing about
+    /// spaces or their tabs meanwhile.
+    private(set) static var unreadable = false
+    /// The list as last read or written in this run, whole. A test empties
+    /// it to stand at a launch.
+    static var good: [Space]?
+    /// What was written while the list couldn't be read, beside it (named
+    /// as a row's, Session.waiting). `whole`: every space there is, in
+    /// place of the list last changed at this time; missing for one with
+    /// only what was made since.
+    private struct Beside: Codable {
+        var spaces: [Space]
+        var whole: Double?
+        /// The spaces the list had, of a whole one. Were it changed since
+        /// by a Yab that knows nothing of this file, one of them no longer
+        /// in it was deleted there, not made here.
+        var had: [UUID]?
+    }
+    /// `had` of the list that can't be read now.
+    private static var had: [UUID]?
+    /// Where the next one goes, while the list can't be read.
+    private static var to: URL?
+    /// Files beside the list whose spaces are in it, gone with its next
+    /// write that comes through.
+    private static var joined: [URL] = []
+    private static var looked = false
+
+    /// What a relaunch forgets, for tests.
+    static func relaunched() {
+        good = nil
+        unreadable = false
+        to = nil
+        had = nil
+        joined = []
+        looked = false
+    }
+
+    static func reading() -> (spaces: [Space], readable: Bool) {
         glazeOnce()
         // Pending manual deletions can still have rows until finishErasing.
         let pending = (Store.settings.stringArray(forKey: "spaces.erasing-soon") ?? [])
             .compactMap { $0.split(separator: ":").first.flatMap { UUID(uuidString: String($0)) } }
         let excluded = Set(pending).union([Space.pinsID, Space.mailID])
-        var saved = SpaceRecovery.read(at: file, excluding: excluded) ?? []
+        let list = SpaceRecovery.read(at: file, excluding: excluded)
+        if list == nil, SpaceRecovery.unreadable(at: file) {
+            // Taken for a new Mac's, Personal alone, it was saved over and
+            // every other space went from every device.
+            let since = hold()
+            let known = good ?? since ?? [Space(id: Space.firstID, name: "Personal", icon: "🏠", ownSignIns: false)]
+            routes = routing(known)
+            sharing = Set(known.filter { !$0.ownSignIns }.map(\.id))
+            return (known, good != nil)
+        }
+        var saved = rejoined(list ?? [])
         // Brought in before they could be one: joined now, and what each
         // has so far kept (`healLinked`).
         let joined = link(&saved)
@@ -365,8 +415,82 @@ enum Spaces {
             }
             write(saved)
         }
-        if !saved.isEmpty { return saved }
-        return [Space(id: Space.firstID, name: "Personal", icon: "🏠", ownSignIns: false)]
+        good = saved.isEmpty ? nil : saved
+        if !saved.isEmpty { return (saved, true) }
+        return ([Space(id: Space.firstID, name: "Personal", icon: "🏠", ownSignIns: false)], true)
+    }
+
+    private static func besides() -> (files: [URL], read: [(url: URL, value: Beside)]) {
+        let files = Session.waiting(file)
+        return (files, files.compactMap { url in
+            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(Beside.self, from: $0) }.map { (url, $0) }
+        })
+    }
+
+    /// The list can't be read: where to write meanwhile, and what an
+    /// earlier run left there, whole again when it was.
+    private static func hold() -> [Space]? {
+        RowRecovery.soon()
+        if !unreadable { had = good?.map(\.id) }
+        unreadable = true
+        let beside = besides(), at = Session.changed(file)
+        if to == nil { to = Session.waitingNext(file, after: beside.files, read: beside.read.map(\.url)) }
+        guard !beside.read.isEmpty else { return nil }
+        let since = joining([], beside.read.map(\.value), changed: at)
+        if good == nil, beside.read.contains(where: { replaces($0.value, at) }) { good = since }
+        if had == nil { had = beside.read.last { replaces($0.value, at) }?.value.had }
+        return since
+    }
+
+    private static func replaces(_ beside: Beside, _ changed: Double?) -> Bool {
+        beside.whole.map { changed == nil || $0 == changed } ?? false
+    }
+
+    /// The list with what was written beside it: the last whole one in its
+    /// place, and the spaces made since after its own. The Personal shown
+    /// for want of a list is none of them, unless it has tabs.
+    private static func joining(_ list: [Space], _ parts: [Beside], changed: Double?) -> [Space] {
+        var out = parts.last { replaces($0, changed) }?.spaces ?? list
+        let known = Set(parts.flatMap { $0.had ?? [] })
+        for space in parts.flatMap(\.spaces) where !known.contains(space.id) && !out.contains(where: { $0.id == space.id }) {
+            if space.isFirst, !out.isEmpty, Session.read(space: space.id).tabs.isEmpty { continue }
+            out.append(space)
+        }
+        return out
+    }
+
+    /// The list reads again, or for the first time in this run: with what
+    /// was written beside it. Those files go only once it is on disk.
+    private static func rejoined(_ list: [Space]) -> [Space] {
+        let was = unreadable
+        unreadable = false
+        to = nil
+        if was {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: changed, object: nil)
+                NotificationCenter.default.post(name: RowRecovery.back, object: nil)
+            }
+        }
+        guard was || !looked else { return list }
+        looked = true
+        let read = besides().read
+        guard !read.isEmpty else { return list }
+        let out = joining(list, read.map(\.value), changed: Session.changed(file))
+        joined = read.map(\.url)
+        // Refused by the disk, it is joined again the next time.
+        if out == list || save(out, file) { settledBeside() } else { looked = false }
+        return out
+    }
+
+    private static func settledBeside() {
+        joined.forEach { try? FileManager.default.removeItem(at: $0) }
+        joined = []
+    }
+
+    private static func save(_ spaces: [Space], _ file: URL) -> Bool {
+        guard let data = try? JSONEncoder().encode(spaces) else { return false }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return (try? data.write(to: file, options: .atomic)) != nil
     }
 
     /// Spaces on when nothing says either way: the settings gone while the
@@ -411,10 +535,21 @@ enum Spaces {
     private static var glazed = false
 
     static func write(_ spaces: [Space]) {
-        guard SpaceRecovery.preserveInvalid(at: file) else { return }
-        guard let data = try? JSONEncoder().encode(spaces) else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
+        if unreadable || !SpaceRecovery.preserveInvalid(at: file) {
+            _ = hold()
+            if let to {
+                let beside = Beside(spaces: spaces, whole: good == nil ? nil : Session.changed(file), had: good == nil ? nil : had)
+                let read = besides().read.map(\.url)
+                if let data = try? JSONEncoder().encode(beside), (try? data.write(to: to, options: .atomic)) != nil {
+                    // It has what the earlier ones that read had.
+                    for url in read where url != to { try? FileManager.default.removeItem(at: url) }
+                }
+            }
+            if good != nil { good = spaces }
+        } else {
+            if save(spaces, file) { settledBeside() }
+            good = spaces
+        }
         routes = routing(spaces)
         sharing = Set(spaces.filter { !$0.ownSignIns }.map(\.id))
         NotificationCenter.default.post(name: changed, object: nil)
@@ -1353,6 +1488,24 @@ extension Browser {
     }
 
     // MARK: a tab to another space
+
+    /// The tab's menu, the Tabs menu, ⌃⇧1 to ⌃⇧9 and the command field, one
+    /// way: with the tab on screen among them the window goes with it, and
+    /// nothing needs saying; others are sent, and the corner says where.
+    /// `moved`: once the tabs have gone, before the window follows.
+    func sendTabs(_ picked: [Tab], to target: UUID, follow asked: Bool? = nil, moved done: () -> Void = {}) {
+        let follow = asked ?? picked.contains { $0.id == activeID }
+        let front = active
+        let there = target != spaceID && front.map { pinnedAlready($0, in: target) } ?? false
+        let moved = moveTabs(picked, to: target, say: !follow)
+        done()
+        guard follow, moved != nil || there else { return }
+        switchSpace(to: target)
+        // Separate sign-ins replace the moved tab. Follow the arrival
+        // returned by the transfer, rather than the old tab's id.
+        let arrived = moved?.tabs.first { $0.original == front?.id }?.now ?? (there ? front : nil)
+        if let arrived, tabs.contains(where: { $0 === arrived }) { select(arrived) }
+    }
 
     /// ⌃⇧1 to ⌃⇧9, the tab's menu, a tab let go over a space in the tray:
     /// the tabs picked, the other half of a pair with its half, into

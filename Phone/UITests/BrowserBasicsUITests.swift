@@ -59,6 +59,22 @@ final class BrowserBasicsUITests: XCTestCase {
         record(app, "links page after its calls went to iOS")
     }
 
+    /// The owner's case (2026-11-14): an email's tracked link, tapped in
+    /// another app, comes to Yab and redirects twice to an App Store page.
+    /// As in the system browser, the App Store takes it (YAB_OPEN_JOURNAL records
+    /// "store <address>" instead of leaving the app); its web page never
+    /// loads in Yab.
+    func testALinkFromAnotherAppThatRedirectsToTheAppStoreOpensTheAppStore() throws {
+        let app = try launch()
+        record(app, "before the tracked link")
+        let link = site.url("/track").absoluteString.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        XCUIDevice.shared.system.open(URL(string: "yab-open://" + link)!)
+        let handed = wait { self.opened == ["store itms-apps://apps.apple.com/us/app/owned/id1234567890"] }
+        RunLoop.current.run(until: Date().addingTimeInterval(2))
+        record(app, handed ? "the App Store took the tracked link" : "the tracked link stayed in Yab")
+        XCTAssertTrue(handed, "journal: \(opened)")
+    }
+
     /// A held link offers Open in New Tab and Open in Background Tab over the
     /// system's own actions; the background one leaves the page in front.
     func testAHeldLinkOffersNewAndBackgroundTabsAndTheBackgroundOneLeavesThePageInFront() throws {
@@ -153,7 +169,7 @@ final class BrowserBasicsUITests: XCTestCase {
                                "-YabNoAnim", "YES"]
         app.terminate()
         app.launch()
-        let welcome = app.buttons["welcome.skip"], join = app.buttons["join.close"]
+        let welcome = app.buttons["welcome.start"], join = app.buttons["join.close"]
         let arrived = wait { self.document(app).exists || welcome.exists || join.exists || app.textFields["field.input"].exists }
         if !arrived { record(app, "Links launch did not arrive") }
         XCTAssertTrue(arrived)
@@ -271,7 +287,11 @@ private final class LinksSite: @unchecked Sendable {
             }
             let target = header.components(separatedBy: " ").dropFirst().first ?? "/"
             let body = target.hasPrefix("/second") ? Self.second : Self.links
-            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            var response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            // An email tracker's two redirects to an App Store page.
+            if let to = target.hasPrefix("/track-2") ? Self.store : target.hasPrefix("/track") ? "/track-2" : nil {
+                response = "HTTP/1.1 302 Found\r\nLocation: \(to)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            }
             connection.send(content: Data(response.utf8), contentContext: .finalMessage, isComplete: true,
                             completion: .contentProcessed { [weak self] _ in self?.close(connection) })
         }
@@ -281,6 +301,8 @@ private final class LinksSite: @unchecked Sendable {
         connections[ObjectIdentifier(connection)] = nil
         connection.cancel()
     }
+
+    static let store = "https://apps.apple.com/us/app/owned/id1234567890"
 
     private static let links = """
     <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Owned links</title>

@@ -51,6 +51,22 @@ extension StateCatalog {
         NamedState("approval.queue", "Two waiting", "1 of 2 in the head; the next comes once this one goes.") { app in
             await ApprovalFixtures.ask(app, .pay, also: .mails)
         },
+        NamedState("approval.private", "Over a private page", "A private tab in front, open to its owner: a Mac's question stands over it as over any page.") { app in
+            app.openPrivately(PageFixtures.search("Last private page", id: "approval-private-page"))
+            await ApprovalFixtures.wait(0.5)
+            await ApprovalFixtures.ask(app, .mail)
+        },
+        NamedState("approval.aioff", "With AI off", "Enable AI off on this iPhone: a Mac's question still comes and is answered.") { app in
+            SettingsStore.shared.aiEnabled = false
+            await ApprovalFixtures.ask(app, .mail)
+        },
+        NamedState("approval.back", "Asked in the back", "The question comes while Yab is in the back, woken by its push: the tray is up once Yab is opened.") { app in
+            ApprovalFixtures.askInBack { await ApprovalFixtures.ask(app, .mail) }
+        },
+        NamedState("approval.back.next", "Another asked in the back", "The question in the tray was answered on the Mac and another came, both while Yab is in the back: the tray shows the one that waits.") { app in
+            await ApprovalFixtures.ask(app, .mail)
+            ApprovalFixtures.askInBack { await ApprovalFixtures.askOther(app, .pay) }
+        },
     ]
 
     // MARK: - a payment's steps
@@ -229,6 +245,33 @@ enum ApprovalFixtures {
             }
         }
         app.sync.pretendAssistantApprovals(requests, details: details, previews: previews)
+        await wait(0.05)
+    }
+
+    private static var backObserver: NSObjectProtocol?
+
+    /// Once Yab has gone to the back: what a push's wake does there.
+    static func askInBack(_ change: @escaping @MainActor () async -> Void) {
+        backObserver = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                if let backObserver { NotificationCenter.default.removeObserver(backObserver) }
+                backObserver = nil
+                let task = UIApplication.shared.beginBackgroundTask()
+                Task { @MainActor in
+                    await wait(1)
+                    await change()
+                    // As long as a wake keeps Yab running, then suspended.
+                    await wait(2)
+                    UIApplication.shared.endBackgroundTask(task)
+                }
+            }
+        }
+    }
+
+    /// Another question in place of the one asked before.
+    static func askOther(_ app: AppModel, _ kind: Kind) async {
+        guard let (request, detail) = make(kind, 5) else { return }
+        app.sync.pretendAssistantApprovals([request], details: [detail].compactMap { $0 })
         await wait(0.05)
     }
 

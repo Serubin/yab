@@ -2342,7 +2342,7 @@ final class Agents: ObservableObject {
         args += [
             "-c", "mcp_servers.\(Mcp.name).command=\"\(launch.me)\"",
             "-c", "mcp_servers.\(Mcp.name).args=[\(list)]",
-            "-c", "mcp_servers.\(Mcp.name).tool_timeout_sec=900",
+            "-c", "mcp_servers.\(Mcp.name).tool_timeout_sec=\(Mcp.callLimit)",
             // yab's own tools need no approval from Codex: yab asks the
             // person itself before anything that sends, pays or deletes.
             // Since Codex 0.15x a tool it isn't sure is read-only waits

@@ -120,6 +120,9 @@ final class Browser: NSObject, ObservableObject, Relaying {
             }
         }
     }
+    /// Spaces whose row was loaded here while its file couldn't be read, so
+    /// the row is only what was opened since (RowRecovery.swift).
+    var unreadRows: Set<UUID> = []
     /// Observed, unlike the plain values beside it: the capsule draws
     /// whether a tab of another space is playing from it (SpaceFoot).
     var parked: [UUID: Parked] = [:] {
@@ -3351,10 +3354,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
     /// A space's row as it was last written, its tabs asleep, made with
     /// that space's sign-ins, and its pairs side by side. The shared pins'
     /// row is one file for every window (SharedPins.swift).
-    func loadRow(_ space: UUID) -> Parked {
+    /// `saved`: the row's file, read by the one who asks.
+    func loadRow(_ space: UUID, saved read: Session.Shape? = nil) -> Parked {
         guard windowPurpose == .normal else { return Parked(tabs: [], active: nil) }
         let shared = space == Space.pinsID
-        var saved = Session.read(space: space, window: shared ? nil : windowID)
+        let file = read.map { (shape: $0, readable: true) } ?? Session.reading(space: space, window: shared ? nil : windowID)
+        var saved = file.shape
+        if file.readable || Session.holdsWhole(space, window: shared ? nil : windowID) { unreadRows.remove(space) } else { unreadRows.insert(space) }
         if shared { SharedPins.known = SharedPins.marks(saved.tabs, pairs: saved.pairs ?? []) }
         // In a window other than the first, the space's kept tabs and pins
         // are every window's: the list, then its own today's
@@ -3755,6 +3761,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             now: now,
             space: space,
             window: shared ? nil : windowID,
+            whole: !unreadRows.contains(space),
             shared ? .init(tabs: entries, active: 0, pairs: kept.isEmpty ? nil : kept)
                 : .init(tabs: entries, front: front, pairs: kept.isEmpty ? nil : kept)
         )
@@ -4783,7 +4790,13 @@ final class Browser: NSObject, ObservableObject, Relaying {
     private func closeInDust(_ group: [Tab]) {
         let loose = group.filter { $0.pin == nil && !$0.kept }
         guard !loose.isEmpty, !prefs.sideShut,
-              dust(loose, then: { [weak self] left in self?.close(left) }) else { return close(group) }
+              dust(loose, then: { [weak self] left in
+                  self?.close(left)
+                  FeedbackDiagnostics.shared.closed(left.count, by: .closeOthers)
+              }) else {
+            close(group)
+            return FeedbackDiagnostics.shared.closed(loose.count, by: .closeOthers)
+        }
         let resting = group.filter { $0.pin != nil || $0.kept }
         if !resting.isEmpty { close(resting) }
     }
@@ -6872,6 +6885,12 @@ final class Browser: NSObject, ObservableObject, Relaying {
             HideDust.play(on: tab.webKitOnly("WebKit native page lifecycle", build: false), css: rect) { tab.applyVeils(css) }
         }
         tab.onPickEnd = { [weak self] _ in self?.veiling = false }
+        tab.onHighlightLink = { [weak self] tab in
+            guard let self else { return }
+            // A small window's page says it in its own corner.
+            let small = LinkWindow.all.first { $0.tab === tab }?.bar.toaster
+            HighlightLink.copy(from: tab, saying: small ?? self.toaster)
+        }
         tab.onImageAct = { [weak self] tab, act, url, foreground in self?.imageAct(act, url, in: tab, foreground: foreground) }
         tab.onCapturePage = { [weak self] tab in
             self?.focus(tab)
@@ -8944,6 +8963,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
             Unbreak.shared.reloaded(tab, in: self)
             // Mail's page is drawn from this Mac: its reload is a look at Gmail.
             if tab.showsMail { MailCenter.shared.now("reload", pressed: true) }
+            tab.askKeychainAgain()
             tab.reload()
             unstick(tab, reload: true)
         }
@@ -8954,6 +8974,7 @@ final class Browser: NSObject, ObservableObject, Relaying {
         if !tab.isBlank { reloads += 1 }
         Unbreak.shared.reloaded(tab, in: self)
         if tab.showsMail { MailCenter.shared.now("reload", pressed: true) }
+        tab.askKeychainAgain()
         tab.hardReload()
         unstick(tab, reload: true)
     }

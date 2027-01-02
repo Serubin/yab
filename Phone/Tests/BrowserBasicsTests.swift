@@ -153,6 +153,90 @@ final class BrowserBasicsTests: XCTestCase {
         XCTAssertEqual(pages.navigationState(for: page.id)?.entries.map(\.url), [site.url("/links").absoluteString])
     }
 
+    // MARK: - redirects to the App Store
+
+    private let store = URL(string: "itms-apps://apps.apple.com/us/app/owned/id1234567890")!
+
+    func testAppStorePagesGoToTheAppStoreByItsOwnAddress() {
+        XCTAssertEqual(PageLinkRoute.appStore(URL(string: "https://apps.apple.com/us/app/owned/id1234567890?mt=8")!),
+                       URL(string: "itms-apps://apps.apple.com/us/app/owned/id1234567890?mt=8"))
+        XCTAssertEqual(PageLinkRoute.appStore(URL(string: "https://itunes.apple.com/app/id1234567890")!),
+                       URL(string: "itms-apps://itunes.apple.com/app/id1234567890"))
+        XCTAssertEqual(PageLinkRoute.appStore(URL(string: "https://apps.apple.com/us/developer/owned/id42")!)?.scheme, "itms-apps")
+        for address in ["https://apps.apple.com/", "https://apps.apple.com/us/charts/iphone", "https://www.apple.com/app/x",
+                        "https://music.apple.com/us/album/x/1", "itms-apps://apps.apple.com/app/id1"] {
+            XCTAssertNil(PageLinkRoute.appStore(URL(string: address)!), address)
+        }
+    }
+
+    /// A tab for a link another app sent, as Links.openFromOutside makes one, in front.
+    private func sent(_ pages: WebPool, _ path: String, fromAnotherApp: Bool = true) -> (YabPhone.Tab, WKWebView) {
+        let page = tab("sent.\(path)", path)
+        if fromAnotherApp { pages.sentFromAnotherApp(page.id) }
+        let view = pages.activate(page)
+        let host = window.rootViewController!.view!
+        host.subviews.forEach { $0.removeFromSuperview() }
+        view.frame = host.bounds; host.addSubview(view); window.layoutIfNeeded()
+        return (page, view)
+    }
+
+    /// The owner's case (2026-11-14): an email's tracked link, tapped in
+    /// Mail, comes to Yab and redirects twice to an App Store page, which
+    /// opens in the App Store as in the system browser. The tab stays, with no failure.
+    func testALinkFromAnotherAppThatRedirectsToTheAppStoreOpensIt() async throws {
+        let pages = pool()
+        let (page, view) = sent(pages, "/track")
+        try await until { !self.opened.isEmpty }
+        XCTAssertEqual(opened, [URL(string: "itms-apps://apps.apple.com/us/app/owned/id1234567890?mt=8")!])
+        try await settle()
+        XCTAssertEqual(opened.count, 1, "one link, one app")
+        XCTAssertNil(pages.state(for: page.id).failure, "leaving for the App Store is not a failure of the page")
+        XCTAssertNotEqual(view.url?.host(), "apps.apple.com", "the store's web page never loads in Yab")
+    }
+
+    func testALinkFromAnotherAppThatRedirectsToTheStoresSchemeOpensIt() async throws {
+        let pages = pool()
+        _ = sent(pages, "/track-itms")
+        try await until { !self.opened.isEmpty }
+        XCTAssertEqual(opened, [URL(string: "itms-appss://apps.apple.com/app/id1234567890")!])
+    }
+
+    func testALinkFromAnotherAppWhosePageSendsItselfToTheStoreOpensIt() async throws {
+        let pages = pool()
+        _ = sent(pages, "/script-store")
+        try await until { !self.opened.isEmpty }
+        XCTAssertEqual(opened, [store])
+    }
+
+    /// A tap, then a tracker slower than the touch's window: the redirect is
+    /// still the person's and the App Store opens.
+    func testATappedLinkThatRedirectsToTheAppStoreAfterASlowTrackerOpensIt() async throws {
+        let pages = pool(), page = tab("links.slow-store")
+        let view = try await ready(pages, page)
+        try await touch(view)
+        let _: Any = try await view.evaluateJavaScript(
+            "var a = document.createElement('a'); a.href = '/slow-track'; document.body.append(a); a.click(); true")
+        try await until { !self.opened.isEmpty }
+        XCTAssertEqual(opened, [store])
+        XCTAssertNil(pages.state(for: page.id).failure)
+    }
+
+    /// Nobody sent it: a page reached by restoring a tab, or by a script
+    /// with no touch, that redirects to the store's scheme is not followed.
+    func testARedirectToTheStoreNobodySentIsNotFollowed() async throws {
+        let pages = pool()
+        _ = sent(pages, "/track-itms-apps", fromAnotherApp: false)
+        try await settle(); try await settle()
+        XCTAssertEqual(opened, [], "a tab restored on its own never leaves for an app")
+
+        let page = tab("links.untouched-store")
+        let view = try await ready(pages, page)
+        try await Task.sleep(for: .milliseconds(1200))
+        let _: Any = try await view.evaluateJavaScript("location.href = '/track-itms-apps'; true")
+        try await settle(); try await settle()
+        XCTAssertEqual(opened, [], "a page sending itself there with no touch is not followed")
+    }
+
     func testABackgroundPageCannotLeaveEvenRightAfterATouch() async throws {
         let pages = pool(), front = tab("links.front"), behind = tab("links.behind")
         let back = try await ready(pages, behind)
@@ -452,6 +536,21 @@ final class BasicsSite: @unchecked Sendable {
         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Owned dark page</title>
         <style>html,body{background:#101012;color:#eee;margin:0}p{padding:80px 20px}</style><p>A dark page</p>
         """,
+        // A page that sends itself to the App Store as it loads, as some trackers do.
+        "/script-store": """
+        <!doctype html><title>Owned script redirect</title>
+        <script>location.replace('https://apps.apple.com/us/app/owned/id1234567890');</script>
+        """,
+    ]
+
+    /// An email tracker's redirects: path → (where to, seconds before answering).
+    static let redirects: [String: (to: String, after: Double)] = [
+        "/track": ("/track-2", 0),
+        "/track-2": ("https://apps.apple.com/us/app/owned/id1234567890?mt=8", 0),
+        // Slower than a touch's window, as a real tracker can be.
+        "/slow-track": ("https://apps.apple.com/us/app/owned/id1234567890", 1.6),
+        "/track-itms": ("itms-appss://apps.apple.com/app/id1234567890", 0),
+        "/track-itms-apps": ("itms-apps://apps.apple.com/app/id1234567890", 0),
     ]
 
     private let queue = DispatchQueue(label: "owned-browser-basics-http")
@@ -513,9 +612,17 @@ final class BasicsSite: @unchecked Sendable {
             let target = header.components(separatedBy: " ").dropFirst().first ?? "/"
             let path = target.components(separatedBy: "?").first ?? target
             let body = Self.pages[path] ?? "<!doctype html><title>Owned</title><p>Owned page</p>"
-            let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-            connection.send(content: Data(response.utf8), contentContext: .finalMessage, isComplete: true,
-                            completion: .contentProcessed { [weak self] _ in self?.close(connection) })
+            var response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            var delay = 0.0
+            if let redirect = Self.redirects[path] {
+                response = "HTTP/1.1 302 Found\r\nLocation: \(redirect.to)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                delay = redirect.after
+            }
+            let send = { [weak self] in
+                connection.send(content: Data(response.utf8), contentContext: .finalMessage, isComplete: true,
+                                completion: .contentProcessed { _ in self?.close(connection) })
+            }
+            if delay > 0 { self.queue.asyncAfter(deadline: .now() + delay, execute: send) } else { send() }
         }
     }
 

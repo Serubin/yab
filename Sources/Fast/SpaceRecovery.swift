@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A damaged index must not hide every healthy row beside it. Recovery only
@@ -63,13 +64,22 @@ enum SpaceRecovery {
         return recovered
     }
 
-    /// Before writing a list, keep any undecodable original under a unique
-    /// name. If that copy fails, callers must leave the original alone.
+    /// A list that is there, and neither reads nor can be put together from
+    /// what lies beside it (`read` gave nil): unreadable, not missing.
+    static func unreadable(at file: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: file.path) else { return false }
+        return (try? Data(contentsOf: file)).flatMap(decode) == nil
+    }
+
+    /// Before writing a list, keep any undecodable original under a name of
+    /// its content: read again and again, it is kept once. If that copy fails, callers must leave the original alone.
     static func preserveInvalid(at file: URL) -> Bool {
         guard FileManager.default.fileExists(atPath: file.path) else { return true }
         guard let data = try? Data(contentsOf: file) else { return false }
         guard decode(data) == nil else { return true }
-        let aside = file.deletingLastPathComponent().appendingPathComponent("spaces.unreadable-\(UUID().uuidString).json")
+        let mark = SHA256.hash(data: data).prefix(16).map { String(format: "%02x", $0) }.joined()
+        let aside = file.deletingLastPathComponent().appendingPathComponent("spaces.unreadable-\(mark).json")
+        if (try? Data(contentsOf: aside)) == data { return true }
         do { try data.write(to: aside, options: .atomic); return true }
         catch { return false }
     }

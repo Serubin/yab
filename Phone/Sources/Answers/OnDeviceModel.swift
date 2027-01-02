@@ -10,7 +10,7 @@ import WebKit
 final class OnDeviceModel: ChatBackend {
     let who = Chat.Answerer.iphone
 
-    var isAvailable: Bool { SystemLanguageModel.default.isAvailable }
+    var isAvailable: Bool { SettingsStore.shared.aiEnabled && SystemLanguageModel.default.isAvailable }
 
     /// A temporary download or disabled setting must not change who owns a page.
     static var isDeviceEligible: Bool {
@@ -19,6 +19,9 @@ final class OnDeviceModel: ChatBackend {
     }
 
     func answer(_ context: AskContext) async throws -> String {
+        guard SettingsStore.shared.aiEnabled else { throw CancellationError() }
+        try Task.checkCancellation()
+        let generation = SettingsStore.shared.aiGeneration
         let session = LanguageModelSession(instructions: """
         You answer questions about the web page a person has open in Yab, a browser on their iPhone. \
         Answer from the page's words in two or three plain sentences, in the language of the question. \
@@ -38,6 +41,8 @@ final class OnDeviceModel: ChatBackend {
         if !earlier.isEmpty { prompt += earlier + "\n\n" }
         prompt += "Question: \(context.question)"
         let reply = try await session.respond(to: prompt)
+        try Task.checkCancellation()
+        guard SettingsStore.shared.aiEnabled, SettingsStore.shared.aiGeneration == generation else { throw CancellationError() }
         return reply.content.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -46,7 +51,8 @@ final class OnDeviceModel: ChatBackend {
     /// (ChatIdeas in Sources/Fast/ChatComposer.swift), shortened for the
     /// smaller window.
     func ideas(about page: PageContext) async -> [String]? {
-        guard isAvailable else { return nil }
+        guard isAvailable, !Task.isCancelled else { return nil }
+        let generation = SettingsStore.shared.aiGeneration
         let session = LanguageModelSession(instructions: "Return only the three lines asked for, in English, nothing else.")
         let prompt = """
         The user has this page open in their browser, where an AI agent can work in tabs for them: read pages, \
@@ -60,6 +66,7 @@ final class OnDeviceModel: ChatBackend {
         \(String(page.text.prefix(3_000)))
         """
         guard let reply = try? await session.respond(to: prompt) else { return nil }
+        guard !Task.isCancelled, SettingsStore.shared.aiEnabled, SettingsStore.shared.aiGeneration == generation else { return nil }
         return Ideas.lines(reply.content)
     }
 }

@@ -60,7 +60,7 @@ final class ChatExitTests: XCTestCase {
         app.launchEnvironment = ["YAB_TEST": "1", "YAB_HAPTICS_SILENT": "1"]
         app.terminate()
         app.launch()
-        let notNow = app.buttons["welcome.skip"]
+        let notNow = app.buttons["welcome.start"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 10))
         let ready = wait { notNow.isHittable }
         record(app, "live-startup")

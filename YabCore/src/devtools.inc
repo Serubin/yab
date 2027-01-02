@@ -18,6 +18,13 @@ struct DevToolsRelay {
 };
 static std::map<std::string, std::shared_ptr<DevToolsRelay>> devToolsRelays;
 
+static Tab* DevToolsOwner(const std::string& front) {
+  auto relay = devToolsRelays.find(front);
+  if (relay == devToolsRelays.end() || relay->second->stopped) return nullptr;
+  auto owner = tabs.find(relay->second->owner);
+  return owner == tabs.end() ? nullptr : &owner->second;
+}
+
 static void DevToolsSend(const std::shared_ptr<DevToolsRelay>& relay, NSDictionary* message) {
   if (relay->stopped || !relay->server || relay->connection < 0) return;
   NSString* json = JSON(message);

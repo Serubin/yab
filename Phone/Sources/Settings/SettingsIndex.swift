@@ -75,7 +75,7 @@ enum SettingsIndex {
         case .appearance: "theme light dark system color colour look websites pages"
         case .appIcon: "icon icons home screen logo"
         case .tabs: "today keep pins folders"
-        case .ai: "answers questions claude chatgpt models agent"
+        case .ai: "ai enable disable turn off artificial intelligence answers questions claude chatgpt models agent"
         case .spaces: "workspaces personal work emoji sign ins cookies"
         case .sync: "mac devices recovery code encrypted join iphone turn off leave"
         case .recoveryKey: "recovery key sync account backup"

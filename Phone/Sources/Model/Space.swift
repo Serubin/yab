@@ -93,7 +93,7 @@ struct Space: Identifiable, Codable, Hashable, Sendable {
     /// inside it), then today's. Pins are above them, not rows.
     var rows: [Tab] { KeptTree.visible(kept, current: current) + today }
 
-    /// The order a swipe on the plate pages through: the rows, with the tab
+    /// The order the keys walk (⌃Tab, ⌘1 to ⌘9): the rows, with the tab
     /// in front first when it isn't one of them (a pin, a closed folder's).
     var pagingOrder: [Tab] {
         var out = rows
@@ -101,6 +101,15 @@ struct Space: Identifiable, Codable, Hashable, Sendable {
             out.insert(tab, at: 0)
         }
         return out
+    }
+
+    /// The order a swipe on the plate pages through, left to right: kept
+    /// tabs, then today's from the oldest to the newest, as All Tabs' deck
+    /// lies. A new tab is the last on the right, New Tab past it.
+    var swipeOrder: [Tab] {
+        let days = Set(today.map(\.id))
+        let order = pagingOrder
+        return order.filter { !days.contains($0.id) } + order.filter { days.contains($0.id) }.reversed()
     }
 
     /// Without joining pins, kept and today into one array first: every

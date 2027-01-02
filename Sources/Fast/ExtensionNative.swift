@@ -233,9 +233,11 @@ enum ExtensionNative {
             }
         }
         var lastHeard = SuspendingClock.now
+        let opener = Opener(worker: owner.flatMap(Extensions.worker(of:)))
         port.messageHandler = { message, _ in
             guard let message else { return }
             lastHeard = SuspendingClock.now
+            opener.heard(message)
             // A worker's shim asking whether the port has arrived (see the
             // shim, after its WebSocket): answered here, never passed on.
             if let asked = message as? [String: Any], let word = asked["__yabNative"] {
@@ -276,7 +278,40 @@ enum ExtensionNative {
             try? pipe.write(message)
         }
         port.disconnectHandler = { _ in beating?.invalidate(); pipe.stop() }
-        Live.keep(pipe, for: port, owner: owner.map(ObjectIdentifier.init))
+        Live.keep(pipe, for: port, owner: owner.map(ObjectIdentifier.init)) { [weak owner] in
+            opener.gone(now: owner.flatMap(Extensions.worker(of:)))
+        }
+    }
+
+    /// Who opened a port to an app: the worker that was up then, or one of
+    /// the extension's pages, which WebKit doesn't say. A worker's port says
+    /// "here?" before anything else (the shim), so one that starts with a
+    /// word of the extension's own is a page's, and doesn't go with the
+    /// worker. One that has said nothing is taken for the worker's: "alive"
+    /// (`connect`) never starts for it, and 1Password's hosts that never got
+    /// a message piled up, one for each start of the worker (#1514). "alive"
+    /// can't start unasked: a page, or a worker that has posted nothing, has
+    /// nobody to answer it, and would lose its host after 80 s.
+    final class Opener {
+        private weak var worker: AnyObject?
+        private var workers: Bool
+        private var spoke = false
+
+        init(worker: AnyObject?) {
+            self.worker = worker
+            workers = worker != nil
+        }
+
+        func heard(_ message: Any) {
+            guard !spoke else { return }
+            spoke = true
+            if (message as? [String: Any])?["__yabNative"] == nil { workers = false }
+        }
+
+        /// Its worker was let go or started over (`now`: the one up now).
+        func gone(now: AnyObject?) -> Bool {
+            workers && (worker == nil || worker !== now)
+        }
     }
 
     /// Sleeping does not count as a worker missing its heartbeat.
@@ -291,10 +326,11 @@ enum ExtensionNative {
     /// would run on, with any code prompt it had open, until the browser
     /// quit: iCloud Passwords left a helper behind at every restart. So the
     /// hosts of ports that have gone are stopped here; a port still
-    /// connected keeps its own.
+    /// connected keeps its own. A worker WebKit let go of can leave its port
+    /// reading as connected for good: that one goes with its worker.
     @MainActor
     static func stopOrphans() {
-        for entry in Array(Live.pipes.values) where entry.port.isDisconnected { entry.pipe.stop() }
+        for entry in Array(Live.pipes.values) where entry.port.isDisconnected || entry.workerGone() { entry.pipe.stop() }
         Live.unwatchIfEmpty()
     }
 
@@ -312,7 +348,7 @@ enum ExtensionNative {
 
     /// Hosts that are connected, held until they end.
     @MainActor private enum Live {
-        static var pipes: [ObjectIdentifier: (pipe: HostPipe, port: WKWebExtension.MessagePort, owner: ObjectIdentifier?)] = [:]
+        static var pipes: [ObjectIdentifier: (pipe: HostPipe, port: WKWebExtension.MessagePort, owner: ObjectIdentifier?, workerGone: () -> Bool)] = [:]
         static var requests: [ObjectIdentifier: (pipe: HostPipe, owner: ObjectIdentifier?)] = [:]
         static var watcher: Timer?
         static func watch() {
@@ -328,8 +364,9 @@ enum ExtensionNative {
                 watcher?.invalidate(); watcher = nil
             }
         }
-        static func keep(_ pipe: HostPipe, for port: WKWebExtension.MessagePort, owner: ObjectIdentifier?) {
-            pipes[ObjectIdentifier(pipe)] = (pipe, port, owner)
+        static func keep(_ pipe: HostPipe, for port: WKWebExtension.MessagePort, owner: ObjectIdentifier?,
+                         workerGone: @escaping () -> Bool) {
+            pipes[ObjectIdentifier(pipe)] = (pipe, port, owner, workerGone)
             watch()
             let previous = pipe.onExit
             pipe.onExit = {

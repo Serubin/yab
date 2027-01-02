@@ -2,11 +2,27 @@
   var handler = window.webkit && webkit.messageHandlers && webkit.messageHandlers.__YAB_NAME__;
   if (!handler || window.__yabShareBridged) return;
   window.__yabShareBridged = true;
+  // Whether this frame may capture the screen as the engine counts it: the
+  // page's <iframe allow="display-capture"> and Permissions-Policy header,
+  // through every frame above it. Read here, in Yab's world, where the
+  // page's script can't change the answer, and written over whatever the
+  // page's message said (RelayGuard.shareFrame). WebKit has no API for it,
+  // so its frames say false.
+  function capture() {
+    try {
+      var policy = document.permissionsPolicy || document.featurePolicy;
+      return !!(policy && policy.allowsFeature('display-capture'));
+    } catch (e) { return false; }
+  }
+  function send(message) {
+    message.capture = capture();
+    handler.postMessage(message);
+  }
   window.addEventListener('__YAB_ASKED__', function (event) {
     var message;
     try { message = JSON.parse(event.detail); } catch (e) { return; }
     if (!message || typeof message !== 'object' || typeof message.kind !== 'string') return;
-    handler.postMessage(message);
+    send(message);
   });
   var shares = new Map();
   function bytes(b64) {
@@ -19,7 +35,7 @@
     var now = Date.now();
     if (now - (share.askedKey || 0) < 300) return;
     share.askedKey = now;
-    handler.postMessage({ kind: 'key', id: share.id });
+    send({ kind: 'key', id: share.id });
   }
   function reply(id, error) {
     window.dispatchEvent(new CustomEvent('yab-share-track', { detail: JSON.stringify({ id: id, error: error }) }));

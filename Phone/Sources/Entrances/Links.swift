@@ -95,7 +95,12 @@ extension AppModel {
         // Keep the incoming page under a fresh local identity until the line
         // and scene are live; otherwise that old row can take the link with it.
         let reuseExisting = space.isPrivate || sync.phase != .on || (privateLock.isActive && sync.line == .live)
-        if let kept = keepLink(tab, in: space.id, reuseExisting: reuseExisting) { profile?.outsideTabIDs.insert(kept) }
+        if let kept = keepLink(tab, in: space.id, reuseExisting: reuseExisting) {
+            profile?.outsideTabIDs.insert(kept)
+            // The person sent it from the other app: where it redirects (a
+            // tracked email link to the App Store) may open an app, as in the system browser.
+            pages.sentFromAnotherApp(kept)
+        }
     }
 
     /// A link kept as a tab at the top of today's in this space. One page,

@@ -30,8 +30,8 @@ final class SharedBottomToolbarTests: XCTestCase {
     private func controllers(_ controller: UIViewController) -> [UIViewController] {
         [controller] + controller.children.flatMap(controllers)
     }
-    private func until(_ condition: () -> Bool) async -> Bool {
-        let deadline = Date().addingTimeInterval(5)
+    private func until(timeout: TimeInterval = 5, _ condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
             await Task.yield()
@@ -179,9 +179,9 @@ final class SharedBottomToolbarTests: XCTestCase {
 
     /// Check the actual mounted UIButton and its drawn glyph, beyond identity.
     /// Up on the plate (PlateSwipe), through the recognizer's own state
-    /// machine: a quick flick is the spaces sidebar; a slower drag is All
-    /// Tabs, the page held under the finger from its first point, as the system browser's.
-    func testPlateFlickIsTheSidebarAndADragIsAllTabs() async throws {
+    /// machine: a quick flick and a slow drag are both All Tabs, the page
+    /// held under the finger from its first point, as the system browser's.
+    func testPlateFlickAndADragAreBothAllTabs() async throws {
         let (app, _, _, plus) = try await host(size: Metrics.screen)
         let owned = try XCTUnwrap(window)
         let installed = await until { owned.gestureRecognizers?.contains { $0.delegate is PlateGestures } == true }
@@ -199,12 +199,20 @@ final class SharedBottomToolbarTests: XCTestCase {
         gestures.follow(.began, translation: CGPoint(x: 0, y: -12), velocity: CGPoint(x: 0, y: -2000))
         gestures.follow(.changed, translation: CGPoint(x: 0, y: -110), velocity: CGPoint(x: 0, y: -2000))
         gestures.follow(.ended, translation: CGPoint(x: 0, y: -110), velocity: CGPoint(x: 0, y: -2000))
-        XCTAssertEqual(app.surfaces.field, .newTab, "a flick up is the spaces sidebar")
-        let gone = await until { TabStack.of(app).gallery == nil }
-        XCTAssertTrue(gone, "and no All Tabs")
-        app.field.close()
-        let closed = await until { app.surfaces.field == nil }
-        XCTAssertTrue(closed)
+        let flung = await until { TabStack.of(app).gallery?.phase == .open }
+        XCTAssertTrue(flung, "a flick up is All Tabs")
+        XCTAssertNil(app.surfaces.field, "not the spaces sidebar")
+        TabStack.of(app).dismissGallery()
+        // A shorter one is enough too.
+        let again = await until { gestures.receive(at: at, touched: plate, in: owned) }
+        XCTAssertTrue(again)
+        XCTAssertTrue(gestures.begin(translation: CGPoint(x: 0, y: -12), velocity: CGPoint(x: 0, y: -1200)))
+        gestures.follow(.began, translation: CGPoint(x: 0, y: -12), velocity: CGPoint(x: 0, y: -1200))
+        gestures.follow(.ended, translation: CGPoint(x: 0, y: -45), velocity: CGPoint(x: 0, y: -1200))
+        let short = await until { TabStack.of(app).gallery?.phase == .open }
+        XCTAssertTrue(short, "a short flick is All Tabs")
+        XCTAssertNil(app.surfaces.field)
+        TabStack.of(app).dismissGallery()
 
         // The drag: the finger holds a moment, then goes on up slowly.
         let free = await until { gestures.receive(at: at, touched: plate, in: owned) }
@@ -229,6 +237,61 @@ final class SharedBottomToolbarTests: XCTestCase {
         let open = await until { TabStack.of(app).gallery?.phase == .open }
         XCTAssertTrue(open, "let go past the middle, All Tabs opens")
         XCTAssertNil(app.surfaces.field)
+    }
+
+    /// The recording of 2026-11-10: a card tapped in All Tabs, then the
+    /// plate dragged up again and again, and nothing for seconds. Every drag
+    /// after a card comes back to its page must take the page at once.
+    func testEveryDragAfterACardTapTakesThePage() async throws {
+        let (app, _, _, plus) = try await host(size: Metrics.screen)
+        let owned = try XCTUnwrap(window)
+        let installed = await until { owned.gestureRecognizers?.contains { $0.delegate is PlateGestures } == true }
+        XCTAssertTrue(installed)
+        let pan = try XCTUnwrap(owned.gestureRecognizers?.compactMap { $0 as? UIPanGestureRecognizer }.first { $0.delegate is PlateGestures })
+        let gestures = try XCTUnwrap(pan.delegate as? PlateGestures)
+        let ready = await until { plus.accessibilityIdentifier == "chrome.plus" }
+        XCTAssertTrue(ready)
+        let stack = TabStack.of(app)
+        func found() -> (UIView, CGPoint)? {
+            guard let plate = views(owned).first(where: { $0.accessibilityIdentifier == "chrome.plate" && $0.window != nil }) else { return nil }
+            return (plate, plate.convert(CGPoint(x: plate.bounds.midX, y: plate.bounds.midY), to: owned))
+        }
+        func plate() async throws -> (UIView, CGPoint) {
+            _ = await until { found() != nil }
+            return try XCTUnwrap(found(), "the plate is mounted")
+        }
+        func state() -> String {
+            let s = app.surfaces
+            return "field=\(String(describing: s.field)) chrome=\(s.chromeOpacity) folded=\(app.chrome.folded) "
+                + "pageSwiping=\(s.pageSwiping) gallery=\(String(describing: stack.gallery?.phase)) canPinch=\(stack.canPinchGallery)"
+        }
+        for round in 0..<4 {
+            // Up, held, past the middle: All Tabs.
+            let (view, at) = try await plate()
+            XCTAssertTrue(gestures.receive(at: at, touched: view, in: owned), "round \(round): the plate takes the touch; \(state())")
+            XCTAssertTrue(gestures.begin(translation: CGPoint(x: 0, y: -12), velocity: CGPoint(x: 0, y: -300)))
+            gestures.follow(.began, translation: CGPoint(x: 0, y: -12), velocity: CGPoint(x: 0, y: -300))
+            let taken = await until { stack.gallery != nil }
+            XCTAssertTrue(taken, "round \(round): All Tabs takes the finger; \(state())")
+            gestures.follow(.changed, translation: CGPoint(x: 0, y: -240), velocity: CGPoint(x: 0, y: -300))
+            gestures.follow(.ended, translation: CGPoint(x: 0, y: -240), velocity: CGPoint(x: 0, y: -300))
+            let open = await until { stack.gallery?.phase == .open }
+            XCTAssertTrue(open, "round \(round): All Tabs opens; \(state())")
+            // A card tapped: another tab on odd rounds, the same on even ones.
+            let shown = try XCTUnwrap(stack.gallery)
+            let pick = round % 2 == 1 && shown.order.count > 1 ? shown.order[shown.order.count - 2] : shown.order[shown.order.count - 1]
+            stack.choose(pick)
+            let back = await until { stack.gallery == nil }
+            XCTAssertTrue(back, "round \(round): the card grows back into its page; \(state())")
+            // At once, the next finger.
+            let free = await until(timeout: 0.3) { found().map { gestures.receive(at: $0.1, touched: $0.0, in: owned) } == true }
+            XCTAssertTrue(free, "round \(round): the plate takes a finger right after; \(state())")
+            if !free { return }
+            XCTAssertTrue(gestures.begin(translation: CGPoint(x: 0, y: -12), velocity: CGPoint(x: 0, y: -300)), "round \(round): \(state())")
+            gestures.follow(.cancelled, translation: CGPoint(x: 0, y: -12), velocity: .zero)
+            let rest = await until { stack.gallery == nil }
+            XCTAssertTrue(rest)
+        }
     }
 
     func testNativePlusGlyphRemainsAboveItsGlass() async throws {

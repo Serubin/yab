@@ -1,7 +1,7 @@
 import XCTest
 
-/// Up on the plate (PlateSwipe): a slow drag takes All Tabs, a quick flick
-/// the spaces sidebar (SharedBottomToolbarTests); and All Tabs' computer turns into the sidebar in place.
+/// Up on the plate (PlateSwipe): All Tabs, slow or quick (the quick flick in
+/// SharedBottomToolbarTests); and All Tabs' computer turns into the sidebar in place.
 /// Real motion (no -YabNoAnim): `remote ui PlateSwipeRuleTests --record` films it.
 final class PlateSwipeRuleTests: XCTestCase {
     private var app: XCUIApplication!
@@ -43,6 +43,32 @@ final class PlateSwipeRuleTests: XCTestCase {
         XCTAssertTrue(node("tabs.gallery").waitForExistence(timeout: 5), "a slow drag up is All Tabs")
         save("slow-drag-all-tabs")
         XCTAssertFalse(app.buttons["spaces.done"].exists, "not the sidebar")
+    }
+
+    /// The recording of 2026-11-10: a card tapped, then the plate dragged up
+    /// again at once, straight and slanting, and nothing for seconds. Every
+    /// drag must take All Tabs.
+    func testEveryDragAfterACardTapOpensAllTabs() {
+        launch("stack.many")
+        _ = plateStart()
+        sleep(1)
+        let slants: [CGFloat] = [0, -70, 60, 0, -40, 90]
+        for (round, dx) in slants.enumerated() {
+            let start = plateStart()
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: dx, dy: -260)),
+                        withVelocity: .default, thenHoldForDuration: 0.05)
+            let opened = node("tabs.gallery").waitForExistence(timeout: 3)
+            if !opened { save("round-\(round)-missed") }
+            XCTAssertTrue(opened, "round \(round), \(dx) sideways: the drag opens All Tabs")
+            let cards = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'tabs.card.'"))
+            XCTAssertTrue(cards.firstMatch.waitForExistence(timeout: 3))
+            // Another card on odd rounds, the front one on even rounds.
+            let all = cards.allElementsBoundByIndex.filter { $0.isHittable }
+            let card = round % 2 == 1 && all.count > 1 ? all[all.count - 2] : (all.last ?? cards.firstMatch)
+            card.tap()
+            XCTAssertTrue(node("tabs.gallery").waitForNonExistence(timeout: 5), "round \(round): the card comes back as its page")
+        }
+        save("after-rounds")
     }
 
     // The flick itself is proven in SharedBottomToolbarTests: XCUITest's

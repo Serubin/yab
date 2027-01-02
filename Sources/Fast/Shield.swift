@@ -110,13 +110,14 @@ final class Shield: ObservableObject {
         Task.detached(priority: .utility) {
             var found: [String: ShieldLists.Facts] = [:]
             for name in names { if let text = Shield.cached(name) { found[name] = ShieldLists.facts(text) } }
+            let read = found
             await MainActor.run {
                 let shield = Shield.shared
                 shield.readingFacts = false
                 // A list added meanwhile keeps what its check read.
                 let names = Set(shield.availableSources.map(\.name))
-                shield.facts = shield.facts.filter { found[$0.key] == nil && names.contains($0.key) }
-                    .merging(found) { _, new in new }
+                shield.facts = shield.facts.filter { read[$0.key] == nil && names.contains($0.key) }
+                    .merging(read) { _, new in new }
                 if shield.readFactsAgain { shield.readFactsAgain = false; shield.readFacts() }
             }
         }

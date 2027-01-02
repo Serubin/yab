@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WebKit
 import os
 
 /// The page menu's own state: it grows out of the plate (≡), its address
@@ -187,7 +188,7 @@ extension AppModel {
     /// Ask: a new chat about the page in front, grown out of the plate, its
     /// first words carrying the page.
     func pageMenuAsk() {
-        guard let tab = browser.tab, !tab.isPrivate, hasMac else { return }
+        guard aiEnabled, let tab = browser.tab, !tab.isPrivate, hasMac else { return }
         let plate = ChromeGeometry(size: screenSize, folded: false, hasNow: nowItem != nil).plate
         unmountPageMenu()
         Motion.chatGrow.run { surfaces.openChat(.newChat, from: plate, about: tab) }
@@ -277,9 +278,14 @@ extension AppModel {
         }
     }
 
+    /// An iPad left to its own choice gets Safari's (.recommended): desktop
+    /// at full width, mobile in a narrow pane. Then only the page can say
+    /// which it is, and the switch reads it; any other choice says itself.
     var pageIsDesktop: Bool {
         guard let tab = browser.tab else { return false }
-        return siteSettings.desktop(siteHost(of: tab), isPrivate: pageIsPrivate)
+        let host = siteHost(of: tab)
+        if siteSettings.contentMode(host, isPrivate: pageIsPrivate) == .recommended, let shown = currentPageState.desktop { return shown }
+        return siteSettings.desktop(host, isPrivate: pageIsPrivate)
     }
 
     /// Request Desktop Site ↔ Mobile Site: remembered for the site, and the page again.
@@ -305,6 +311,7 @@ extension AppModel {
 
     /// A task is words too: the plate's field takes them and decides.
     func pageMenuTask() {
+        guard aiEnabled else { return }
         let plate = ChromeGeometry(size: screenSize, folded: false, hasNow: nowItem != nil).plate
         unmountPageMenu()
         Motion.fieldOpen.run { surfaces.openField(.address, from: plate) }

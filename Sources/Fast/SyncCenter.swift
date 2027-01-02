@@ -808,13 +808,16 @@ final class SyncCenter: ObservableObject {
                         // position update can put that tab back into the window:
                         // asked to be written, the rows read back as they are now.
                         self.primary?.writeRows()
-                        rows = Spaces.read().map(\.id)
+                        // The list unreadable: its rows say nothing (Spaces.reading).
+                        let list = Spaces.reading()
+                        rows = list.readable ? list.spaces.map(\.id) : nil
                     }
                     asked = (journal, rows, rows != nil && SharedPins.sentAsFirst, items)
                 }
                 guard let asked else { return }
                 let changed = MainBudget.chunk("sync.receive") {
-                    try? Self.receive(asked.items, into: asked.journal, localRows: asked.rows.map { Self.rows($0, pinsShown: asked.pinsShown) })
+                    let local = asked.rows.map { Self.readRows($0, pinsShown: asked.pinsShown) }
+                    return try? Self.receive(asked.items, into: asked.journal, localRows: local?.rows, read: local)
                 }
                 var fetched = changed.map { Self.fetch(for: $0, from: asked.journal) } ?? Fetched()
                 fetched.contextEpoch = contextEpoch
@@ -926,8 +929,26 @@ final class SyncCenter: ObservableObject {
         }
     }
 
+    /// Spaces came from elsewhere while the list here couldn't be read:
+    /// taken before the list is told to the journal, or a space made
+    /// elsewhere would be missing from it and go as deleted here. Kept in
+    /// the settings, for the list may read again only after a relaunch.
+    private static let missedSpaces = "sync.spaces.missed"
+    private func takeMissedSpaces() {
+        guard Store.settings.bool(forKey: Self.missedSpaces), let journal, Spaces.reading().readable else { return }
+        Store.settings.removeObject(forKey: Self.missedSpaces)
+        adopt(journal.all(SyncShapes.space), from: journal)
+    }
+
     private func watch() {
         bag.removeAll()
+        NotificationCenter.default.publisher(for: RowRecovery.back)
+            .sink { [weak self] _ in
+                guard let self, on, !leaving else { return }
+                due.formUnion([SyncShapes.space, SyncShapes.tab])
+                flush(after: { [weak self] _ in self?.drawUnshown() })
+            }
+            .store(in: &bag)
         NotificationCenter.default.publisher(for: Spaces.changed)
             .sink { [weak self] _ in self?.changed(SyncShapes.space) }
             .store(in: &bag)
@@ -1158,14 +1179,20 @@ final class SyncCenter: ObservableObject {
         var failed: Error?
     }
 
-    private func read(_ collections: Set<String>) -> Flush {
+    func read(_ collections: Set<String>) -> Flush {
         let chatsRequested = collections.contains(SyncChats.chat)
         let collections = collections.subtracting(excludedCollections)
         var read = Flush(collections: collections)
-        if collections.contains(SyncShapes.space) { read.spaces = Spaces.read() }
-        if collections.contains(SyncShapes.tab) {
-            read.rows = Spaces.read().map(\.id)
-            read.pinsShown = SharedPins.sentAsFirst
+        // A list that is there and can't be read says nothing of its spaces
+        // or their tabs: neither is reconciled until it reads.
+        if collections.contains(SyncShapes.space) { takeMissedSpaces() }
+        if !collections.isDisjoint(with: [SyncShapes.space, SyncShapes.tab]) {
+            let list = Spaces.reading()
+            if collections.contains(SyncShapes.space), list.readable { read.spaces = list.spaces }
+            if collections.contains(SyncShapes.tab), list.readable {
+                read.rows = list.spaces.map(\.id)
+                read.pinsShown = SharedPins.sentAsFirst
+            }
         }
         if collections.contains(SyncShapes.bookmark) { read.bookmarks = Bookmarks.shared.roots }
         if collections.contains(SyncShapes.setting) {
@@ -1202,7 +1229,9 @@ final class SyncCenter: ObservableObject {
         if let spaces = read.spaces {
             try journal.reconcile(SyncShapes.space, SyncShapes.spaces(spaces, orders: orders(SyncShapes.space, in: journal)))
         }
-        if let spaces = read.rows { try reconcileRows(rows(spaces, pinsShown: read.pinsShown), into: journal, device: deviceID) }
+        if let spaces = read.rows {
+            try reconcileRows(readRows(spaces, pinsShown: read.pinsShown), into: journal, device: deviceID)
+        }
         if let bookmarks = read.bookmarks {
             try journal.reconcile(SyncShapes.bookmark, SyncShapes.bookmarks(bookmarks, orders: orders(SyncShapes.bookmark, in: journal)))
         }
@@ -1356,18 +1385,99 @@ final class SyncCenter: ObservableObject {
     /// (Session.read), on any thread. `pinsShown`: sharing is on, so its
     /// pins use the canonical first-space owner (read on the main thread).
     nonisolated static func rows(_ spaces: [UUID], pinsShown: Bool) -> [UUID: Session.Shape] {
-        // The shared pins go as the first space's (SharedPins.syncRow).
-        var rows = Dictionary(spaces.map { ($0, SharedPins.syncRow($0, pinsShown: pinsShown)) }, uniquingKeysWith: { first, _ in first })
-        // Personal can be gone while the shared pins still exist. Keep
-        // their sync parent, without reviving Personal's old tabs or space.
-        if pinsShown, rows[Space.firstID] == nil {
-            let pins = Session.read(space: Space.pinsID)
-            rows[Space.firstID] = SharedPins.folded(pins.tabs, into: .init(tabs: [], front: nil), pinPairs: pins.pairs)
-        }
-        return rows
+        readRows(spaces, pinsShown: pinsShown).rows
     }
 
-    nonisolated private static func reconcileRows(_ rows: [UUID: Session.Shape], into journal: Journal, device: String) throws {
+    /// The rows as read for sync, and what their files say nothing of.
+    struct ReadRows {
+        /// A space whose file couldn't be read has none.
+        var rows: [UUID: Session.Shape]
+        var unread: Set<UUID> = []
+        /// Tabs in what was opened or moved into those since.
+        var since: Set<String> = []
+        /// The shared pins are in none of the rows: their file couldn't be
+        /// read, or they wait in it to be given back with sharing off. They
+        /// go as the first space's, there or not.
+        var pinsAside = false
+        /// Spaces whose file was gone when read, the shared pins' as theirs.
+        var lost: Set<UUID> = []
+        var pinsShown = false
+    }
+
+    nonisolated static func readRows(_ spaces: [UUID], pinsShown: Bool) -> ReadRows {
+        // The shared pins go as the first space's (SharedPins.syncRow).
+        var read = ReadRows(rows: [:], pinsShown: pinsShown)
+        for space in spaces {
+            let row = SharedPins.syncReading(space, pinsShown: pinsShown)
+            if row.readable {
+                read.rows[space] = row.shape
+            } else {
+                read.unread.insert(space)
+                read.since.formUnion(row.shape.tabs.compactMap(\.id))
+            }
+        }
+        if !pinsShown {
+            // Not shared, any still in their file are in no row yet.
+            if Session.there(Space.pinsID) {
+                let pins = Session.reading(space: Space.pinsID)
+                read.pinsAside = !pins.readable || !pins.shape.tabs.isEmpty
+            }
+        } else if !spaces.contains(Space.firstID) {
+            // Personal can be gone while the shared pins still exist. Keep
+            // their sync parent, without reviving Personal's old tabs or space.
+            let (pins, readable) = Session.reading(space: Space.pinsID)
+            if readable { read.rows[Space.firstID] = SharedPins.folded(pins.tabs, into: .init(tabs: [], front: nil), pinPairs: pins.pairs) }
+            read.pinsAside = !readable
+        }
+        read.lost = Session.lost.filter { $0 == Space.pinsID || read.rows[$0] != nil }
+        return read
+    }
+
+    /// The name a row's last word is held under in the journal while its
+    /// file can't be read (Journal.hold).
+    nonisolated private static func heldRow(_ space: UUID) -> String { "row." + space.uuidString }
+
+    nonisolated private static func reconcileRows(_ read: ReadRows, into journal: Journal, device: String) throws {
+        var rows = read.rows
+        let ids = rows.mapValues { Set($0.tabs.compactMap(\.id)) }
+        func parent(_ fields: [String: Value]?) -> String? { fields?["parent"]?.string }
+        // A row that can't be read is as sync last heard it, however long:
+        // what it held is kept as it was then. A tab moved in from a row
+        // that reads is no part of it.
+        if !read.unread.isEmpty {
+            let shown = journal.shown(SyncShapes.tab), drawn = ids.values.reduce(into: Set()) { $0.formUnion($1) }
+            for space in read.unread {
+                let had = journal.held(heldRow(space))
+                var held = had ?? shown.filter { parent($0.value) == space.uuidString }
+                for id in read.since where !drawn.contains(id) && parent(shown[id]) != space.uuidString { held[id] = nil }
+                if held != had { try journal.hold(heldRow(space), held) }
+            }
+        }
+        // It reads again, with tabs closed or moved elsewhere meanwhile
+        // still in it: the journal's word is the newer. Told as it stands,
+        // it would undo the move or bring the tab back. The row itself is
+        // drawn again from the journal, as one that never drew them
+        // (Journal.unshown), and until it is, they are left out here.
+        var again: [String: [String: Value]?] = [:]
+        for (space, shape) in rows {
+            guard let held = journal.held(heldRow(space)) else { continue }
+            var gone = Set<String>(), stale: [String: [String: Value]?] = [:]
+            for id in ids[space] ?? [] {
+                guard let was = held[id], let record = journal.record(.init(collection: SyncShapes.tab, id: id)) else { continue }
+                if record.alive() {
+                    guard parent(record.visible) != space.uuidString else { continue }
+                    // Not drawn where it went yet, it is not let go here:
+                    // missing from every row, it would go as closed.
+                    if ids.contains(where: { $0.key != space && $0.value.contains(id) }) { gone.insert(id) } else { stale[id] = was }
+                } else {
+                    gone.insert(id)
+                }
+                again[id] = was
+            }
+            rows[space] = shape.without(gone)
+            try journal.show(SyncShapes.tab, stale)
+            if gone.isEmpty, stale.isEmpty { try journal.hold(heldRow(space), nil) }
+        }
         let every = journal.all(SyncShapes.tab)
         let living = every.filter { $0.alive() }
         let orders = Self.previousOrders(rows, journal: Dictionary(living.compactMap { record in
@@ -1392,6 +1502,36 @@ final class SyncCenter: ObservableObject {
         out.tabs = SyncShapes.keepingLinks(out.tabs, had: living, held: held)
         out.folders = SyncShapes.keepingLinks(out.folders, had: livingFolders, held: held)
         let named = Set((living + livingFolders).compactMap { $0["folder"]?.string })
+        // A row whose file was gone when read lost its tabs, nobody closed
+        // them: taken as never drawn here, they are drawn from the journal.
+        var lost = false
+        if !read.lost.isEmpty {
+            let pins = read.lost.contains(Space.pinsID)
+            var tabs = Set<String>()
+            let parents = Set(read.lost.map(\.uuidString)), first = Space.firstID.uuidString
+            func gone(_ collection: String, _ now: SyncShapes.Collection) throws {
+                let ids = journal.shown(collection).filter { id, fields in
+                    guard now[id] == nil, let space = parent(fields) else { return false }
+                    // The shared pins are the first space's from a file of
+                    // their own, and their pairs with them.
+                    return parents.contains(space) || pins && space == first && fields["pin"]?.string != nil
+                        || collection == SyncShapes.pair && id.split(separator: "|").contains { tabs.contains(String($0)) }
+                }.keys
+                if collection == SyncShapes.tab { tabs = Set(ids) }
+                if !ids.isEmpty { lost = true }
+                try journal.show(collection, Dictionary(uniqueKeysWithValues: ids.map { ($0, nil) }))
+            }
+            try gone(SyncShapes.tab, out.tabs)
+            try gone(SyncShapes.folder, out.folders)
+            try gone(SyncShapes.pair, out.pairs)
+        }
+        // In no row here, and not closed: shared pins in a file of their
+        // own, and tabs moved into a row that can't be read.
+        let aside = Set(living.filter { record in
+            guard out.tabs[record.id] == nil else { return false }
+            return read.since.contains(record.id)
+                || read.pinsAside && record["pin"]?.string != nil && record["parent"]?.string == Space.firstID.uuidString
+        }.map(\.id))
         // Nor a pair whose other tab hasn't come yet.
         let heldTabs = Set(every.map(\.id))
         // Nor one whose tabs, as this Mac last took them in, stand in
@@ -1405,17 +1545,16 @@ final class SyncCenter: ObservableObject {
             let space = pair["parent"]?.string
             return ids.allSatisfy { standing[$0] != nil } && ids.contains { standing[$0] != space }
         }
-        // Catch-up pages are ordered by sequence. A space renamed after its
-        // tabs can arrive in a later page: absence from local rows is not a
-        // close until this Mac has received that space. Tombstones count as
-        // known, so deleting a space still removes its rows.
+        // A space with no row here says nothing of its tabs: it comes in a
+        // later catch-up page (they go by sequence, and one renamed goes
+        // after its tabs), or its file is there and couldn't be read. Only
+        // its own removal takes them.
         let represented = Set(rows.keys.map(\.uuidString))
-        let spaceRecords = journal.all(SyncShapes.space)
-        let knownSpaces = Set(spaceRecords.map(\.id))
-        let goneSpaces = Set(spaceRecords.filter { !$0.alive() }.map(\.id)).subtracting(represented)
+        let goneSpaces = Set(journal.all(SyncShapes.space).filter { !$0.alive() }.map(\.id)).subtracting(represented)
+            .subtracting(read.pinsAside ? [Space.firstID.uuidString] : [])
         func awaitingSpace(_ record: SyncKit.Record) -> Bool {
             guard let parent = record["parent"]?.string else { return false }
-            return !represented.contains(parent) && !knownSpaces.contains(parent)
+            return !represented.contains(parent) && !goneSpaces.contains(parent)
         }
         // A space removed takes what was in it, drawn here or not.
         func orphaned(_ record: SyncKit.Record) -> Bool {
@@ -1425,12 +1564,12 @@ final class SyncCenter: ObservableObject {
         // changed since they were last read goes up, so rows that haven't
         // drawn what the journal already holds are no edit (register 2589).
         try journal.reconcile(SyncShapes.tab, out.tabs, within: {
-            !awaitingSpace($0) && !SyncShapes.elsewhere($0, device: device, marked: marked)
+            !awaitingSpace($0) && !aside.contains($0.id) && !SyncShapes.elsewhere($0, device: device, marked: marked)
         }, shown: true, orphaned: orphaned)
         // Nor the folders and pairs of those tabs: another Mac's folder of
         // today's tabs, or two of its tabs side by side, are never in this
         // Mac's rows, and removing them for it broke that Mac's (row 965).
-        let away = living.filter { SyncShapes.elsewhere($0, device: device, marked: marked) }
+        let away = living.filter { aside.contains($0.id) || SyncShapes.elsewhere($0, device: device, marked: marked) }
         let awayIDs = Set(away.map(\.id)), awayFolders = Set(away.compactMap { $0["folder"]?.string })
         try journal.reconcile(SyncShapes.folder, out.folders, within: {
             !awaitingSpace($0) && !awayFolders.contains($0.id) && named.contains($0.id)
@@ -1440,6 +1579,14 @@ final class SyncCenter: ObservableObject {
             return !awaitingSpace(pair) && !ids.contains(where: awayIDs.contains) && ids.allSatisfy(heldTabs.contains)
                 && (!apart(pair, ids) || orphaned(pair))
         }, shown: true, orphaned: orphaned)
+        try journal.show(SyncShapes.tab, again)
+        // Written again since, a row is as lost no more.
+        // The shared pins may never have had a file: none is a loss once.
+        if read.lost.contains(Space.pinsID) { Session.start(Space.pinsID) }
+        Session.found(read.lost.filter { $0 == Space.pinsID || Session.there($0) })
+        if lost {
+            DispatchQueue.main.async { NotificationCenter.default.post(name: RowRecovery.back, object: nil) }
+        }
     }
 
     /// The keys a row's tabs are written from. A row in the journal's order
@@ -1465,8 +1612,14 @@ final class SyncCenter: ObservableObject {
     /// turn. Joining passes nil, so the account arrives before local rows.
     /// `device`: this Mac's id; a test passes another to be a second Mac.
     nonisolated static func receive(_ items: [(record: SyncKit.Record, version: Int64)], into journal: Journal,
-                        localRows: [UUID: Session.Shape]?, device: String = deviceID) throws -> [SyncKit.Record] {
-        if let localRows { try reconcileRows(localRows, into: journal, device: device) }
+                        localRows: [UUID: Session.Shape]?, read: ReadRows? = nil, device: String = deviceID) throws -> [SyncKit.Record] {
+        if let localRows {
+            // Given the rows alone, the spaces without one whose file is
+            // known not to read.
+            let unread = Session.unreadRows.filter { $0.window == nil && localRows[$0.space] == nil }
+            try reconcileRows(read ?? ReadRows(rows: localRows, unread: Set(unread.map(\.space)), since: Set(unread.flatMap { $0.shape?.tabs.compactMap(\.id) ?? [] })),
+                              into: journal, device: device)
+        }
         // Tabs another device opens without saying whose (an iPhone from
         // before Today was each device's) are that device's: marked before
         // the journal takes them in, while they are still new to it.
@@ -1802,7 +1955,13 @@ final class SyncCenter: ObservableObject {
         let by = Dictionary(grouping: records, by: \.collection)
         var addedSpaces = Set<UUID>()
 
-        if by[SyncShapes.space] != nil {
+        // The list unreadable, neither it nor a row of it is drawn from the
+        // journal: the spaces once it reads (takeMissedSpaces), the rows
+        // with what else the rows never drew (drawUnshown).
+        let rowKinds = [SyncShapes.tab, SyncShapes.folder, SyncShapes.pair]
+        let listed = !([SyncShapes.space] + rowKinds).contains { by[$0] != nil } || Spaces.reading().readable
+        if by[SyncShapes.space] != nil, !listed { Store.settings.set(true, forKey: Self.missedSpaces) }
+        if by[SyncShapes.space] != nil, listed {
             let local = Dictionary(Spaces.read().map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
             let records = fetched.spaces ?? journal.living(SyncShapes.space)
             // The choice and value are one operation. An old device can
@@ -1854,8 +2013,7 @@ final class SyncCenter: ObservableObject {
             Spaces.write(fresh)
         }
 
-        let rowKinds = [SyncShapes.tab, SyncShapes.folder, SyncShapes.pair]
-        if syncs(.tabs), !addedSpaces.isEmpty || rowKinds.contains(where: { by[$0] != nil }) {
+        if listed, syncs(.tabs), !addedSpaces.isEmpty || rowKinds.contains(where: { by[$0] != nil }) {
             // Tabs received before their space were journaled but could not
             // be shown. Materialize them when the space finally arrives,
             // even when this delivery contains no tab records of its own.
@@ -1874,7 +2032,10 @@ final class SyncCenter: ObservableObject {
             for id in known where !spaces.contains(id.uuidString) && holds(id, any: moved) { spaces.insert(id.uuidString) }
             for id in spaces.compactMap(UUID.init(uuidString:)) where known.contains(id) {
                 let virtual = id == Space.firstID && !localSpaces.contains(id)
-                let pinsRow = Session.read(space: Space.pinsID)
+                // Only then: with no shared pins, reading their missing file
+                // would take it for a loss.
+                let (pinsRow, pinsReadable) = virtual ? Session.reading(space: Space.pinsID) : (.init(tabs: [], front: nil), true)
+                guard virtual ? pinsReadable : SharedPins.syncReading(id, pinsShown: SharedPins.on).readable else { continue }
                 let here = virtual ? SharedPins.folded(pinsRow.tabs, into: .init(tabs: [], front: nil), pinPairs: pinsRow.pairs)
                     : SharedPins.syncRow(id, pinsShown: SharedPins.on)
                 let shape = SyncShapes.row(id, tabs: tabs, folders: folders, pairs: pairs, here: here, device: Self.deviceID, marked: SyncShapes.marked)
@@ -2161,6 +2322,7 @@ extension Browser {
             AgentPage.forget(tab)
             tab.close()
         }
+        FeedbackDiagnostics.shared.closed(closing.count, by: .sync)
         var next = staying.filter { $0.everywhere != nil } + made + staying.filter { $0.everywhere == nil }
         // One sync never had keeps its place: after the tab before it.
         for tab in unheld {

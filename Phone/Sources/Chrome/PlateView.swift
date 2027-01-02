@@ -117,6 +117,15 @@ struct PlateView: View {
         .environment(\.colorScheme, isPrivate ? .dark : colorScheme)
     }
 
+    /// Up on the folded plate: All Tabs, as up on the whole one.
+    private func openTabs() {
+        let stack = TabStack.of(app)
+        guard stack.canPinchGallery else { return openSpaces() }
+        Haptics.play(.light, reason: Haptics.Reason.columnOpened)
+        app.chrome.unfold()
+        stack.openGallery()
+    }
+
     private func openSpaces() {
         Haptics.play(.light, reason: Haptics.Reason.columnOpened)
         app.field.openSpaces()
@@ -129,7 +138,7 @@ struct PlateView: View {
             .onEnded { value in
                 guard abs(value.translation.height) >= abs(value.translation.width),
                       value.translation.height < -24 || value.velocity.height < -300 else { return }
-                openSpaces()
+                openTabs()
             }
     }
 

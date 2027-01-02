@@ -22,7 +22,7 @@ final class WatchdogLifecycleUITests: XCTestCase {
         ]], "profile.json")
         let clock: [String: Any] = ["date": Date().timeIntervalSinceReferenceDate, "uptime": ProcessInfo.processInfo.systemUptime]
         let entries = Dictionary(uniqueKeysWithValues: tabs.map {
-            ($0["id"] as! String, ["space": "watchdog", "address": "about:blank", "last": clock, "localOnly": true] as [String: Any])
+            ($0["id"] as! String, ["space": "watchdog", "address": "about:blank", "last": clock] as [String: Any])
         })
         try write(["version": 1, "profile": identity, "entries": entries], "tab-activity.json")
         app.launchEnvironment = ["YAB_TEST": "1", "YAB_HAPTICS_SILENT": "1"]
@@ -36,14 +36,15 @@ final class WatchdogLifecycleUITests: XCTestCase {
             XCTAssertTrue(app.wait(for: .runningBackground, timeout: 8))
             let background = ProcessInfo.processInfo.systemUptime - start
             XCTAssertLessThan(background, 10, "scene transition exceeded historical 10-second limit")
-            // A real ledger write must complete, including revocation on reload.
+            // A real ledger write must complete.
             let saved = expectation(description: "background ledger flushed")
             let deadline = Date().addingTimeInterval(4)
             while Date() < deadline {
                 let data = try Data(contentsOf: folder.appendingPathComponent("tab-activity.json"))
                 let file = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 let activities = try XCTUnwrap(file["entries"] as? [String: [String: Any]])
-                if activities.count == 1000 && activities.values.allSatisfy({ $0["localOnly"] as? Bool == false }) {
+                if activities.count == 1000,
+                   let front = activities["watchdog-0"]?["last"] as? [String: Any], (front["uptime"] as? Double) != clock["uptime"] as? Double {
                     saved.fulfill(); break
                 }
                 RunLoop.current.run(until: Date().addingTimeInterval(0.05))

@@ -23,9 +23,9 @@ final class TabStackTests: XCTestCase {
         try? FileManager.default.removeItem(at: ready)
     }
 
-    private func launch(_ state: String = "stack.1") {
+    private func launch(_ state: String = "stack.1", arguments: [String] = []) {
         app = XCUIApplication()
-        app.launchArguments = ["-YabWorld", "mira", "-YabState", state, "-YabNoAnim", "YES"]
+        app.launchArguments = ["-YabWorld", "mira", "-YabState", state, "-YabNoAnim", "YES"] + arguments
         app.launchEnvironment["YAB_HAPTICS_JOURNAL"] = journal.path
         app.launchEnvironment["YAB_HAPTICS_SILENT"] = "1"
         app.launchEnvironment["YAB_READY_DIR"] = ready.path
@@ -204,6 +204,30 @@ final class TabStackTests: XCTestCase {
         picture("Chats from All Tabs")
     }
 
+    /// Register 3424: a chat card on All Tabs' own Chats page opens its chat,
+    /// ‹ takes it back into the card, and the app still answers a finger.
+    func testAChatCardOnAllTabsChatsOpensAndClosesBackIntoIt() {
+        // The search sheet, as people have it: All Tabs' capsule names Chats.
+        launch(arguments: ["-YabSearchSheet"])
+        stack.tap()
+        XCTAssertTrue(element("tabs.gallery").waitForExistence(timeout: 5), "All Tabs didn't open")
+        let name = element("tabs.spaces").buttons["Chats"].firstMatch
+        XCTAssertTrue(wait { name.exists && name.isHittable }, "no Chats in All Tabs' capsule")
+        name.tap()
+        let card = element("newtab.chat.plan")
+        XCTAssertTrue(wait { card.exists && card.isHittable }, "All Tabs didn't turn to its Chats page")
+        card.tap()
+        let back = app.buttons["chat.history"]
+        XCTAssertTrue(wait { self.element("chat.title").exists && back.exists && back.isHittable }, "the card didn't open its chat")
+        picture("Chat over All Tabs")
+        back.tap()
+        XCTAssertTrue(wait { !self.element("chat.title").exists }, "‹ didn't close the chat: the app stands frozen")
+        XCTAssertTrue(wait { card.exists && card.isHittable }, "the chat didn't close back into All Tabs' Chats")
+        // Still alive: the same card opens it again.
+        card.tap()
+        XCTAssertTrue(wait { self.element("chat.title").exists && back.isHittable }, "the card didn't open its chat a second time")
+    }
+
     func testAShortSwipeBringsTheTabInFrontFromTheRightToTheFocus() {
         launch()
         stack.tap()
@@ -310,6 +334,15 @@ extension XCUIApplication {
     func openNewTabFromChrome(file: StaticString = #filePath, line: UInt = #line) {
         let right = buttons["chrome.plus"]
         XCTAssertTrue(right.waitForExistence(timeout: 10), "no right button", file: file, line: line)
+        // One tab alone: the button is All Tabs, New Tab is the + there.
+        if right.label == "All Tabs" {
+            right.tap()
+            let plus = descendants(matching: .any)["tabs.new"].firstMatch
+            XCTAssertTrue(plus.waitForExistence(timeout: 5), "All Tabs has no New Tab", file: file, line: line)
+            plus.waitUntilStill()
+            plus.tap()
+            return
+        }
         guard right.label.hasPrefix("Previous tab") else { right.tap(); return }
         right.press(forDuration: 0.8)
         let newTab = buttons["chrome.menu.newtab"]

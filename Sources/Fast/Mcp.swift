@@ -311,6 +311,17 @@ enum Mcp {
         guard outside else { return 300 }
         return progressToken != nil && client.lowercased().contains("claude") ? 600 : 15
     }
+    /// How long a call held at a yes waits for it (`patient`). Yab's own
+    /// task waits as long as its question stands on the iPhone too, a day
+    /// (AssistantApprovals.taskLifetime): it used to go on after five
+    /// minutes, end, and take the question off every device while the user
+    /// was still on the way to it (2026-12-25). A task nobody follows never
+    /// gets here, its question is refused at once. The user's no, Stop or
+    /// taking the tab ends the wait.
+    static var yesWait: TimeInterval { outside ? personWait : yesWaitInner }
+    static let yesWaitInner: TimeInterval = 24 * 60 * 60
+    /// What Codex gives one call of Yab's own server: past the longest wait.
+    static let callLimit = Int(yesWaitInner) + 900
     private static var phoneReadOnly = false
     private static var client = "agent"
     /// A subagent's server, and what kind: a context_explorer only reads.
@@ -948,7 +959,7 @@ enum Mcp {
         var rounds = 0
         while got["asking"] as? Bool == true, rounds < 3 {
             rounds += 1
-            let limit = Date().addingTimeInterval(personWait)
+            let limit = Date().addingTimeInterval(yesWait)
             var state = "waiting"
             var question = ""
             var mailResult: [String: Any]?

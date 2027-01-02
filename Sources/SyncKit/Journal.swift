@@ -272,6 +272,46 @@ public final class Journal: @unchecked Sendable {
         return out
     }
 
+    /// Records' last word from the files (`shown`) put as `fields`, nil for
+    /// one the files are taken never to have held: a row put back to what
+    /// it held before, or lost with its file, is no edit made here.
+    public func show(_ collection: String, _ records: [String: [String: Value]?]) throws {
+        guard !records.isEmpty else { return }
+        try queue.sync {
+            try transaction {
+                for (id, fields) in records {
+                    if let fields {
+                        try run("INSERT INTO shown (collection, id, fields) VALUES (?, ?, ?) ON CONFLICT (collection, id) DO UPDATE SET fields = excluded.fields",
+                                [collection, id, try JSONEncoder().encode(fields)])
+                    } else {
+                        try run("DELETE FROM shown WHERE collection = ? AND id = ?", [collection, id])
+                    }
+                }
+            }
+        }
+    }
+
+    /// What was held under a name on this device only (`hold`).
+    public func held(_ name: String) -> [String: [String: Value]]? {
+        queue.sync {
+            Journal.meta(db, "held." + name).flatMap { try? JSONDecoder().decode([String: [String: Value]].self, from: Data($0.utf8)) }
+        }
+    }
+
+    /// Records' fields kept under a name beside the journal, never sent; nil
+    /// lets them go.
+    public func hold(_ name: String, _ records: [String: [String: Value]]?) throws {
+        try queue.sync {
+            try transaction {
+                if let records {
+                    setMeta("held." + name, String(decoding: try JSONEncoder().encode(records), as: UTF8.self))
+                } else {
+                    try run("DELETE FROM meta WHERE key = ?", ["held." + name])
+                }
+            }
+        }
+    }
+
     /// Records the files haven't drawn as the journal has them: one there
     /// they never held, one removed they still hold, or one whose place or
     /// pin moved since. Empty until the collection is reconciled with

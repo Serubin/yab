@@ -90,11 +90,26 @@ final class StoreTests: XCTestCase {
     func testPagingWalksTheRowsInOrder() throws {
         let store = BrowserStore(world: try World.load(named: "mira"))
         XCTAssertEqual(store.pagingOrder.prefix(3).map(\.id), ["work-figma-onb", "work-onb-spec", "work-onb-funnel"])
-        XCTAssertNil(store.neighbors.before)
         XCTAssertTrue(store.page(by: 1))
         XCTAssertEqual(store.tab?.id, "work-onb-spec")
         store.select("work-linear-method")
         XCTAssertFalse(store.page(by: 1), "past the last tab is New Tab's, not a tab")
+    }
+
+    /// A new tab is the last on the right, older ones on its left.
+    func testSwipesGoFromTheOldestTabToTheNewest() throws {
+        let store = BrowserStore(world: try World.load(named: "mira"))
+        let today = store.space.today.map(\.id)
+        XCTAssertGreaterThan(today.count, 2)
+        XCTAssertEqual(store.swipeOrder.suffix(today.count).map(\.id), today.reversed())
+        XCTAssertEqual(store.swipeOrder.count, store.pagingOrder.count)
+        store.select(today[0])
+        XCTAssertNil(store.neighbors.after, "past the newest tab is New Tab")
+        XCTAssertEqual(store.neighbors.before?.id, today[1])
+        store.open(PageFixtures.liveTab(for: URL(string: "http://127.0.0.1/new")!, id: "new", isPrivate: false))
+        XCTAssertEqual(store.tab?.id, "new")
+        XCTAssertEqual(store.swipeOrder.last?.id, "new")
+        XCTAssertEqual(store.neighbors.before?.id, today[0])
     }
 
     func testClearKeepsTheTabInFront() throws {

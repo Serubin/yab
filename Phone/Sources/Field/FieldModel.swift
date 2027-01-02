@@ -33,6 +33,9 @@ final class FieldModel {
     private(set) var pageID: Tab.ID?
     /// That tab is private: no history, no agent, nothing kept.
     private(set) var pageIsPrivate = false
+    /// The field is on Private's dark: shut eyes, or a private page's address.
+    /// Its words are white there; in light mode the page's were black on it.
+    var looksPrivate: Bool { isPrivate || pageIsPrivate }
     /// That tab is today's, so a page chosen here loads in it. A pin or a
     /// kept tab (a folder's too) stays what it is: the page opens beside it.
     private(set) var pageIsToday = true
@@ -971,6 +974,9 @@ final class FieldModel {
     /// itself (`rest()`), and the field closing lands from where it is.
     private func keyboardWentAway() {
         guard let app, app.chatSheet.page == nil, !app.chatSheet.shown else { return }
+        // Private's lock took the keyboard, not the person: resting, the field
+        // it covers would wait for a tap once Private is unlocked.
+        guard !app.privateContentBlocked, !app.privateLock.presentsPrompt else { return }
         rest()
     }
 

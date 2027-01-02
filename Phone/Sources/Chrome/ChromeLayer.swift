@@ -70,7 +70,9 @@ private final class ChromeRootView: UIView {
         guard surface.chromeOpacity > 0.5 else { return nil }
         let folded = app.chrome.folded
         let hasNow = app.nowItem != nil
-        let geometry = BottomToolbarGeometry(size: bounds.size, folded: folded, hasNow: hasNow, words: app.plateWordsWidth, verticalControls: app.workspace.verticalControls, leadingRail: app.workspace.leadingRail)
+        let geometry = BottomToolbarGeometry(size: bounds.size, folded: folded, hasNow: hasNow, words: app.plateWordsWidth,
+                                             emptyPlus: app.browser.tab == nil, verticalControls: app.workspace.verticalControls,
+                                             leadingRail: app.workspace.leadingRail)
         let plateHeight = max(Metrics.touch, geometry.plate.height)
         let plateTouch = CGRect(x: geometry.plate.minX, y: geometry.plate.midY - plateHeight / 2,
                                 width: geometry.plate.width, height: plateHeight)
@@ -79,6 +81,11 @@ private final class ChromeRootView: UIView {
         let asking = app.downloads.asking(isPrivate: app.pageIsPrivate) != nil && DownloadAskCard.frame(in: unfolded).contains(point)
         let now = app.nowItem != nil && ChromeGeometry(size: bounds.size, folded: folded, hasNow: hasNow,
                                                                                   chipWidth: app.nowItem?.chipWidth(screen: bounds.width), verticalControls: app.workspace.verticalControls, leadingRail: app.workspace.leadingRail).now.contains(point)
+        // The strip under the plate is the plate's swipe, not the page's (PlateGestures).
+        if !folded, !plateTouch.contains(point), !sideTouch, !now, !asking,
+           point.y > plateTouch.maxY, point.x >= plateTouch.minX, point.x <= plateTouch.maxX {
+            return self
+        }
         guard plateTouch.contains(point) || sideTouch || now || asking else { return nil }
         // SwiftUI's folded glass paints 34 points and may clip its hosting
         // wrapper's hit region. Route only the padding of the existing native
@@ -220,6 +227,8 @@ private struct ChromeLayerContent: View {
             let layout = ChromeGeometry(size: geo.size, folded: sourceFolded, hasNow: app.nowItem != nil,
                                         chipWidth: app.nowItem?.chipWidth(screen: geo.size.width), verticalControls: app.workspace.verticalControls, leadingRail: app.workspace.leadingRail)
             let question = app.downloads.asking(isPrivate: app.pageIsPrivate)
+            let underGallery = TabStack.of(app).gallery != nil && !reduced
+            let barShown = underGallery ? Double(TabGalleryTiming.swap(CGFloat(app.surfaces.chromeOpacity))) : app.surfaces.chromeOpacity
             ZStack(alignment: .topLeading) {
                 if let question {
                     let card = DownloadAskCard.frame(in: ChromeGeometry(size: geo.size, folded: false, hasNow: true))
@@ -251,7 +260,8 @@ private struct ChromeLayerContent: View {
                     }
                 }
                 // A sheet over the page fades its body, never a second set of controls.
-                .opacity(hidden ? 0 : app.surfaces.chromeOpacity * shade)
+                // Under All Tabs' own bar, in the same place, the two never show together.
+                .opacity(hidden ? 0 : barShown * shade)
                 // A swipe's pills, outside the container so they can fade.
                 BottomPagingPills(size: geo.size, folded: sourceFolded)
                     .opacity(hidden ? 0 : app.surfaces.chromeOpacity)
@@ -298,6 +308,10 @@ struct ChromeGeometry {
     /// The plate's words, measured at the folded size (wordsWidth): folded
     /// alone, the capsule hugs them as the system browser's does. nil, the widest capsule.
     var words: CGFloat? = nil
+    /// Nothing in front: the plate is New Tab's own + capsule, the same one
+    /// the screen with no tabs at all wears (Tabs/TabGalleryLayout.plus), so
+    /// the two empty feet are the same foot.
+    var emptyPlus = false
     var verticalControls: Bool? = nil
     var leadingRail = false
     /// What the system reserves at this surface's left and right edges (a
@@ -442,7 +456,8 @@ struct ChromeGeometry {
         guard folded else {
             // Centered between the system's columns, past the buttons at both ends.
             let span = size.width - rowSides.left - rowSides.right
-            let width = min(span, max(Metrics.touch, min(C.plateWidth(screen: span), Metrics.Workspace.maximumPlate)))
+            let full = min(C.plateWidth(screen: span), Metrics.Workspace.maximumPlate)
+            let width = min(span, max(Metrics.touch, emptyPlus ? Metrics.TabGallery.plusWidth : full))
             return CGRect(x: rowSides.left + (span - width) / 2, y: rowMid - C.height / 2, width: width, height: C.height)
         }
         if hasNow {
@@ -465,6 +480,16 @@ struct ChromeGeometry {
     var plateTouch: CGRect {
         let height = max(plate.height, Metrics.touch)
         return CGRect(x: plate.minX, y: plate.midY - height / 2, width: plate.width, height: height)
+    }
+
+    /// Where a swipe up or across the plate may start: the plate and the strip
+    /// under it down to the screen's edge, where a thumb starts Safari's
+    /// swipe (the recording of 2026-11-10: drags begun under the plate fell
+    /// on the page, and nothing moved).
+    var plateSwipe: CGRect {
+        let touch = plateTouch
+        guard !folded else { return touch }
+        return CGRect(x: touch.minX, y: touch.minY, width: touch.width, height: max(touch.height, size.height - touch.minY))
     }
 
     var now: CGRect { avoidingDivisions(rawNow) }
@@ -525,5 +550,7 @@ extension AnyTransition {
 
 extension AppModel {
     /// The plate's words measured folded: the capsule hugs them (ChromeGeometry.words).
-    var plateWordsWidth: CGFloat { ChromeGeometry.wordsWidth(browser.tab.map(PlateLabel.address) ?? "New Tab") }
+    /// Nothing in front: the plate says nothing, it is the + alone, so the
+    /// folded capsule hugs no word either (ToolbarPlateControl).
+    var plateWordsWidth: CGFloat { ChromeGeometry.wordsWidth(browser.tab.map(PlateLabel.address) ?? "") }
 }

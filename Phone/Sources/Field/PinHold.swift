@@ -99,7 +99,7 @@ struct PinHold: UIViewControllerRepresentable {
                     UIAction(title: "\(space.emoji) \(space.name)") { _ in column.move(tab.id, to: space.id) }
                 }))
             }
-            own.append(item("Ask About Page", .yabChatSpark) { TabHold.ask(tab, app: app) })
+            if app.aiEnabled { own.append(item("Ask About Page", .yabChatSpark) { TabHold.ask(tab, app: app) }) }
             sections.append(UIMenu(options: .displayInline, children: own))
         }
         sections.append(UIMenu(options: .displayInline, children: [item("Close Tab", .yabTabX) { column.close(tab.id) }]))

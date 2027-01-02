@@ -47,7 +47,7 @@ struct TabGalleryLayout: Equatable {
     /// six pictures, however many tabs there are.
     func draws(_ i: Int, focus: CGFloat) -> Bool {
         let d = depth(i, focus: focus)
-        return d > -1.5 && d <= 4
+        return d > -1.5 && d <= G.deepest
     }
 
     /// The focus as All Tabs opens: the tab used before the one in front.
@@ -58,9 +58,10 @@ struct TabGalleryLayout: Equatable {
     func depth(_ i: Int, focus: CGFloat) -> CGFloat { focus - CGFloat(i) }
 
     /// A depth's left edge (share of the width) and scale, between the
-    /// measured depths, and on past the ends as their last steps go.
-    static func stop(_ d: CGFloat) -> (left: CGFloat, scale: CGFloat) {
-        let table = G.depths
+    /// measured depths, and on past the ends as their last steps go, to
+    /// the deepest place.
+    static func stop(_ depth: CGFloat) -> (left: CGFloat, scale: CGFloat) {
+        let table = G.depths, d = min(depth, G.deepest)
         var k = 0
         while k < table.count - 2 && d > table[k + 1].depth { k += 1 }
         let a = table[k], b = table[k + 1]
@@ -253,7 +254,14 @@ enum TabGalleryMotion {
         pose.title = b.title * Double(p)
         pose.rim = lerp(a.rim, b.rim, p)
         pose.labelScale = lerp(a.labelScale, b.labelScale, p)
+        if hides(i, layout: layout) { pose.opacity = 0 }
         return pose
+    }
+
+    /// Cards behind the deepest place lie under the others once All Tabs is
+    /// up; until then they stay out of sight, not in a crowd on their way.
+    private static func hides(_ i: Int, layout: TabGalleryLayout) -> Bool {
+        layout.depth(i, focus: layout.initialFocus) > Metrics.TabGallery.deepest
     }
 
     /// What a card does as All Tabs closes: the one chosen grows into its
@@ -375,7 +383,7 @@ enum TabGalleryMotion {
             pose.angle = lerp(M.backTurn, 0, T.pageToCard.value(t - (T.olderDelay - T.frontDelay)))
             pose.radius = lerp(M.cardRadius, to.radius, p)
             let fade = T.olderFade
-            pose.opacity = min(max((t - fade.lowerBound) / (fade.upperBound - fade.lowerBound), 0), 1)
+            pose.opacity = hides(i, layout: layout) ? 0 : min(max((t - fade.lowerBound) / (fade.upperBound - fade.lowerBound), 0), 1)
         }
         // The cards from the circle leave their rim there as they grow.
         if i < n - 1 { pose.rim = 1 - min(max(p, 0), 1) }

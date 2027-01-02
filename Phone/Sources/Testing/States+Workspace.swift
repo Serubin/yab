@@ -26,6 +26,19 @@ extension StateCatalog {
             _ = app.pages.activate(second)
         },
         NamedState("workspace.single", "Full spread", "Opening a wide window does not create a second page.") { _ in },
+        NamedState("tablet.site.desktop", "iPad: desktop site", "Site Controls: Desktop site On, as every site is on an iPad until it is asked for as a mobile one.") { app in
+            openSiteControls(app)
+        },
+        NamedState("tablet.site.mobile", "iPad: mobile site", "Site Controls for a site asked for as a mobile one: Desktop site Off, the page in its phone layout.") { app in
+            if let tab = app.browser.tab {
+                app.siteSettings.setVersion(.mobile, for: app.siteHost(of: tab), isPrivate: false)
+                // The page again, as the switch would: it is the phone layout, as it says.
+                _ = app.pages.activate(tab)
+                app.pages.reload(tab.id)
+                await app.pages.waitUntilPainted(tab.id, timeout: .seconds(12))
+            }
+            openSiteControls(app)
+        },
         NamedState("workspace.two", "Two pages", "Two real pooled pages; the second one owns the controls.") { app in
             guard let current = app.browser.tab,
                   let other = app.browser.space.allTabs.first(where: { $0.id != current.id && !$0.isMail }) else { return }
@@ -109,6 +122,66 @@ extension StateCatalog {
         NamedState("workspace.spaces", "Spaces sidebar", "The same spaces screen in a bounded sidebar.") { app in
             app.field.openSpacesInPlace()
         },
+        // The simulator can't fold a Duo: these change the window the way a
+        // fold does (the spaces' width and the size class at once) with the
+        // spaces open on their last page, where a stale offset shows nothing.
+        NamedState("duo.unfold.spaces", "Unfolded with the spaces open", "The spaces open on the cover's whole width, then unfolded: the column shows the same space.") { app in
+            FieldModel.sheetInTests = true
+            await StateCatalog.turn(.portrait)
+            NewTabPager.shared.startAt = app.browser.spaces.last { !$0.isPrivate }?.id
+            app.field.openSpaces()
+            try? await Task.sleep(for: .seconds(1))
+            BrowserWorkspace.regularForced = true
+            await StateCatalog.turn(.landscapeLeft)
+        },
+        // A real Duo's hinge, moved by a script while these run
+        // (Phone/scripts/duo-column-check): each does its part on a clock
+        // the script follows, so the fold lands where the scenario needs it.
+        NamedState("duo.hinge.spaces", "Spaces open, then unfolded", "On the cover the spaces open at once; the script unfolds at 6 s.") { app in
+            app.field.openSpaces()
+        },
+        NamedState("duo.hinge.sidebar", "Sidebar opened unfolded", "At 10 s the column opens; at 16 s it closes and opens again at once.") { app in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                app.field.openSpaces()
+                try? await Task.sleep(for: .seconds(2.5))
+                StateCatalog.noteScreens(app, "sidebar.open")
+                try? await Task.sleep(for: .seconds(3.5))
+                app.field.close()
+                try? await Task.sleep(for: .milliseconds(60))
+                app.field.openSpaces()
+            }
+        },
+        NamedState("duo.hinge.search", "Search sheet, then unfolded", "On the cover New Tab's search stands on its keyboard; the script unfolds at 6 s, at 12 s the keyboard goes.") { app in
+            app.field.openNewTab(privately: false)
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(12))
+                app.field.putKeyboardAway()
+            }
+        },
+        NamedState("duo.hinge.private", "Private tab, then unfolded", "A private tab in front on the cover; at 10 s the column opens unfolded.") { app in
+            app.openPrivately(PageFixtures.search(FieldSamples.gift))
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                app.field.openSpaces()
+            }
+        },
+        NamedState("duo.hinge.midway", "Folded while the column opens", "At 10 s the column starts to open unfolded; the script folds at once.") { app in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(10))
+                app.field.openSpaces()
+            }
+        },
+        NamedState("duo.fold.spaces","Folded with the spaces column open", "The spaces' column open unfolded, then folded: the cover shows the same space.") { app in
+            FieldModel.sheetInTests = true
+            BrowserWorkspace.regularForced = true
+            await StateCatalog.turn(.landscapeLeft)
+            NewTabPager.shared.startAt = app.browser.spaces.last { !$0.isPrivate }?.id
+            app.field.openSpaces()
+            try? await Task.sleep(for: .seconds(1))
+            BrowserWorkspace.regularForced = false
+            await StateCatalog.turn(.portrait)
+        },
     ]
 }
 
@@ -116,6 +189,24 @@ extension StateCatalog {
     /// Rotation fixtures keep a hardware column instead of retaining the
     /// ordinary simulator's cutout cancellation from its launch orientation.
     @MainActor static var rotatingColumnLeft: Bool?
+
+    /// Which screen the window stands on beside UIScreen.main, and how far
+    /// the spaces have come: a line in the hinge scenarios' notes.
+    @MainActor static func noteScreens(_ app: AppModel, _ label: String) {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        func name(_ s: UIScreen?) -> String {
+            guard let s else { return "nil" }
+            return "\(Unmanaged.passUnretained(s).toOpaque()) \(Int(s.bounds.width))x\(Int(s.bounds.height))"
+        }
+        let line = "\(label): reveal=\(app.field.reveal) backdrop=\(app.field.backdrop) shown=\(app.field.shown) "
+            + "main=\(name(UIScreen.main)) scene=\(name(scene?.screen)) window=\(Int(scene?.keyWindow?.bounds.width ?? 0))\n"
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("duo-notes.txt")
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close()
+        } else {
+            try? Data(line.utf8).write(to: url)
+        }
+    }
 
     @MainActor private static var duoRetirement: DuoRetirementProbe?
 
@@ -229,5 +320,14 @@ private final class DuoRetirementProbe: NSObject {
                 try? data.write(to: folder.appendingPathComponent("duo-retirement.json"), options: .atomic)
             }
         }
+    }
+}
+
+extension StateCatalog {
+    /// Site Controls in its popover, as its door in the toolbar opens it.
+    @MainActor static func openSiteControls(_ app: AppModel) {
+        app.openPageMenu()
+        app.pageMenu.shown = true
+        app.pageMenu.page = .site
     }
 }

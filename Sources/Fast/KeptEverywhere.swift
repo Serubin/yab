@@ -229,7 +229,10 @@ enum KeptEverywhere {
                     where space != Space.pinsID && !spaces.contains(space) { spaces.append(space) }
             }
             for space in spaces {
-                var list = first.row(of: space).map(first.keptList) ?? Session.read(space: space).tabs.filter { listed($0, today: true) }
+                let file = Session.reading(space: space)
+                // Not read, its list isn't known: no window follows a part of it.
+                guard first.row(of: space) != nil || file.readable else { continue }
+                var list = first.row(of: space).map(first.keptList) ?? file.shape.tabs.filter { listed($0, today: true) }
                 for other in others {
                     for tab in other.row(of: space) ?? [] where other.listed(tab) && tab.pin == nil && !tab.kept && tab.keptKey == nil {
                         let key = UUID()
@@ -298,7 +301,12 @@ extension Browser {
         for other in others {
             if let row = other.spaceID == space ? other.tabs : other.parked[space]?.tabs { return other.keptList(row) }
         }
-        return Session.read(space: space).tabs.filter(KeptEverywhere.listed)
+        let file = Session.reading(space: space)
+        // The first window's file is there and can't be read: this window's
+        // own copy of the list stands in for it, or every kept tab here
+        // would be taken for one gone from it (KeptEverywhere.joined).
+        guard file.readable else { return Session.read(space: space, window: windowID).tabs.filter { $0.shared == true } }
+        return file.shape.tabs.filter(KeptEverywhere.listed)
     }
 
     /// This window's tab for an entry of the list, made asleep: in the

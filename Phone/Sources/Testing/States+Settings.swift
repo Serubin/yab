@@ -9,7 +9,24 @@ import SwiftUI
 /// settings.1 assumes Yab is the default browser, as the prototype's world
 /// does: the simulator can't make it one, and the row would say "Not Yet".
 extension StateCatalog {
-    static let settings: [NamedState] = settingsSheet + settingsPages + settingsAppIcon + settingsColor + websiteDarkening + questionsSearch + welcome
+    static let settings: [NamedState] = settingsSheet + settingsPages + settingsAppIcon + settingsColor + websiteDarkening + questionsSearch + aiPreference + welcome
+
+    private static let aiPreference: [NamedState] = [
+        NamedState("settings.ai.on", "AI enabled", "The local Enable AI switch is on.") { app in
+            SettingsStore.shared.aiEnabled = true
+            app.surfaces.openSettings()
+            SettingsUI.shared.openPage(.ai)
+        },
+        NamedState("settings.ai.off", "AI disabled", "Only Enable AI remains; choices and history are kept.") { app in
+            SettingsStore.shared.aiEnabled = false
+            app.surfaces.openSettings()
+            SettingsUI.shared.openPage(.ai)
+        },
+        NamedState("settings.ai.saved", "Saved AI preference", "Open AI settings without changing this iPhone's choice.") { app in
+            app.surfaces.openSettings()
+            SettingsUI.shared.openPage(.ai)
+        },
+    ]
 
     private static let questionsSearch: [NamedState] = [
         NamedState("settings.search-guess-off", "Search without guessing", "Guess from Your Words off, Ask taken away: Return searches.") { app in

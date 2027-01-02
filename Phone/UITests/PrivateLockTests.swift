@@ -47,7 +47,7 @@ final class PrivateLockUITests: XCTestCase {
         app.buttons["private.unlock"].tap()
         XCTAssertTrue(input.waitForExistence(timeout: 5))
         XCTAssertEqual(input.value as? String, "private draft")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the keyboard must come back with the draft")
         save(app, "Authenticated return restores only the retained Private draft")
         closeField(app)
         XCTAssertTrue(app.webViews.staticTexts["Secret fixture document"].waitForExistence(timeout: 5))
@@ -62,19 +62,27 @@ final class PrivateLockUITests: XCTestCase {
         app.launchEnvironment = ["YAB_TEST": "1", "YAB_HAPTICS_SILENT": "1"]
         app.terminate()
         app.launch()
-        let notNow = app.buttons["welcome.skip"]
+        let notNow = app.buttons["welcome.start"]
         XCTAssertTrue(notNow.waitForExistence(timeout: 10))
         app.passWelcome()
         XCTAssertTrue(app.textFields["field.input"].waitForExistence(timeout: 5))
         closeField(app)
+        // The first run ends with no tab in front: the page waits in the
+        // stack, in its held menu.
+        let stack = app.buttons["chrome.plus"]
+        XCTAssertTrue(wait { stack.isHittable && stack.label == "Previous tab, Public fixture page" }, "the stack offers \(stack.label)")
+        let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "chrome.menu.tab.")).firstMatch
+        stack.press(forDuration: 0.8)
+        // On a loaded Mac UIKit can miss the first hold.
+        if !first.waitForExistence(timeout: 3) { stack.press(forDuration: 1.2) }
+        XCTAssertTrue(first.waitForExistence(timeout: 5), "the stack's menu has no page")
+        first.tap()
         XCTAssertTrue(app.webViews.staticTexts["Public fixture page"].waitForExistence(timeout: 15))
         return app
     }
 
     private func openSecret(_ app: XCUIApplication) {
-        let plus = app.buttons["chrome.plus"]
-        XCTAssertTrue(plus.waitForExistence(timeout: 5))
-        plus.tap()
+        app.openNewTabFromChrome()
         let eyes = element(app, "field.eyes")
         XCTAssertTrue(eyes.waitForExistence(timeout: 5))
         eyes.tap()
@@ -83,8 +91,13 @@ final class PrivateLockUITests: XCTestCase {
         XCTAssertTrue(app.buttons["private.unlock"].waitForExistence(timeout: 5))
         XCTAssertEqual(eyes.value as? String, "on")
         app.buttons["private.unlock"].tap()
+        // One tap opens it (the typed rows' drag once lay over the button).
+        XCTAssertTrue(wait { !app.buttons["private.unlock"].exists }, "Unlock did not take the tap")
         let input = app.textFields["field.input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
+        // A tap on the page puts the keyboard away, Unlock's too.
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         input.typeText(site.url.appendingPathComponent("secret").absoluteString)
         let go = app.keyboards.buttons.matching(NSPredicate(format: "label ==[c] %@", "go")).firstMatch
         XCTAssertTrue(go.waitForExistence(timeout: 5))

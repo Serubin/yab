@@ -39,6 +39,27 @@ final class ScanJoinTests: PhoneLinkTestCase {
         XCTAssertEqual(CodeScanner.route("yab://join/K7QM-4XTD"), .words("yab://join/K7QM-4XTD"), "the route itself is unchanged")
     }
 
+    /// The Camera on a Mac's Add a Device code while the welcome is up (a
+    /// new iPhone): the welcome has no place for the digits, so the join
+    /// sheet rises over it with them. Before, the Mac asked about digits
+    /// this iPhone never showed (register 3456).
+    func testTheMacsCodeDuringTheWelcomeShowsTheDigits() async throws {
+        let forced = SettingsUI.shared.welcomeForced
+        SettingsUI.shared.welcomeForced = true
+        defer { SettingsUI.shared.welcomeForced = forced }
+        let server = PairingServer(SyncMemoryServer())
+        let app = AppModel(world: World(name: "test", space: "home", spaces: [Space(id: "home", name: "Home", emoji: "🏠", tint: RGB(238, 233, 226))]))
+        app.sync.attach(app, setup: setup(server))
+        XCTAssertTrue(FirstLaunch.shows(app))
+        XCTAssertFalse(app.sync.showsJoin, "the welcome holds joining until the link")
+        XCTAssertTrue(app.sync.openJoinLink(URL(string: "yab://join/K7QM-4XTD")!))
+        guard case .joining(.invite(let code, let check)) = app.sync.phase else { return XCTFail("\(app.sync.phase)") }
+        XCTAssertEqual(code, "K7QM-4XTD")
+        XCTAssertEqual(check.count, 4)
+        XCTAssertTrue(app.sync.showsJoin, "the digits the Mac asks about are on screen")
+        app.sync.end()
+    }
+
     func testJoiningByTheMacsCodeWaitsForTheDigitsAndThenItIsIn() async throws {
         let memory = SyncMemoryServer(), seal = Seal.make()
         let server = PairingServer(memory)

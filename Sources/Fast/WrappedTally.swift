@@ -45,7 +45,8 @@ enum WrappedTally {
             c.boosts = boosts(since: since)
             c.friends = friends
             let first = firstDay()
-            await MainActor.run { done(c, first) }
+            let counts = c
+            await MainActor.run { done(counts, first) }
         }
     }
 

@@ -29,11 +29,32 @@ final class ManyTabsCloseUITests: XCTestCase {
         defer { app.terminate() }
         app.passWelcome()
         if app.textFields["field.input"].waitForExistence(timeout: 5) {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap()
+            XCTAssertTrue(app.closeField(), "New Tab's field stayed over the page")
         }
-        XCTAssertTrue(app.webViews.staticTexts["Page one"].waitForExistence(timeout: 15))
+        // Up on the plate, slow and then quick: All Tabs both times, one deck
+        // (2026-12-25: with many tabs the cards fanned out mirrored).
+        let plate = app.descendants(matching: .any)["chrome.plate"].firstMatch
+        let gallery = app.descendants(matching: .any)["tabs.gallery"].firstMatch
+        // The welcome ends on New Tab, and its field put away is no page:
+        // the newest card brings one in front.
+        func front() {
+            // By place: asking XCUITest for each of 512 cards takes minutes.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.6)).tap()
+            XCTAssertTrue(gallery.waitForNonExistence(timeout: 10))
+        }
         app.buttons["chrome.plus"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["tabs.gallery"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(gallery.waitForExistence(timeout: 10))
+        front()
+        XCTAssertTrue(app.webViews.staticTexts["Page one"].waitForExistence(timeout: 15))
+        XCTAssertTrue(plate.waitForExistence(timeout: 10))
+        let slow = plate.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        slow.press(forDuration: 0.1, thenDragTo: slow.withOffset(CGVector(dx: 0, dy: -300)), withVelocity: 160, thenHoldForDuration: 0.1)
+        XCTAssertTrue(gallery.waitForExistence(timeout: 10))
+        front()
+        let quick = plate.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        quick.press(forDuration: 0, thenDragTo: quick.withOffset(CGVector(dx: 0, dy: -120)), withVelocity: 2400, thenHoldForDuration: 0)
+        XCTAssertTrue(gallery.waitForExistence(timeout: 10), "a quick pull is All Tabs too")
+        XCTAssertFalse(app.textFields["field.input"].exists, "not the list")
         func count() -> Int {
             guard let data = try? Data(contentsOf: file),
                   let profile = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

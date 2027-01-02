@@ -69,7 +69,7 @@ struct RootView: View {
         let expanded = app.workspace.expanded
         let unfolded = app.workspace.unfolded
         let fieldShown = app.field.shown
-        let chatShown = app.chatSheet.shown
+        let chatShown = app.aiEnabled && app.chatSheet.shown
         return GeometryReader { geo in
             let sidebar = expanded && fieldShown && (!unfolded || app.field.spacesResting)
                 && geo.size.width >= Metrics.Workspace.sidebar + Metrics.Workspace.minimumPane ? Metrics.Workspace.sidebar : 0
@@ -86,13 +86,16 @@ struct RootView: View {
                 } else {
                     WorkspaceFieldLayer()
                 }
-                WorkspaceChatsLayer()
-                TasksLayer()
+                if app.aiEnabled {
+                    WorkspaceChatsLayer()
+                    TasksLayer()
+                }
                 WelcomeLayer()
                 SettingsLayer()
                 AboutLayer()
                 ReaderCardLayer()
                 ToastLayer()
+                // With AI off here too: it is a Mac's agent that asks.
                 AssistantApprovalLayer()
                 if app.showsDesignSheet { DesignSheet() }
             }
