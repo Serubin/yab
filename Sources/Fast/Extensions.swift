@@ -3810,11 +3810,16 @@ final class Extensions: NSObject, ObservableObject {
         press(id)
     }
 
-    /// The page the button's popup is now: one the extension set for this
-    /// tab or for all of them, else its manifest's.
     private func popupURL(for context: WKWebExtensionContext) -> URL? {
+        popupURL(for: context, small: window?.link?.tab)
+    }
+
+    /// The page the button's popup is now: one the extension set for the tab
+    /// the press is for (the small window's page, else the tab in front, a
+    /// peek while one is up) or for all of them, else its manifest's.
+    func popupURL(for context: WKWebExtensionContext, small: Tab?) -> URL? {
         let set = popupPaths[context.uniqueIdentifier] ?? [:]
-        let path = (window?.link?.tab ?? browser?.active).flatMap { set[$0.id.uuidString] } ?? set["*"]
+        let path = (small ?? frontTab(in: browser)).flatMap { set[$0.id.uuidString] } ?? set["*"]
         guard let path else { return Extensions.popupURL(for: context) }
         guard !path.isEmpty else { return nil }
         return URL(string: path, relativeTo: context.baseURL)?.absoluteURL
