@@ -180,7 +180,7 @@ final class History: ObservableObject {
 
     static var current: History { BrowserWindows.shared.activeBrowser?.history ?? shared }
     static let anyIndexReady = PassthroughSubject<History, Never>()
-    private static let writes = DispatchQueue(label: "yab.history", qos: .utility)
+    static let writes = DispatchQueue(label: "yab.history", qos: .utility)
     /// Changed in place: an observer that read `oldValue` would copy the
     /// whole dictionary, tens of thousands of places brought in from
     /// another browser, on the main thread at every page load.
@@ -615,9 +615,12 @@ final class History: ObservableObject {
 
     convenience init() { self.init(file: History.file) }
 
-    init(file: URL) {
+    /// `hidden`: the sites kept out of Frequent, for a test's own file.
+    init(file: URL, hidden: Set<String>? = nil) {
         storage = file
+        if let hidden { unfrequent = hidden }
         load()
+        if salvaged { save() }
         if pendingPortKeys {
             pendingPortKeys = false
             save()
@@ -1566,8 +1569,15 @@ final class History: ObservableObject {
     private func load() {
         guard let storage else { return }
         guard let read = HistoryDisk.read(storage) else {
+            // Set aside, but not started over from nothing: the places that
+            // still decode one by one come back. Written whole at the next
+            // write, as nothing is remembered of the files.
+            let left = HistoryDisk.salvage(storage)
             Store.quarantine(storage)
             disk = HistoryDisk(base: storage)
+            visits = left
+            if History.keyPorts(&visits) { pendingPortKeys = true }
+            salvaged = !visits.isEmpty
             return
         }
         var loaded = read.visits
@@ -1581,6 +1591,10 @@ final class History: ObservableObject {
 
     /// The files under `storage`, written on `writes` only.
     private var disk: HistoryDisk?
+
+    /// Set when `load` brought places back from a file that didn't decode,
+    /// to write them down.
+    private var salvaged = false
 
     /// Set when `load` gave places their ports, to write them down once.
     private var pendingPortKeys = false
@@ -1714,6 +1728,22 @@ final class History: ObservableObject {
         }
     }
 
+    /// Quitting: the places whose delayed write hasn't come yet, written
+    /// now, and a write already on its way waited for. Not for longer than
+    /// `limit`: a disk that doesn't answer never holds the quit.
+    static func saveNow(within limit: TimeInterval = 2) {
+        for history in [shared] + profiles.values {
+            guard let waiting = history.pendingSave else { continue }
+            waiting.cancel()
+            history.pendingSave = nil
+            history.persist()
+        }
+        // The queue is serial: once this has run, everything before it has.
+        let last = DispatchWorkItem {}
+        writes.async(execute: last)
+        _ = last.wait(timeout: .now() + limit)
+    }
+
     /// Somewhere to start on the first day, before there is any history to go
     /// on. Ranked below anything actually visited, and dropped from the list
     /// the moment you have been there yourself.
@@ -1840,14 +1870,33 @@ final class HistoryDisk: @unchecked Sendable {
             guard let list = try? JSONDecoder().decode([Visit].self, from: data) else { return nil }
             visits = Dictionary(list.map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.last >= b.last ? a : b })
         }
-        let journal = base.appendingPathExtension("journal")
-        guard let lines = try? Data(contentsOf: journal) else { return (visits, 0) }
+        let journalBytes = replay(base, over: &visits)
+        return (visits, journalBytes)
+    }
+
+    /// The journal's changes put over the file's places; its size.
+    private static func replay(_ base: URL, over visits: inout [String: Visit]) -> Int {
+        guard let lines = try? Data(contentsOf: base.appendingPathExtension("journal")) else { return 0 }
         let decoder = JSONDecoder()
         for line in lines.split(separator: 0x0A) {
             guard let changed = try? decoder.decode([Visit].self, from: line) else { continue }
             for visit in changed { visits[visit.key] = visit }
         }
-        return (visits, lines.count)
+        return lines.count
+    }
+
+    /// What is left of a file that doesn't decode as a whole (GitHub #1339):
+    /// each place that does on its own, with the journal over them. None
+    /// when the file isn't a list at all, but for the journal's.
+    static func salvage(_ base: URL) -> [String: Visit] {
+        struct Maybe: Decodable {
+            let visit: Visit?
+            init(from decoder: Decoder) throws { visit = try? Visit(from: decoder) }
+        }
+        let list = (try? Data(contentsOf: base)).flatMap { try? JSONDecoder().decode([Maybe].self, from: $0) } ?? []
+        var visits = Dictionary(list.compactMap(\.visit).map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.last >= b.last ? a : b })
+        _ = replay(base, over: &visits)
+        return visits
     }
 }
 

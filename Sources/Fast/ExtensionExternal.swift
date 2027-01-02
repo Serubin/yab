@@ -280,10 +280,11 @@ final class ExtensionExternal {
     }
 
     /// The worker's port while the worker is up. WebKit doesn't always say
-    /// a port has gone when it lets the worker go: since the worker-keep
-    /// port (ExtensionKeep), closed after 30 s idle, a worker let go kept
-    /// its port here looking open, and a page's next message went into it
-    /// and was never answered, the worker never woken.
+    /// a port has gone when it lets the worker go: once any port of the
+    /// worker's has closed (ExtensionKeep's, each time a new one takes its
+    /// place), a worker let go kept its port here looking open, and a
+    /// page's next message went into it and was never answered, the worker
+    /// never woken.
     private func live(_ id: String) -> WKWebExtension.MessagePort? {
         guard let link = links[id], !link.isDisconnected else { return nil }
         let key = "_backgroundWebView"

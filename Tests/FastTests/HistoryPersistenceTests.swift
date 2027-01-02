@@ -28,6 +28,43 @@ import Testing
         #expect(History(file: file).everything().isEmpty)
     }
 
+    /// GitHub #1339: one place that doesn't decode cost all the others.
+    @Test func oneBadPlaceDoesNotCostTheOthers() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("history.json")
+        let good = Visit(url: "https://good.example", key: "good.example", title: "Good", count: 3, last: Date(timeIntervalSince1970: 1), typed: nil)
+        let later = Visit(url: "https://later.example", key: "later.example", title: "Later", count: 1, last: Date(timeIntervalSince1970: 2), typed: nil)
+        var list = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode([good])) as? [Any])
+        list.append(["url": 7])
+        try JSONSerialization.data(withJSONObject: list).write(to: file)
+        try (JSONEncoder().encode([later]) + Data([0x0A])).write(to: file.appendingPathExtension("journal"))
+        #expect(HistoryDisk.read(file) == nil)
+        let history = History(file: file)
+        #expect(history.title(of: URL(string: "https://good.example")!) == "Good")
+        #expect(history.title(of: URL(string: "https://later.example")!) == "Later")
+        // The original is kept, and the places are whole on disk again.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).contains { $0.hasPrefix("history.unreadable-") })
+        await history.flush()
+        #expect(try #require(HistoryDisk.read(file)).visits.count == 2)
+    }
+
+    /// Places brought back hide no other server of a site kept out of Frequent.
+    @Test func placesBroughtBackKeepWhatFrequentHides() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("history.json")
+        let other = Visit(url: "https://site.example:8443", key: "site.example:8443", title: "Other", count: 3, last: Date(timeIntervalSince1970: 1), typed: nil)
+        var list = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode([other])) as? [Any])
+        list.append(["url": 7])
+        try JSONSerialization.data(withJSONObject: list).write(to: file)
+        let history = History(file: file, hidden: ["site.example"])
+        #expect(history.title(of: URL(string: other.url)!) == "Other")
+        #expect(history.unfrequent == ["site.example"])
+    }
+
     @Test func olderFilesWithDuplicateKeysStillLoad() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -129,5 +166,48 @@ import Testing
         let size = ((try? FileManager.default.attributesOfItem(atPath: journal.path))?[.size] as? Int) ?? 0
         #expect(size <= HistoryDisk.minimumJournal)
         #expect(History(file: file).everything().count == 2_510)
+    }
+}
+
+/// GitHub #1340: a change waits a second and a half to be written, and
+/// quitting in that time lost it.
+@MainActor struct HistoryQuitTests {
+    private func file(_ id: UUID) -> URL { Store.file("history-" + id.uuidString + ".json") }
+
+    private func remove(_ id: UUID) {
+        try? FileManager.default.removeItem(at: file(id))
+        try? FileManager.default.removeItem(at: file(id).appendingPathExtension("journal"))
+    }
+
+    @Test func quittingWritesTheLastPagesOfEveryProfile() throws {
+        let ids = [UUID(), UUID()]
+        defer { ids.forEach(remove) }
+        let page = URL(string: "https://last.example/page")!
+        for id in ids {
+            History.profile(id).record(page, title: "Last page")
+            #expect(!FileManager.default.fileExists(atPath: file(id).path))
+        }
+        History.saveNow()
+        for id in ids { #expect(History(file: file(id)).title(of: page) == "Last page") }
+        // A page forgotten just before doesn't come back either.
+        for id in ids { History.profile(id).forget("last.example/page") }
+        History.saveNow()
+        for id in ids { #expect(History(file: file(id)).title(of: page) == nil) }
+    }
+
+    /// The queue is held for as long as saveNow runs: it comes back all the
+    /// same, and what it handed over is written once the queue moves again.
+    @Test func aBusyQueueDoesNotHoldTheQuit() throws {
+        let id = UUID()
+        defer { remove(id) }
+        let page = URL(string: "https://last.example/page")!
+        let busy = DispatchSemaphore(value: 0)
+        History.writes.async { busy.wait() }
+        History.profile(id).record(page, title: "Last page")
+        History.saveNow(within: 0.05)
+        #expect(!FileManager.default.fileExists(atPath: file(id).path))
+        busy.signal()
+        History.writes.sync {}
+        #expect(History(file: file(id)).title(of: page) == "Last page")
     }
 }

@@ -4670,6 +4670,25 @@
     };
     const tabsIn = (value) => Array.isArray(value) ? value.flatMap(tabsIn)
       : isTab(value) ? [value] : value && Array.isArray(value.tabs) ? value.tabs : [];
+    // The same question about tabs, asked many times, is put once: a window
+    // of n tabs costs the app about n² for each one, on its main thread. It
+    // is put when the calls of this turn are all in, and never while the one
+    // before it is still being answered. Only calls made before it was put
+    // share its answer, so none is older than its call.
+    const asking = new Map();
+    const askOnce = (key, ask) => {
+      const now = asking.get(key) || { running: null, next: null };
+      asking.set(key, now);
+      // Each caller its own tabs: one may write on them.
+      if (now.next) return now.next.then((r) => JSON.parse(JSON.stringify(r)));
+      return now.next = Promise.resolve(now.running).then(() => {}, () => {}).then(() => {
+        const running = now.running = ask();
+        now.next = null;
+        const done = () => { if (now.running === running && !now.next) asking.delete(key); };
+        running.then(done, done);
+        return running;
+      });
+    };
     const mendResult = (target, name) => {
       if (!target || typeof target[name] !== "function") return;
       const original = target[name].bind(target);
@@ -4682,10 +4701,15 @@
           args[0] = Object.assign({}, args[0]);
           delete args[0].groupId;
         }
-        const p = Promise.resolve(original(...args)).then(async (r) => {
-          await mend(tabsIn(r));
-          return inGroup === undefined || !Array.isArray(r) ? r : r.filter((t) => t.groupId === inGroup);
-        });
+        // Put later than it was asked: as it was then, whatever the caller
+        // does to its object since.
+        if (name === "query" && args[0] && typeof args[0] === "object") {
+          args[0] = Object.assign({}, args[0]);
+          if (Array.isArray(args[0].url)) args[0].url = args[0].url.slice();
+        }
+        const ask = () => Promise.resolve(original(...args)).then(async (r) => { await mend(tabsIn(r)); return r; });
+        const p = (name === "query" ? askOnce(JSON.stringify(args), ask) : ask())
+          .then((r) => inGroup === undefined || !Array.isArray(r) ? r : r.filter((t) => t.groupId === inGroup));
         if (!callback) return p;
         p.then((r) => callback(r), (e) => withLastError(e, callback));
       });
@@ -5961,13 +5985,20 @@
   // fresh, locked worker: its field icon said locked while its popup had
   // just been unlocked (Danny Peck, Oct 14 2026). So a worker that called
   // one of these in the last 30 s opens a port to the browser
-  // (ExtensionKeep) every 10 s; one that stops calling goes as before.
-  // YAB_WORKER_KEEP=0: as WebKit does.
+  // (ExtensionKeep) every 10 s; one that stops calling goes once WebKit's
+  // two minutes on that port are up. YAB_WORKER_KEEP=0: as WebKit does.
   if (worker && __YAB_KEEP__ && runtime && typeof runtime.connectNative === "function") {
     // A port of its own each time, the last one let go first: one port
     // held from the start, with a word on it a second before, didn't keep
     // NordPass's worker 30 s past the close of one of its own pages (farm
     // 427630e0); a port added afresh each time did (farm c6223dac).
+    // Both for one reason: when any port of a worker closes, WebKit forgets
+    // all the worker's open ports (WebExtensionContext::removePort), until
+    // the next one opens. So the last port is never closed without another
+    // in its place: closed once the worker went quiet, it left a worker
+    // that still held a port to an app looking as if it had none, let go
+    // 30 s later, its app's host left running, a new one at each start
+    // (#1514).
     let last = 0, said = 0, port = null;
     const say = () => {
       said = Date.now();
@@ -6026,7 +6057,6 @@
     }
     setInterval(() => {
       if (last && Date.now() - last <= 30000) say();
-      else if (port) { try { port.disconnect(); } catch (e) {} port = null; }
     }, 10000);
   }
 

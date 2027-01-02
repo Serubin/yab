@@ -6,8 +6,10 @@ import WebKit
 /// on in the last two minutes (unloadBackgroundContentIfPossible). The shim
 /// (`yab.keep` in extension-shims.js) opens a port to here every 10 s from a
 /// worker that called storage, tabs.query, getPlatformInfo and the like in
-/// the last 30 s, each one in place of the last; here the port is only held,
-/// nothing is said back. NordPass's worker, which saves a heartbeat every
+/// the last 30 s, each one in place of the last; the last one stays open
+/// when the worker goes quiet, for closing it would have WebKit forget the
+/// worker's other ports too (#1514). Here the port is only held, nothing is
+/// said back. NordPass's worker, which saves a heartbeat every
 /// 20 s for this, keeps its unlocked vault instead of starting again locked.
 /// YAB_WORKER_KEEP=0 leaves it to WebKit.
 @MainActor
